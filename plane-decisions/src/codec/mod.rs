@@ -1,5 +1,5 @@
-//! The wire words both dialects share: plain HTTP+JSON, the body relayed as the caller and the far
-//! end wrote it.
+//! The decision dialects' HTTP/JSON vocabulary and local refusal envelopes. Caller and far-end
+//! bodies are relayed as their writers supplied them.
 
 /// The pointer a SUCCESSFUL `systemone` response reports its billable usage count at.
 pub const PTR_USAGE_UNITS: &str = "/usage/units";
@@ -27,9 +27,25 @@ pub(crate) const FIELD_RETRY_AFTER: &str = "retry-after";
 /// The document type every body of this protocol is.
 pub(crate) const CONTENT_TYPE_JSON: &[u8] = b"application/json";
 
-/// Build the bare JSON error object jev's refusal/error shape is: `{"error": {"code": ..,
-/// "message": ..}}`.
-pub(crate) fn error_body(code: &str, message: &str) -> Vec<u8> {
+/// TypeSafe System One's error envelope (also accepted by the official SDK).
+/// See https://api.typesafe.ai/openapi.json and jevcompat SPEC.md §2/§6.
+pub(crate) fn error_body(error_type: &str, message: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "detail": {"error_type": error_type, "message": message}
+    }))
+    .expect("a text-only error envelope serializes")
+}
+
+/// A whole-body validation refusal, without inventing a more specific field location.
+pub(crate) fn validation_error_body(message: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "detail": [{"loc": ["body"], "msg": message, "type": "value_error"}]
+    }))
+    .expect("a text-only validation envelope serializes")
+}
+
+/// Nanojev retains its existing error vocabulary and envelope.
+pub(crate) fn nanojev_error_body(code: &str, message: &str) -> Vec<u8> {
     format!(
         "{{\"error\":{{\"code\":{},\"message\":{}}}}}",
         serde_json::Value::from(code),

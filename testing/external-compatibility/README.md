@@ -37,7 +37,10 @@ assembled lock SHA-256, full roster, applicability, owed/pass/fail/skip counts,
 all three raw upstream reports and hashes, official SDK package inventory,
 control outcomes, and unsupported-profile evidence. Source, virtualenv, staged
 build, config, and keys stay in disposable native work directories and are
-removed. Full cases run only in CI. Targeted local accounting checks:
+removed. The exact assembled lock and Cargo metadata are retained as composition
+evidence; the resolver must preserve every unrelated dependency pin. Cargo and
+SDK setup preserve the runner's short native `TMPDIR`. Full cases run only in
+CI. Targeted local accounting checks:
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B testing/external-compatibility/test_jevcompat.py

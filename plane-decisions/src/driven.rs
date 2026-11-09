@@ -1663,9 +1663,23 @@ where
     kept
 }
 
-/// Render a refusal the kernel decided, in this dialect's error shape: `{"error": {"code", "message"}}`.
+/// Render the kernel's unchanged status and message in the selected dialect's error envelope.
 #[must_use]
-pub fn refusal_body(status: u16, text: &str) -> Vec<u8> {
+pub fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
+    if dialect != tail::DIALECT_NANOJEV {
+        if status == 422 {
+            return codec::validation_error_body(text);
+        }
+        let error_type = match status {
+            401 => "authentication_error",
+            403 => "permission_denied",
+            404 => "not_found",
+            429 => "rate_limit_error",
+            400..=499 => "api_usage_error",
+            _ => "internal_error",
+        };
+        return error_body(error_type, text);
+    }
     let code = match status {
         403 | 429 => "unsupported_operation",
         404 => "invalid_params",
@@ -1673,7 +1687,7 @@ pub fn refusal_body(status: u16, text: &str) -> Vec<u8> {
         500 => "internal",
         _ => "unsupported_operation",
     };
-    error_body(code, text)
+    codec::nanojev_error_body(code, text)
 }
 
 #[cfg(test)]

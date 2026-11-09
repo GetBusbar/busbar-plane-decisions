@@ -12,6 +12,8 @@ import signal
 import subprocess
 import sys
 import threading
+import shutil
+import tomllib
 
 sys.dont_write_bytecode = True
 UPSTREAM = "https://github.com/mandu5/jevcompat.git"
@@ -115,13 +117,22 @@ def prepare(args):
     python = args.work / "venv" / "bin" / "python"
     subprocess.run([sys.executable, "-m", "venv", str(args.work / "venv")], check=True, timeout=90)
     requirements = Path(__file__).with_name("requirements.txt")
-    env = dict(os.environ, PIP_CACHE_DIR=str(args.work / "pip-cache"),
-               TMPDIR=str(args.work), PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PIP_CACHE_DIR=str(args.work / "pip-cache"), PYTHONDONTWRITEBYTECODE="1")
     if command([str(python), "-m", "pip", "install", "--disable-pip-version-check",
                 "-r", str(requirements)], args.work / "sdk-install.log", env=env) != 0:
         raise failed_tool("the pinned official TypeSafe SDK could not be installed", args.work / "sdk-install.log")
     command([str(python), "-m", "pip", "freeze", "--all"], args.out / "python-packages.txt")
     return source, python
+
+
+def verify_composition(before, after):
+    def others(lock):
+        return [package for package in lock["package"] if package["name"] != "busbar-plane-decisions"]
+    if others(before) != others(after):
+        raise ValueError("external subject composition changed unrelated dependency pins")
+    plane = [package for package in after["package"] if package["name"] == "busbar-plane-decisions"]
+    if len(plane) != 1 or "source" in plane[0]:
+        raise ValueError("external subject does not resolve exactly the candidate plane")
 
 
 def build_subject(args):
@@ -137,8 +148,22 @@ def build_subject(args):
     if not match:
         raise RuntimeError("the product distribution names no decisions plane source")
     patch = f'patch."{match[1]}".busbar-plane-decisions.path="{plugin / "plane-decisions"}"'
-    env = dict(os.environ, CARGO_PROFILE_DEV_DEBUG="0", TMPDIR=str(args.work))
-    if command(["cargo", "build", "--manifest-path", str(manifest), "--bin", "busbar",
+    lock = manifest.with_name("Cargo.lock")
+    before = tomllib.loads(lock.read_text())
+    original_lock_hash = digest(lock)
+    env = dict(os.environ, CARGO_PROFILE_DEV_DEBUG="0")
+    if command(["cargo", "update", "--manifest-path", str(manifest), "-p", "busbar-plane-decisions",
+                "--config", patch], args.work / "compose-update.log", env=env) != 0:
+        raise failed_tool("the staged candidate path could not be resolved", args.work / "compose-update.log")
+    verify_composition(before, tomllib.loads(lock.read_text()))
+    metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1",
+        "--manifest-path", str(manifest), "--config", patch], env=env, stderr=subprocess.PIPE, text=True, timeout=300)
+    planes = [package for package in json.loads(metadata)["packages"] if package["name"] == "busbar-plane-decisions"]
+    if len(planes) != 1 or Path(planes[0]["manifest_path"]).resolve() != plugin / "plane-decisions" / "Cargo.toml":
+        raise RuntimeError("the composition metadata does not name this exact candidate plane")
+    (args.out / "composition-metadata.json").write_text(metadata)
+    shutil.copyfile(lock, args.out / "assembled.Cargo.lock")
+    if command(["cargo", "build", "--locked", "--manifest-path", str(manifest), "--bin", "busbar",
                 "--target-dir", str(args.target), "--config", patch],
                args.work / "build.log", timeout=1800, env=env) != 0:
         raise failed_tool("the actual assembled Busbar binary failed to build", args.work / "build.log")
@@ -147,7 +172,9 @@ def build_subject(args):
                                    text=True, stderr=subprocess.PIPE, timeout=120)
     if f'({plugin / "plane-decisions"})' not in tree.splitlines()[0]:
         raise RuntimeError("the binary did not link this checkout's decisions plane")
-    return args.target / "debug" / "busbar", digest(manifest.with_name("Cargo.lock"))
+    return args.target / "debug" / "busbar", {"input_lock_sha256": original_lock_hash,
+        "lock_file": "assembled.Cargo.lock", "lock_sha256": digest(lock),
+        "metadata_file": "composition-metadata.json", "metadata_sha256": digest(args.out / "composition-metadata.json")}
 
 
 def suite(python, source, url, name, out, key=None):
@@ -321,8 +348,8 @@ def evaluation(args):
             raise RuntimeError("actual host source differs from BUSBAR_PIN")
         source, python = prepare(args)
         result["judge"].update(license_sha256=digest(source / "LICENSE"), spec_sha256=digest(source / "SPEC.md"))
-        binary, lock_hash = build_subject(args)
-        result["host"]["assembled_lock_sha256"] = lock_hash
+        binary, composition = build_subject(args)
+        result["host"].update(assembled_lock_sha256=composition["lock_sha256"], composition=composition)
         if exercise(args, source, python, binary, result):
             result["status"] = "pass"
     except Exception as error:

@@ -128,8 +128,8 @@ fn an_unrouted_arrival_renders_in_the_dialect_shape() {
     let (outcome, body) = two.refusal(1, unknown.status, &unknown.text, true);
     assert_eq!(outcome, Outcome::Ready);
     let v: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
-    assert_eq!(v["error"]["message"], unknown.text.as_str(), "{v}");
-    assert!(v["error"]["code"].is_string(), "{v}");
+    assert_eq!(v["detail"]["message"], unknown.text.as_str(), "{v}");
+    assert_eq!(v["detail"]["error_type"], "not_found", "{v}");
 }
 
 /// The caller's body as the far end receives it, for a unit routed over `settings` by `body`.
@@ -840,7 +840,7 @@ fn a_body_past_the_parse_depth_is_refused() {
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(
         rendered,
-        br#"{"error":{"code":"invalid_request","message":"We could not parse the JSON body of your request."}}"#
+        br#"{"detail":{"error_type":"api_usage_error","message":"We could not parse the JSON body of your request."}}"#
     );
 
     let at = format!(r#"{{"model":"a","deep":{}}}"#, nested(127));
@@ -1359,7 +1359,7 @@ fn a_refusal_with_a_wait_states_it_as_retry_after() {
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(
         body,
-        br#"{"error":{"code":"unsupported_operation","message":"slow down"}}"#
+        br#"{"detail":{"error_type":"rate_limit_error","message":"slow down"}}"#
     );
     assert!(stated.iter().any(|f| f == "retry-after: 17"), "{stated:?}");
     let (_, _, none) = door.refusal_waiting(0, 429, "slow down", false, 0);

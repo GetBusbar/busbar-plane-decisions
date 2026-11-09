@@ -265,33 +265,33 @@ fn the_counts_never_read_state_or_answers() {
 }
 
 #[test]
-fn a_refusal_carries_the_kernel_text_in_the_dialect_shape() {
+fn nanojev_refusals_keep_the_existing_envelope() {
     assert_eq!(
-        refusal_body(403, "the caller may not perform this operation"),
+        refusal_body(tail::DIALECT_NANOJEV, 403, "the caller may not perform this operation"),
         br#"{"error":{"code":"unsupported_operation","message":"the caller may not perform this operation"}}"#
     );
     assert_eq!(
-        refusal_body(401, "no key"),
+        refusal_body(tail::DIALECT_NANOJEV, 401, "no key"),
         br#"{"error":{"code":"invalid_request","message":"no key"}}"#
     );
     assert_eq!(
-        refusal_body(404, "no provider"),
+        refusal_body(tail::DIALECT_NANOJEV, 404, "no provider"),
         br#"{"error":{"code":"invalid_params","message":"no provider"}}"#
     );
     assert_eq!(
-        refusal_body(500, "x"),
+        refusal_body(tail::DIALECT_NANOJEV, 500, "x"),
         br#"{"error":{"code":"internal","message":"x"}}"#
     );
     assert_eq!(
-        refusal_body(503, "x"),
+        refusal_body(tail::DIALECT_NANOJEV, 503, "x"),
         br#"{"error":{"code":"unsupported_operation","message":"x"}}"#
     );
     assert_eq!(
-        refusal_body(429, "x"),
+        refusal_body(tail::DIALECT_NANOJEV, 429, "x"),
         br#"{"error":{"code":"unsupported_operation","message":"x"}}"#
     );
     assert_eq!(
-        refusal_body(422, "x"),
+        refusal_body(tail::DIALECT_NANOJEV, 422, "x"),
         br#"{"error":{"code":"invalid_request","message":"x"}}"#
     );
 }
@@ -1668,4 +1668,31 @@ fn a_non_success_bills_nothing_on_every_path() {
     assert_eq!(reading.floored(Some(500)), [None; 4]);
     assert_eq!(reading.cut(Some(500)), [None; 4]);
     assert_ne!(reading.floored(Some(200)), [None; 4]);
+}
+
+#[test]
+fn jev_refusals_follow_the_published_error_envelope() {
+    for (status, error_type) in [
+        (400, "api_usage_error"),
+        (401, "authentication_error"),
+        (403, "permission_denied"),
+        (404, "not_found"),
+        (429, "rate_limit_error"),
+        (500, "internal_error"),
+        (503, "internal_error"),
+    ] {
+        let message = "kernel says: \"refused\"\n한글";
+        let body = refusal_body(tail::DIALECT_JEV, status, message);
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"detail": {"error_type": error_type, "message": message}})
+        );
+    }
+    let body = refusal_body(tail::DIALECT_JEV, 422, "invalid request body");
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
+    );
 }

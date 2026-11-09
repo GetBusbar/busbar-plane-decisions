@@ -50,11 +50,11 @@ fn no_declared_pointer_names_state_or_answers() {
 #[test]
 fn the_error_body_is_the_dialects_shape() {
     assert_eq!(
-        error_body("invalid_params", "no \"such\" model"),
-        br#"{"error":{"code":"invalid_params","message":"no \"such\" model"}}"#
+        error_body("not_found", "no \"such\" model"),
+        br#"{"detail":{"error_type":"not_found","message":"no \"such\" model"}}"#
     );
     let message = "a\\b\nline\u{1}ctl \"q\"";
-    let body = error_body("invalid_params", message);
+    let body = error_body("not_found", message);
     let parsed: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
-    assert_eq!(parsed["error"]["message"], message);
+    assert_eq!(parsed["detail"]["message"], message);
 }

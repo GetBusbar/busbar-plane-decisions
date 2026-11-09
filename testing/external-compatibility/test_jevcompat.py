@@ -71,6 +71,41 @@ class Accounting(unittest.TestCase):
             self.assertEqual(len(report["counts"]["auth-on"]["missing"]), 47)
             self.assertTrue(all(leg["status"] == "not-run" for leg in report["legs"].values()))
 
+    def test_composition_allows_only_candidate_plane_substitution(self):
+        before = {"package": [{"name": "busbar-plane-decisions", "source": "git+immutable"},
+                              {"name": "other", "version": "1"}]}
+        after = {"package": [{"name": "busbar-plane-decisions"}, {"name": "other", "version": "1"}]}
+        jev.verify_composition(before, after)
+        after["package"][1]["version"] = "2"
+        with self.assertRaisesRegex(ValueError, "unrelated dependency"):
+            jev.verify_composition(before, after)
+        with self.assertRaisesRegex(ValueError, "exactly the candidate"):
+            jev.verify_composition(before, before)
+
+
+class EngineeringDialectExpectations(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[1] / "jev-conformance" / "judge.py"
+        cls.judge = jev.load_module("engineering_jev", path)
+
+    def test_jev_and_nanojev_envelopes_are_distinct_and_strict(self):
+        judge = self.judge
+        for dialect, code in (("jev", "authentication_error"), ("nanojev", "invalid_request")):
+            status, body = judge.reference_relay.refusal(401, "no key", dialect)
+            self.assertEqual(status, 401)
+            judge.judge_refused_before_dial(judge.Call(status, body, 0), 401, code, dialect)
+            other = "jev" if dialect == "nanojev" else "nanojev"
+            with self.assertRaises(judge.Red):
+                judge.jev_refusal_code(body, other)
+
+    def test_nanojev_keeps_existing_status_codes_and_words(self):
+        for status, code in ((403, "unsupported_operation"), (404, "invalid_params"),
+                             (429, "unsupported_operation"), (500, "internal")):
+            got, body = self.judge.reference_relay.refusal(status, "same text", "nanojev")
+            self.assertEqual(got, status)
+            self.assertEqual(json.loads(body), {"error": {"code": code, "message": "same text"}})
+
 
 if __name__ == "__main__":
     unittest.main()

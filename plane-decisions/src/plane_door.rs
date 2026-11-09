@@ -881,7 +881,7 @@ slot!(
         }
         let status = u16::try_from(input.status()).unwrap_or(0);
         let text = input.text().as_str().unwrap_or_default();
-        let body = driven::refusal_body(status, text);
+        let body = driven::refusal_body(input.dialect(), status, text);
         let (mut reply, mut fields, mut arena) =
             (input.reply_buf(), input.fields_buf(), input.arena_buf());
         reply.extend(&body);
