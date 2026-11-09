@@ -160,9 +160,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
         try:
             doc = json.loads(raw)
         except ValueError:
-            return self.refuse(400, "We could not parse the JSON body of your request.")
+            return self.refuse(422 if dialect == "jev" else 400, "We could not parse the JSON body of your request.")
         if not isinstance(doc, dict):
-            return self.refuse(400, "We could not parse the JSON body of your request.")
+            return self.refuse(422 if dialect == "jev" else 400, "We could not parse the JSON body of your request.")
         models = cfg["models"]
         of_dialect = [m for m, e in models.items() if cfg["providers"][e["provider"]]["protocol"] == dialect]
         named = doc.get("model")

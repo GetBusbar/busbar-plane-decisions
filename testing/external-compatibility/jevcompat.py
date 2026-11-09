@@ -319,11 +319,13 @@ def exercise(args, source, python, binary, result):
     try:
         backend = "http://127.0.0.1:" + str(with_server.server_address[1])
         proc, log, _, _, _ = boot(args, binary, fixture, backend, None, "auth-off")
-        result["unsupported_profiles"]["auth-off"] = {"status": "not-claimed", "reason": "startup succeeded; only the supported authenticated profile is assessed"}
+        result["unsupported_profiles"]["auth-off"] = {"status": "not-claimed", "reason": "startup succeeded; only the supported authenticated profile is assessed",
+            "accounting": not_run(inventory, "auth-off")}
     except Exception as error:
         reason = str(error)
         status = "unsupported" if "bound no admission" in reason else "not-run"
-        result["unsupported_profiles"]["auth-off"] = {"status": status, "reason": reason}
+        result["unsupported_profiles"]["auth-off"] = {"status": status, "reason": reason,
+            "accounting": not_run(inventory, "auth-off")}
     finally:
         stop_product(proc, log)
         with_server.shutdown(); with_server.server_close(); thread.join(5)
@@ -357,7 +359,9 @@ def evaluation(args):
         print(f"external Jev evaluation failed: {error}", file=sys.stderr)
     finally:
         result["counts"] = {"auth-on": result["legs"]["auth-on-subject"].get("accounting")
-                            or not_run(roster["requirements"], "auth-on")}
+                            or not_run(roster["requirements"], "auth-on"),
+                            "auth-off": result["unsupported_profiles"].get("auth-off", {}).get("accounting")
+                            or not_run(roster["requirements"], "auth-off")}
         (args.out / "evaluation.json").write_text(json.dumps(result, indent=2) + "\n")
     return 0 if result["status"] == "pass" else 1
 

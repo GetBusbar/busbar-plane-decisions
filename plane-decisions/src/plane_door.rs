@@ -547,7 +547,7 @@ slot!(
             }
             Err(unrouted) => {
                 out.set(|o| &o.refusal, UNROUTED);
-                out.set(|o| &o.refusal_status, u32::from(unrouted.status()));
+                out.set(|o| &o.refusal_status, u32::from(unrouted.status_in(arrived.dialect)));
                 return out.fail(Refusal::refused(unrouted.text()));
             }
         };

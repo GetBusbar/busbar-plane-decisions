@@ -831,7 +831,7 @@ fn a_body_past_the_parse_depth_is_refused() {
         (refused.outcome, refused.status, refused.text.as_str()),
         (
             Outcome::Refused,
-            400,
+            422,
             "We could not parse the JSON body of your request."
         ),
         "{refused:?}"
@@ -840,7 +840,7 @@ fn a_body_past_the_parse_depth_is_refused() {
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(
         rendered,
-        br#"{"detail":{"error_type":"api_usage_error","message":"We could not parse the JSON body of your request."}}"#
+        br#"{"detail":[{"loc":["body"],"msg":"We could not parse the JSON body of your request.","type":"value_error"}]}"#
     );
 
     let at = format!(r#"{{"model":"a","deep":{}}}"#, nested(127));
@@ -862,7 +862,7 @@ fn malformed_json_is_refused_before_routing() {
             (refused.outcome, refused.status, refused.text.as_str()),
             (
                 Outcome::Refused,
-                400,
+                422,
                 "We could not parse the JSON body of your request."
             ),
             "{body}: {refused:?}"
@@ -872,7 +872,7 @@ fn malformed_json_is_refused_before_routing() {
     let not_json = one.arrive(6, b"not json");
     assert_eq!(
         (not_json.outcome, not_json.status),
-        (Outcome::Refused, 400),
+        (Outcome::Refused, 422),
         "one model configured routed a body that is not JSON: {not_json:?}"
     );
     let deep = format!(r#"{{"model":7,"deep":{}}}"#, nested(70));
@@ -888,6 +888,20 @@ fn malformed_json_is_refused_before_routing() {
     );
 }
 
+#[test]
+fn nanojev_keeps_its_malformed_json_status() {
+    let door = open_with(
+        r#"{"models":{"nano":{"provider":"np","protocol":"nanojev"}}}"#,
+        &[("np", "nanojev")],
+    );
+    let refused = door.arrive_on(1, "POST", "/api/evaluate", b"not json", &[]);
+    assert_eq!((refused.outcome, refused.status), (Outcome::Refused, 400));
+    assert_eq!(
+        refused.text,
+        "We could not parse the JSON body of your request."
+    );
+}
+
 /// The bounded parse depth (128): a body 128 deep is
 /// read, 129 and 130 are refused.
 #[test]
@@ -900,7 +914,7 @@ fn the_parse_depth_edge_is_bounded() {
         let refused = two.arrive(unit, at(n).as_bytes());
         assert_eq!(
             (refused.outcome, refused.status),
-            (Outcome::Refused, 400),
+            (Outcome::Refused, 422),
             "{} deep",
             n + 1
         );
@@ -935,7 +949,7 @@ fn a_body_that_is_not_utf8_is_refused() {
             (refused.outcome, refused.status, refused.text.as_str()),
             (
                 Outcome::Refused,
-                400,
+                422,
                 "We could not parse the JSON body of your request."
             ),
             "{body:?}: {refused:?}"
@@ -975,7 +989,7 @@ fn a_lone_surrogate_in_a_top_level_key_or_the_model_is_refused() {
             (refused.outcome, refused.status, refused.text.as_str()),
             (
                 Outcome::Refused,
-                400,
+                422,
                 "We could not parse the JSON body of your request."
             ),
             "{refused:?}"
@@ -1000,7 +1014,7 @@ fn invalid_unicode_is_refused_before_routing_with_or_without_an_alias() {
             let refused = door.arrive(unit, body);
             assert_eq!(
                 (refused.outcome, refused.status),
-                (Outcome::Refused, 400),
+                (Outcome::Refused, 422),
                 "{refused:?}"
             );
         }
@@ -1275,7 +1289,7 @@ fn project_over_an_unparseable_body_marks_its_fault_unparseable() {
     let refused = door.arrive(1, body);
     assert_eq!(
         (refused.outcome, refused.status),
-        (Outcome::Refused, 400),
+        (Outcome::Refused, 422),
         "{refused:?}"
     );
     let got = door.project(1, "/v1/systemone", body, None);

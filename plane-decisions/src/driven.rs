@@ -151,6 +151,17 @@ pub enum Unrouted {
 }
 
 impl Unrouted {
+    /// Jev reports unreadable JSON as a validation error (TypeSafe HTTPValidationError).
+    /// Nanojev retains its existing malformed-request status.
+    #[must_use]
+    pub fn status_in(&self, dialect: u32) -> u16 {
+        if dialect == tail::DIALECT_JEV && *self == Self::Unparsable {
+            422
+        } else {
+            self.status()
+        }
+    }
+
     /// The status the refusal wears.
     #[must_use]
     pub const fn status(&self) -> u16 {

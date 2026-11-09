@@ -26,6 +26,16 @@ waived required check. Other skips, missing results, failed MUSTs, and failed
 SHOULDs fail the assessment. The actual auth-off startup refusal is separately
 recorded as unsupported-profile evidence: the plane has no RFC 8707 audience,
 so core requires its key chain. Product admission is never weakened to boot it.
+Its **32 MUST and 13 SHOULD** remain owed and not run; the unsupported profile
+does not count as an executed or passing assessment. Decision calls deliberately
+require a principal for accounting, independently of the startup audience check.
+
+The shared `GET /v1/models` is served by the LLM plane's model catalogue. A plain
+request selects its OpenAI envelope, while Jev expects a different models envelope.
+There is currently no Jev negotiation signal on that request. The upstream
+`http.models` SHOULD therefore remains an explicit failure; this adapter neither
+rewrites the response nor adds a conflicting route. This prevents a claim that
+all applicable SHOULD requirements pass, even when every MUST passes.
 
 The provider backend is upstream's declared deterministic fake model. This
 assesses the gateway API contract and preservation of upstream semantic

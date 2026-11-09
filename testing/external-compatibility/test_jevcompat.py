@@ -69,6 +69,11 @@ class Accounting(unittest.TestCase):
             self.assertEqual(report["counts"]["auth-on"]["levels"]["MUST"]["owed"], 32)
             self.assertEqual(report["counts"]["auth-on"]["levels"]["SHOULD"]["owed"], 15)
             self.assertEqual(len(report["counts"]["auth-on"]["missing"]), 47)
+            off = report["counts"]["auth-off"]
+            self.assertFalse(off["complete"])
+            self.assertEqual(off["status"], "not-run")
+            self.assertEqual(off["levels"]["MUST"], {"declared": 33, "owed": 32, "pass": 0, "fail": 0, "skip": 32})
+            self.assertEqual(off["levels"]["SHOULD"], {"declared": 15, "owed": 13, "pass": 0, "fail": 0, "skip": 13})
             self.assertTrue(all(leg["status"] == "not-run" for leg in report["legs"].values()))
 
     def test_composition_allows_only_candidate_plane_substitution(self):
