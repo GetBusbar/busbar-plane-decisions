@@ -44,7 +44,7 @@ pub(crate) fn validation_error_body(message: &str) -> Vec<u8> {
     .expect("a text-only validation envelope serializes")
 }
 
-/// Nanojev retains its existing error vocabulary and envelope.
+/// The `{"error": {"code", "message"}}` envelope nanojev (and the classify route) keep.
 pub(crate) fn nanojev_error_body(code: &str, message: &str) -> Vec<u8> {
     format!(
         "{{\"error\":{{\"code\":{},\"message\":{}}}}}",
