@@ -1,5 +1,5 @@
-//! The wire words both dialects share: plain HTTP+JSON, the body relayed as the caller and the far
-//! end wrote it.
+//! The decision dialects' HTTP/JSON vocabulary and local refusal envelopes. Caller and far-end
+//! bodies are relayed as their writers supplied them.
 
 /// The pointer a SUCCESSFUL `systemone` response reports its billable usage count at.
 pub const PTR_USAGE_UNITS: &str = "/usage/units";
@@ -27,28 +27,31 @@ pub(crate) const FIELD_RETRY_AFTER: &str = "retry-after";
 /// The document type every body of this protocol is.
 pub(crate) const CONTENT_TYPE_JSON: &[u8] = b"application/json";
 
-/// Build the bare JSON error object jev's refusal/error shape is: `{"error": {"code": ..,
-/// "message": ..}}`.
-pub(crate) fn error_body(code: &str, message: &str) -> Vec<u8> {
-    const HEAD: &[u8] = b"{\"error\":{\"code\":";
-    const MIDDLE: &[u8] = b",\"message\":";
-    const TAIL: &[u8] = b"}}";
-    // One buffer, sized for the common case (nothing to escape), each string encoded into it as a
-    // `Value::String` displays it (serde's compact string encoding): no `Value`, no format string.
-    let mut body =
-        Vec::with_capacity(HEAD.len() + MIDDLE.len() + TAIL.len() + code.len() + message.len() + 4);
-    body.extend_from_slice(HEAD);
-    json_string(&mut body, code);
-    body.extend_from_slice(MIDDLE);
-    json_string(&mut body, message);
-    body.extend_from_slice(TAIL);
-    body
+/// TypeSafe System One's error envelope (also accepted by the official SDK).
+/// See https://api.typesafe.ai/openapi.json and jevcompat SPEC.md §2/§6.
+pub(crate) fn error_body(error_type: &str, message: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "detail": {"error_type": error_type, "message": message}
+    }))
+    .expect("a text-only error envelope serializes")
 }
 
-/// Append `text` as a JSON string.
-fn json_string(out: &mut Vec<u8>, text: &str) {
-    // Writing a `&str` into a `Vec` cannot fail.
-    let _ = serde_json::to_writer(&mut *out, text);
+/// A whole-body validation refusal, without inventing a more specific field location.
+pub(crate) fn validation_error_body(message: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "detail": [{"loc": ["body"], "msg": message, "type": "value_error"}]
+    }))
+    .expect("a text-only validation envelope serializes")
+}
+
+/// The `{"error": {"code", "message"}}` envelope nanojev (and the classify route) keep.
+pub(crate) fn nanojev_error_body(code: &str, message: &str) -> Vec<u8> {
+    format!(
+        "{{\"error\":{{\"code\":{},\"message\":{}}}}}",
+        serde_json::Value::from(code),
+        serde_json::Value::from(message),
+    )
+    .into_bytes()
 }
 
 #[cfg(test)]

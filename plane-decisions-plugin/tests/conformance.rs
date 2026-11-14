@@ -480,7 +480,7 @@ fn decisions_lifecycle_requests_and_short_buffers_match_both_real_doors() {
         ));
         assert_eq!(
             &reply[..refusal.out.reply_written as usize],
-            br#"{"error":{"code":"unsupported_operation","message":"denied"}}"#
+            br#"{"detail":{"error_type":"permission_denied","message":"denied"}}"#
         );
         let mut serve: Frame<ServeIn, ServeOut> = Frame::new(zero(), zero());
         serve.input.head = in_head();

@@ -591,7 +591,7 @@ slot!(
             }
             Err(unrouted) => {
                 out.set(|o| &o.refusal, UNROUTED);
-                out.set(|o| &o.refusal_status, u32::from(unrouted.status()));
+                out.set(|o| &o.refusal_status, u32::from(unrouted.status_in(arrived.dialect)));
                 return out.fail(Refusal::refused(unrouted.text()));
             }
         };
@@ -914,7 +914,7 @@ fn far_end(
             Ok(bytes) => (200, bytes),
             Err(_) => (
                 502,
-                crate::codec::error_body(
+                crate::codec::nanojev_error_body(
                     "classification_unavailable",
                     "classifier result unavailable or malformed",
                 ),
@@ -1019,7 +1019,7 @@ slot!(
         }
         let status = u16::try_from(input.status()).unwrap_or(0);
         let text = input.text().as_str().unwrap_or_default();
-        let body = driven::refusal_body(status, text);
+        let body = driven::refusal_body(input.dialect(), status, text);
         let (mut reply, mut fields, mut arena) =
             (input.reply_buf(), input.fields_buf(), input.arena_buf());
         reply.extend(&body);

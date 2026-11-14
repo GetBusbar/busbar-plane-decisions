@@ -12,10 +12,10 @@ The rules it serves:
   * `POST /v1/systemone` speaks `jev`, `POST /api/evaluate` speaks `nanojev`; any other path is the
     absence code, 404.
   * the caller's credential (`authorization: Bearer <key>`) must be one it was given, else `401`
-    `invalid_request`, before any hop.
+    `authentication_error` for Jev, before any hop.
   * the request routes by its top-level `model`: none named and exactly one model of the path's
-    dialect configured routes to it; none named and several is `400` `invalid_request`; a `model`
-    no entry of the path's dialect has is `404` `invalid_params`.
+    dialect configured routes to it; none named and several is `400` (`api_usage_error` for Jev); a `model`
+    no entry of the path's dialect has is `404` (`not_found` for Jev).
   * the body is relayed byte for byte, but for the top-level `model` value spliced to the model's
     `upstream_model` when one is set.
   * the far end receives every caller header but the credential carriers, `host`, `content-type`
@@ -24,8 +24,8 @@ The rules it serves:
     ends in a terminal `502` in jev's refusal shape, never the far end's bytes; a `nanojev` success
     with no `execution.states` count is relayed as the far end wrote it (busbar bills the plane's
     floor for it and says so in one log line; refusing it is the `refuse-uncounted` break).
-  * every refusal is exactly `{"error":{"code":<word>,"message":<text>}}`, the code word chosen by
-    status as `refusal_body` chooses it.
+  * locally rendered Jev errors follow TypeSafe's `detail.error_type/message` envelope;
+    nanojev retains its `error.code/message` envelope. Status and message are unchanged.
 
 Usage: reference_relay.py <config.json>; the config names `listen` (a port), `far` (the far end's
 base URL), `callers` (the caller keys), `providers` ({name: {"key", "protocol"}}), `models`
@@ -62,7 +62,16 @@ HOP_BY_HOP = {"connection", "keep-alive", "te", "trailer", "transfer-encoding", 
               "content-length", "proxy-connection"}
 
 
-def refusal(status, text):
+def refusal(status, text, dialect="jev"):
+    if dialect != "nanojev":
+        if status == 422:
+            body = {"detail": [{"loc": ["body"], "msg": text, "type": "value_error"}]}
+        else:
+            code = {401: "authentication_error", 403: "permission_denied", 404: "not_found",
+                    429: "rate_limit_error"}.get(status, "api_usage_error" if 400 <= status <= 499 else "internal_error")
+            body = {"detail": {"error_type": code, "message": text}}
+        return status, json.dumps(body, separators=(",", ":")).encode()
+
     if status in (403, 429):
         code = "unsupported_operation"
     elif status == 404:
@@ -131,26 +140,29 @@ class Relay(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def refuse(self, status, text):
+        return self.answer(*refusal(status, text, DIALECT_OF_PATH.get(self.path, "jev")))
+
     def do_GET(self):
         if self.path == "/healthz":
             return self.answer(200, b"ok")
-        return self.answer(*refusal(404, "no route"))
+        return self.refuse(404, "no route")
 
     def do_POST(self):
         cfg, brk = self.cfg, self.cfg.get("break", "")
         raw = self.rfile.read(int(self.headers.get("content-length") or 0))
         dialect = DIALECT_OF_PATH.get(self.path)
         if dialect is None:
-            return self.answer(*refusal(404, "no route serves this path"))
+            return self.refuse(404, "no route serves this path")
         auth = self.headers.get("authorization", "")
         if brk != "anonymous" and not (auth.startswith("Bearer ") and auth[7:] in cfg["callers"]):
-            return self.answer(*refusal(401, "a credential is required"))
+            return self.refuse(401, "a credential is required")
         try:
             doc = json.loads(raw)
         except ValueError:
-            return self.answer(*refusal(400, "We could not parse the JSON body of your request."))
+            return self.refuse(422 if dialect == "jev" else 400, "We could not parse the JSON body of your request.")
         if not isinstance(doc, dict):
-            return self.answer(*refusal(400, "We could not parse the JSON body of your request."))
+            return self.refuse(422 if dialect == "jev" else 400, "We could not parse the JSON body of your request.")
         models = cfg["models"]
         of_dialect = [m for m, e in models.items() if cfg["providers"][e["provider"]]["protocol"] == dialect]
         named = doc.get("model")
@@ -158,13 +170,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
             if len(of_dialect) == 1 or (brk == "guess-model" and of_dialect):
                 model = of_dialect[0]
             else:
-                return self.answer(*refusal(400, "the request names no model, and several decisions models are configured"))
+                return self.refuse(400, "the request names no model, and several decisions models are configured")
         elif not isinstance(named, str) or not named:
-            return self.answer(*refusal(400, "Missing required parameter: 'model'."))
+            return self.refuse(400, "Missing required parameter: 'model'.")
         elif named in of_dialect or (brk == "cross-dialect" and named in models):
             model = named
         else:
-            return self.answer(*refusal(404, f"The model '{named}' does not exist"))
+            return self.refuse(404, f"The model '{named}' does not exist")
         entry = models[model]
         provider = cfg["providers"][entry["provider"]]
         body = raw
@@ -191,16 +203,16 @@ class Relay(http.server.BaseHTTPRequestHandler):
             status, answer = resp.status, resp.read()
             ctype = resp.getheader("content-type", "application/json")
         except (OSError, http.client.HTTPException) as e:
-            return self.answer(*refusal(502, f"the decision provider could not be reached: {e}"))
+            return self.refuse(502, f"the decision provider could not be reached: {e}")
         finally:
             conn.close()
         if status >= 500:
             if brk == "relay-5xx":
                 return self.answer(status, answer, [("content-type", ctype)])
-            return self.answer(*refusal(502, "the decision provider failed"))
+            return self.refuse(502, "the decision provider failed")
         if 400 <= status < 500:
             if brk == "mask-error":
-                return self.answer(*refusal(502, "the decision provider refused"))
+                return self.refuse(502, "the decision provider refused")
             return self.answer(status, answer, [("content-type", ctype)])
         if dialect == "nanojev" and brk == "refuse-uncounted":
             try:
@@ -208,7 +220,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
             except (ValueError, AttributeError):
                 states = None
             if not isinstance(states, int) or isinstance(states, bool):
-                return self.answer(*refusal(502, "the provider's answer states no execution.states count"))
+                return self.refuse(502, "the provider's answer states no execution.states count")
         if brk == "rewrap-response":
             answer = json.dumps(json.loads(answer)).encode()
         return self.answer(status, answer, [("content-type", ctype)])

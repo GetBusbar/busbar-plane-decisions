@@ -217,31 +217,32 @@ class Target:
 # ── pure judgements ─────────────────────────────────────────────────────
 
 
-def jev_refusal_code(body):
+def jev_refusal_code(body, dialect="jev"):
     try:
         v = json.loads(body)
     except ValueError as e:
         raise Red(f"the refusal body is not JSON ({e}): `{show(body)}`")
     check(isinstance(v, dict), "the refusal body is not an object")
-    err = v.get("error")
-    check(isinstance(err, dict), "the refusal body has no `error` object")
+    envelope, field = ("error", "code") if dialect == "nanojev" else ("detail", "error_type")
+    err = v.get(envelope)
+    check(isinstance(err, dict), f"the refusal body has no `{envelope}` object")
     check(len(v) == 1 and len(err) == 2,
-          lambda: f'the refusal body carries members beyond {{"error":{{"code","message"}}}}: {show(body)}')
-    c, m = err.get("code"), err.get("message")
+          lambda: f"the refusal body carries members beyond {envelope}/{field}/message: {show(body)}")
+    c, m = err.get(field), err.get("message")
     check(isinstance(c, str) and c and isinstance(m, str) and m,
-          lambda: f'the refusal body is not {{"error":{{"code":<word>,"message":<text>}}}}: {show(body)}')
+          lambda: f"the refusal body's {envelope}/{field}/message are not text: {show(body)}")
     return c
 
 
-def is_jev_refusal(body, code):
-    got = jev_refusal_code(body)
+def is_jev_refusal(body, code, dialect="jev"):
+    got = jev_refusal_code(body, dialect)
     check(got == code, lambda: f"the refusal's code is `{got}`, not `{code}`")
 
 
-def judge_refused_before_dial(call, status, code):
+def judge_refused_before_dial(call, status, code, dialect="jev"):
     check(call.status == status, lambda: f"answered {call.status} `{show(call.body)}`, not the {status} refusal")
     check(call.hops == 0, lambda: f"the refused unit reached the far end ({call.hops} hop(s)); it must be refused before the dial")
-    is_jev_refusal(call.body, code)
+    is_jev_refusal(call.body, code, dialect)
 
 
 def served_once(call, success=SUCCESS):
@@ -372,16 +373,16 @@ def wire_one(t):
     run("relay.error", relay_error)
 
     def unauthenticated():
-        judge_refused_before_dial(t.call(PATH, REQUEST, bearer=None), 401, "invalid_request")
+        judge_refused_before_dial(t.call(PATH, REQUEST, bearer=None), 401, "authentication_error")
     run("refusal.unauthenticated", unauthenticated)
 
     def forged():
         key = t.bearer.split(" ", 1)[1]
-        judge_refused_before_dial(t.call(PATH, REQUEST, bearer="Bearer " + key[:-1] + ("b" if key.endswith("a") else "a")), 401, "invalid_request")
+        judge_refused_before_dial(t.call(PATH, REQUEST, bearer="Bearer " + key[:-1] + ("b" if key.endswith("a") else "a")), 401, "authentication_error")
     run("refusal.forged-credential", forged)
 
     def null_model():
-        judge_refused_before_dial(t.call(PATH, b'{"model":null}'), 400, "invalid_request")
+        judge_refused_before_dial(t.call(PATH, b'{"model":null}'), 400, "api_usage_error")
     run("models.null-400", null_model)
     out = run_checks(checks)
     t.far.reply((200, SUCCESS))
@@ -408,8 +409,8 @@ def wire_models(t):
         judge_upstream_model(c, sent, (t.far.last() or {}).get("body", b""), expected=expected)
 
     return run_checks([
-        ("models.unnamed-400", lambda: judge_refused_before_dial(t.call(PATH, models_request(None)), 400, "invalid_request")),
-        ("models.unknown-404", lambda: judge_refused_before_dial(t.call(PATH, models_request("jev-no-such-model")), 404, "invalid_params")),
+        ("models.unnamed-400", lambda: judge_refused_before_dial(t.call(PATH, models_request(None)), 400, "api_usage_error")),
+        ("models.unknown-404", lambda: judge_refused_before_dial(t.call(PATH, models_request("jev-no-such-model")), 404, "not_found")),
         ("models.upstream-model", lambda: (t.far.reply((200, SUCCESS)),
                                            judge_upstream_model(t.call(PATH, models_request(UPSTREAM_MODEL)),
                                                                 models_request(UPSTREAM_MODEL),
@@ -434,7 +435,7 @@ def wire_nanojev(t):
               lambda: f"the far end was asked at `{last['path']}` with `{show(last['body'])}`, not at {PATH_EVALUATE} with the caller's bytes")
 
     def wrong_dialect():
-        judge_refused_before_dial(t.call(PATH_EVALUATE, models_request(MODEL)), 404, "invalid_params")
+        judge_refused_before_dial(t.call(PATH_EVALUATE, models_request(MODEL)), 404, "invalid_params", dialect="nanojev")
 
     def no_count():
         # Owner ruling 2026-10-27 (plane-decisions #46): a success with no decision count is relayed
@@ -529,7 +530,7 @@ def busbar_checks(t):
         key = t.bearer.split(" ", 1)[1]
         c = t.call(PATH, REQUEST, bearer="Bearer " + key[:-1] + ("b" if key.endswith("a") else "a"))
         after = settled(lambda: spend(None), lambda _: False)
-        judge_refused_before_dial(c, 401, "invalid_request")
+        judge_refused_before_dial(c, 401, "authentication_error")
         unchanged(before, after)
 
     def meter():
@@ -561,7 +562,7 @@ def busbar_checks(t):
         before, was = spend(None), requests_of(key)
         c = t.call(PATH, REQUEST, bearer=bearer)
         after = settled(lambda: spend(None), lambda _: False)
-        judge_refused_before_dial(c, 403, "unsupported_operation")
+        judge_refused_before_dial(c, 403, "permission_denied")
         unchanged(before, after)
         now = requests_of(key)
         check(was == now, lambda: f"the key's usage counts {was} request(s) before the refusal and {now} after; a refused unit counts none")
@@ -577,7 +578,7 @@ def busbar_checks(t):
         t.far.reply((200, SUCCESS))
         second = t.call(PATH, REQUEST, bearer=bearer)
         after = settled(lambda: spend(None), lambda _: False)
-        judge_refused_before_dial(second, 429, "rate_limit")
+        judge_refused_before_dial(second, 429, "rate_limit_error")
         unchanged(before, after)
         now = requests_of(key)
         check(was == now, lambda: f"the key's usage counts {was} request(s) before the refusal and {now} after; a refused unit counts none")
