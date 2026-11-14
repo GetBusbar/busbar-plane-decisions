@@ -1133,7 +1133,7 @@ async fn serve_configured(
         .egress
         .clone()
         .expect("the composition sealed its egress");
-    let plane = composed.facts.plane.clone();
+    let plane = composed.facts.plane.lane_prefix().to_string();
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let statement = crate::root::loader::dispatch::rendering_of_library(&library_path)
