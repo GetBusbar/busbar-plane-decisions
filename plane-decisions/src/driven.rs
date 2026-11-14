@@ -242,6 +242,15 @@ const MODEL: &str = "model";
 /// Validate the bounded UTF-8 JSON document and read only its top-level `model`. Decision
 /// content has uniform syntax rules, regardless of field names; numeric values remain opaque.
 pub fn readable(body: &[u8]) -> Result<Option<serde_json::Value>, Unrouted> {
+    read_model(body).map(|model| model.map(|(model, _)| model))
+}
+
+/// [`readable`], with where the top-level `model`'s value sits in `body` (its last spelling, as
+/// [`spliced`] finds it): the one walk of the whole document a unit's `arrive` makes, whose span
+/// the unit keeps for its splice ([`spliced_at`]).
+pub fn read_model(
+    body: &[u8],
+) -> Result<Option<(serde_json::Value, std::ops::Range<usize>)>, Unrouted> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH) {
@@ -366,8 +375,9 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// Validate any root value; only an object's model is interpreted for routing.
-    fn top_level(&mut self) -> Result<Option<serde_json::Value>, ()> {
+    /// Validate any root value; only an object's model is interpreted for routing, and where its
+    /// value sits is kept.
+    fn top_level(&mut self) -> Result<Option<(serde_json::Value, std::ops::Range<usize>)>, ()> {
         self.eat_spaces();
         match self.peek() {
             Some(b'{') => {
@@ -388,8 +398,9 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// The root object's members, its `{` consumed.
-    fn head_object(&mut self) -> Result<Option<serde_json::Value>, ()> {
+    /// The root object's members, its `{` consumed: the last `model` member's value, and where it
+    /// sits.
+    fn head_object(&mut self) -> Result<Option<(serde_json::Value, std::ops::Range<usize>)>, ()> {
         let mut model = None;
         match self.next_non_space() {
             Some(b'}') => return Ok(None),
@@ -409,7 +420,7 @@ impl<'b> Skip<'b> {
             let start = self.at;
             self.skip_one()?;
             if key == MODEL {
-                model = Some(decoded(&self.bytes[start..self.at])?);
+                model = Some((decoded(&self.bytes[start..self.at])?, start..self.at));
             }
             match self.next_non_space() {
                 Some(b'}') => return Ok(model),
@@ -607,17 +618,9 @@ pub fn named_in(
 pub type Routed<'m, V> = (&'m str, &'m V, Option<String>);
 
 /// The model a claimed request routes over among the `models` its claim's dialect `serves` (the
-/// generation's configured names, each with what this plane keeps of it): the one it names, else
-/// the only one of that dialect configured.
-pub fn route_named<'m, V>(
-    body: &[u8],
-    models: &'m std::collections::BTreeMap<String, V>,
-    serves: impl Fn(&V) -> bool,
-) -> Result<Routed<'m, V>, Unrouted> {
-    route_read(&readable(body), models, serves)
-}
-
-/// [`route_named`] over a read of the body already made ([`readable`], once).
+/// generation's configured names, each with what this plane keeps of it), over a read of the body
+/// already made ([`readable`], once): the one it names, else the only one of that dialect
+/// configured.
 pub fn route_read<'m, V>(
     read: &Result<Option<serde_json::Value>, Unrouted>,
     models: &'m std::collections::BTreeMap<String, V>,
@@ -667,27 +670,20 @@ pub fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
     if named == upstream {
         return None;
     }
-    let value = serde_json::to_string(upstream).ok()?;
-    let mut out = Vec::with_capacity(body.len() - (span.end - span.start) + value.len());
-    out.extend_from_slice(body.get(..span.start)?);
-    out.extend_from_slice(value.as_bytes());
-    out.extend_from_slice(body.get(span.end..)?);
-    Some(out)
+    spliced_at(body, span.start..span.end, upstream)
 }
 
-/// Validate a document when its route needs a model rename, without numeric conversion.
+/// The `upstream_model` splice at a known place: `body` with the value at `at` (its top-level
+/// `model`'s, as [`read_model`] found it) replaced by `upstream`; `None` when `at` is not in `body`.
 #[must_use]
-pub fn spliceable_named(body: &[u8], named: Option<&str>, upstream: &str) -> bool {
-    match named {
-        // `named` came from a read [`readable`] accepted, so the body is UTF-8 and within the parse
-        // depth already; validate its syntax without interpreting numeric content.
-        Some(named) if named != upstream => {
-            #[cfg(test)]
-            crate::counts::bump(&crate::counts::VALIDITY_WALKS);
-            decodes(body)
-        }
-        _ => true,
-    }
+pub fn spliced_at(body: &[u8], at: std::ops::Range<usize>, upstream: &str) -> Option<Vec<u8>> {
+    let (head, tail) = (body.get(..at.start)?, body.get(at.end..)?);
+    let value = serde_json::to_string(upstream).ok()?;
+    let mut out = Vec::with_capacity(head.len() + value.len() + tail.len());
+    out.extend_from_slice(head);
+    out.extend_from_slice(value.as_bytes());
+    out.extend_from_slice(tail);
+    Some(out)
 }
 
 /// Whether the whole body is bounded UTF-8 JSON. Numeric syntax is validated without
@@ -734,10 +730,6 @@ impl<'de> serde::de::Visitor<'de> for ValidVisitor {
         Ok(Valid)
     }
 }
-
-/// The words for a request whose document would not parse where it had to be rewritten for its
-/// hop, at 500.
-pub const INTERNAL_ERROR: &str = "We received an unexpected internal error. Please try again.";
 
 /// The dialect whose claim `target` names (its path; a query is not the path), where one does.
 #[must_use]
@@ -869,17 +861,14 @@ pub enum NotApplied {
 }
 
 /// A rewrite applied in the dialect: the rewrite's document ([`rewrite_document`]) replaces the
-/// request wholesale.
+/// request wholesale. `caller_model` is the model the caller's request names, as its one read
+/// found it: a rewrite may name it, or the `routed` entry, and no other.
 pub fn rewritten_read(
     body: &[u8],
-    read: &Result<Option<serde_json::Value>, Unrouted>,
+    caller_model: Option<&str>,
     rewrite: &[u8],
     routed: &str,
 ) -> Result<Option<Vec<u8>>, NotApplied> {
-    let Ok(caller_model) = read else {
-        return Err(NotApplied::Fault);
-    };
-
     let current = match parsed(body) {
         Ok(serde_json::Value::Object(map)) => Some(map),
         Ok(_) => None,
@@ -889,7 +878,9 @@ pub fn rewritten_read(
         return Ok(None);
     };
     if let Some(named) = document.remove(MODEL) {
-        let same = named.as_str() == Some(routed) || caller_model.as_ref() == Some(&named);
+        let same = named
+            .as_str()
+            .is_some_and(|named| named == routed || caller_model == Some(named));
         if !same {
             return Err(NotApplied::Model(ModelRewritten {
                 // A `model` that is no string is named by its kind only: the refusal is logged,
@@ -1634,8 +1625,10 @@ fn reported(class: u32, count: Count) -> Units {
     }
 }
 
-/// THE CALLER FIELDS THE FAR END NEVER RECEIVES, besides the credential carriers: the ones the
-/// plane writes itself (the document type) and the ones naming the hop (`host`).
+/// THE CALLER FIELDS THE FAR END NEVER RECEIVES: the ones the plane writes itself (the document
+/// type) and the ones naming the hop (`host`). The credential carriers and hop-by-hop fields
+/// (`busbar_contract::abi::host::conn::connector::NEVER_KEPT`) never reach the plane: busbar keeps
+/// them off every arrival.
 pub const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
 
 /// The caller's fields the far end receives, held in one buffer per unit: each field's name
@@ -1665,13 +1658,13 @@ fn relayed(name: &[u8]) -> bool {
     crate::counts::bump(&crate::counts::FIELD_JUDGEMENTS);
     !NOT_RELAYED
         .iter()
-        .chain(busbar_contract::abi::host::conn::connector::NEVER_KEPT)
         .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
 }
 
 /// The caller's fields the far end receives, in the order the caller sent them, a repeated name
-/// keeping every value: every field the caller sent but [`NOT_RELAYED`]'s and the credential
-/// carriers' (a same-dialect relay passes every header but the governed set).
+/// keeping every value: every field the host lent but [`NOT_RELAYED`]'s (a same-dialect relay
+/// passes every header but the governed set; busbar keeps the credential carriers off the arrival).
+/// Each field is judged once.
 #[must_use]
 pub fn relayed_fields<'f, I>(caller: I) -> RelayedFields
 where
@@ -1679,11 +1672,11 @@ where
     I::IntoIter: Clone,
 {
     let fields = caller.into_iter();
-    let (mut size, mut count) = (0, 0);
-    for (name, value) in fields.clone().filter(|(name, _)| relayed(name)) {
-        size += name.len() + value.len();
-        count += 1;
-    }
+    // Sized for every field the host lent: the few the plane drops are not judged twice to save
+    // their bytes.
+    let (size, count) = fields.clone().fold((0, 0), |(size, count), (name, value)| {
+        (size + name.len() + value.len(), count + 1)
+    });
     let mut kept = RelayedFields {
         bytes: Vec::with_capacity(size),
         ends: Vec::with_capacity(count),
