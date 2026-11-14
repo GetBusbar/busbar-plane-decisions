@@ -34,7 +34,7 @@ busbar-contract = { workspace = true }
 # this crate reads ONLY the handful of declared pointers (never `state`/`answers`) to build facts.
 # Only a hook rewrite materializes the document, after its syntax and depth are checked. Keep opaque numbers exact;
 # routing and model-only splicing never convert numeric content.
-serde_json = { workspace = true, features = ["unbounded_depth", "arbitrary_precision"] }
+serde_json = { workspace = true, features = ["unbounded_depth"] }
 serde = { workspace = true }
 # The plane's log lines (the unreadable-usage 5029 diagnostic and the refused hook rewrite): the
 # door's call capture carries them to the plugin's host log, compiled in or dropped in.
