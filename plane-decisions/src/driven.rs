@@ -242,6 +242,8 @@ const MODEL: &str = "model";
 /// Validate the bounded UTF-8 JSON document and read only its top-level `model`. Decision
 /// content has uniform syntax rules, regardless of field names; numeric values remain opaque.
 pub fn readable(body: &[u8]) -> Result<Option<serde_json::Value>, Unrouted> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH) {
         return Err(Unrouted::Unparsable);
     }
@@ -647,6 +649,8 @@ pub fn route_read<'m, V>(
 /// unchanged.
 #[must_use]
 pub fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::MODEL_FINDS);
     let span = match busbar_contract::spans::resolve_pointer(body, codec::PTR_MODEL) {
         busbar_contract::spans::Resolved::Found(span) => span,
         busbar_contract::spans::Resolved::Missing => return None,
@@ -677,7 +681,11 @@ pub fn spliceable_named(body: &[u8], named: Option<&str>, upstream: &str) -> boo
     match named {
         // `named` came from a read [`readable`] accepted, so the body is UTF-8 and within the parse
         // depth already; validate its syntax without interpreting numeric content.
-        Some(named) if named != upstream => decodes(body),
+        Some(named) if named != upstream => {
+            #[cfg(test)]
+            crate::counts::bump(&crate::counts::VALIDITY_WALKS);
+            decodes(body)
+        }
         _ => true,
     }
 }
@@ -686,6 +694,8 @@ pub fn spliceable_named(body: &[u8], named: Option<&str>, upstream: &str) -> boo
 /// conversion; strings must have valid escapes and paired surrogates.
 #[must_use]
 pub fn valid(body: &[u8]) -> bool {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH)
         || core::str::from_utf8(body).is_err()
     {
@@ -1651,6 +1661,8 @@ impl RelayedFields {
 
 /// Whether the caller's field `name` reaches the far end.
 fn relayed(name: &[u8]) -> bool {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::FIELD_JUDGEMENTS);
     !NOT_RELAYED
         .iter()
         .chain(busbar_contract::abi::host::conn::connector::NEVER_KEPT)
