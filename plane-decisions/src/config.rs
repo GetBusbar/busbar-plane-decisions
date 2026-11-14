@@ -195,9 +195,11 @@ pub fn snapshot_spec(dialects: &[u32]) -> SnapshotSpec {
     }
 }
 
-/// What a claimed arrival routes over: a model's dialect, and its `upstream_model`.
+/// What a claimed arrival routes over: a model's name, its dialect, and its `upstream_model`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRoute {
+    /// The configured name, shared: a unit `arrive` routes over it keeps it without a copy.
+    pub name: Arc<str>,
     /// Its index in [`tail::DIALECTS`].
     pub dialect: u32,
     /// Its `upstream_model`.
@@ -230,6 +232,7 @@ pub fn routes(
             Ok((
                 name.clone(),
                 ModelRoute {
+                    name: Arc::from(name.as_str()),
                     dialect: dialect_named(name, protocol)?,
                     upstream: model.upstream_model.as_deref().map(Arc::from),
                 },

@@ -137,3 +137,7 @@ pub use plane_door::door;
 #[cfg(test)]
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
+
+/// Test-only occurrence counters: how many times a per-unit derivation ran, per test thread.
+#[cfg(test)]
+mod counts;

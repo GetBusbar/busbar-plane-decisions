@@ -2,13 +2,13 @@ use super::*;
 use crate::codec::tests::read_raw;
 use crate::meta::CLASS_DECISION;
 
-/// [`route_named`] without the `model` the body named.
+/// [`route_read`] over a read of the body made here, without the `model` the body named.
 fn route_model<'m, V>(
     body: &[u8],
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<(&'m str, &'m V), Unrouted> {
-    route_named(body, models, serves).map(|(name, entry, _)| (name, entry))
+    route_read(&readable(body), models, serves).map(|(name, entry, _)| (name, entry))
 }
 
 /// [`project_read`] over a read of the request made here.
@@ -21,10 +21,13 @@ fn project_hook<'r, V>(
     project_read(request, &readable(request), dialect, routes, dialect_of)
 }
 
-/// [`rewritten_read`] over a read of the body made here, its request as bytes.
+/// [`rewritten_read`] over the caller model a read of the body made here names, its request as
+/// bytes.
 fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>>, NotApplied> {
     let mut scratch = Scratch::default();
-    rewritten_read(body, &readable(body), rewrite, routed, &mut scratch).map(|applied| {
+    let read = readable(body);
+    let caller_model = read.as_ref().ok().and_then(Option::as_ref);
+    rewritten_read(body, caller_model, rewrite, routed, &mut scratch).map(|applied| {
         applied.map(|applied| match applied {
             Rewrite::Unchanged => body.to_vec(),
             Rewrite::Replaced => scratch.out.clone(),
@@ -532,18 +535,17 @@ fn the_request_fee_is_counted_on_a_success_alone() {
     );
 }
 
-/// THE CALLER'S FIELDS REACH THE FAR END (DEC-SERVE Q2, DIALECT-FIDELITY F2): every one, in order,
-/// a repeated name keeping each value, but the governed set (the document type the plane writes, the
-/// hop's `host`, the credential carriers), compared without case.
+/// THE CALLER'S FIELDS REACH THE FAR END (DEC-SERVE Q2, DIALECT-FIDELITY F2): every one the host
+/// lends, in order, a repeated name keeping each value, but the plane's governed set (the document
+/// type the plane writes, the hop's `host`), compared without case.
 #[test]
 fn every_caller_field_but_the_governed_set_is_relayed() {
-    let caller: [(&[u8], &[u8]); 7] = [
+    let caller: [(&[u8], &[u8]); 6] = [
         (b"X-Trace", b"a"),
-        (b"Authorization", b"Bearer caller-key"),
         (b"content-type", b"text/plain"),
         (b"Host", b"busbar.example"),
         (b"x-trace", b"b"),
-        (b"Proxy-Authorization", b"Basic x"),
+        (b"Accept-Encoding", b"gzip"),
         (b"accept-language", b"en"),
     ];
     let kept = relayed_fields(caller);
@@ -560,36 +562,28 @@ fn every_caller_field_but_the_governed_set_is_relayed() {
     assert!(relayed_fields(std::iter::empty()).is_empty());
 }
 
+/// SINGLE-PATH SP-P11: the plane judges a caller field against its own [`NOT_RELAYED`] list only.
+/// The credential carriers and hop-by-hop fields (`connector::NEVER_KEPT`) are busbar's to keep off
+/// the arrival, which it does before `arrive` (the root cell
+/// `a_decisions_provider_is_handed_the_planned_credential_and_never_the_callers` holds it end to
+/// end); the plane does not filter them a second time.
 #[test]
-fn red_no_caller_credential_carrier_is_relayed() {
-    let canaries: [(&[u8], &[u8]); 8] = [
-        (b"x-api-key", b"CANARY-x-api-key"),
-        (b"Api-Key", b"CANARY-api-key"),
-        (b"X-Goog-Api-Key", b"CANARY-x-goog-api-key"),
-        (b"Cookie", b"session=CANARY-cookie"),
-        (b"x-amz-security-token", b"CANARY-x-amz-security-token"),
-        (b"Authorization", b"Bearer CANARY-authorization"),
-        (b"X-Trace", b"kept"),
-        (b"set-cookie", b"CANARY-set-cookie"),
-    ];
-    let kept = relayed_fields(canaries);
-    for (name, value) in kept.iter() {
-        assert!(
-            !value.windows(6).any(|w| w == b"CANARY"),
-            "the caller's `{}` crossed to the far end",
-            String::from_utf8_lossy(name)
-        );
+fn only_the_planes_own_fields_are_judged_unrelayed() {
+    for name in NOT_RELAYED {
+        let field: [(&[u8], &[u8]); 1] = [(name.as_bytes(), b"v")];
+        assert!(relayed_fields(field).is_empty(), "`{name}` is relayed");
     }
+    let lent: [(&[u8], &[u8]); 2] = [(b"X-Trace", b"kept"), (b"X-Request-Id", b"r-1")];
     assert_eq!(
-        kept.iter()
+        relayed_fields(lent)
+            .iter()
             .map(|(n, v)| (n.to_vec(), v.to_vec()))
             .collect::<Vec<_>>(),
-        vec![(b"x-trace".to_vec(), b"kept".to_vec())]
+        vec![
+            (b"x-trace".to_vec(), b"kept".to_vec()),
+            (b"x-request-id".to_vec(), b"r-1".to_vec()),
+        ]
     );
-    for carrier in busbar_contract::abi::host::conn::connector::NEVER_KEPT {
-        let field: [(&[u8], &[u8]); 1] = [(carrier.as_bytes(), b"CANARY")];
-        assert!(relayed_fields(field).is_empty(), "`{carrier}` is relayed");
-    }
 }
 
 /// The money rule's reading of a whole answer by its declared pointers, as the body would be read
@@ -1142,7 +1136,6 @@ fn opaque_numbers_are_valid_under_every_content_key() {
                 Ok(Some(ModelRead::Text("m".to_string())))
             );
             assert!(valid(body.as_bytes()));
-            assert!(spliceable_named(body.as_bytes(), Some("m"), "upstream"));
             let expected = body.replacen(r#""model":"m""#, r#""model":"upstream""#, 1);
             assert_eq!(
                 spliced(body.as_bytes(), "upstream"),
@@ -1352,32 +1345,6 @@ fn a_rewrite_over_a_body_that_does_not_parse_is_a_fault_before_the_rewrite_is_re
         rewritten(b"{\"model\":", &rewrite_of(r#"{"state":{}}"#), "m"),
         Err(NotApplied::Fault)
     );
-}
-
-/// The splice check validates the document directly, without reading its model again.
-#[test]
-fn spliceable_validates_without_a_second_head_read() {
-    let bad = br#"{"model":"jev","x":"\uZZZZ"}"#;
-    assert!(readable(bad).is_err());
-    assert!(
-        spliceable_named(bad, Some("jev"), "jev"),
-        "no rewrite needed"
-    );
-    assert!(spliceable_named(bad, None, "jev-1"), "no model named");
-    for bad in [
-        bad.as_slice(),
-        br#"{"model":"jev","x":"\ud800"}"#,
-        br#"{"model":"jev","x":01}"#,
-        br#"{"model":"jev","x":1e}"#,
-        br#"{"model":"jev"} trailing"#,
-    ] {
-        assert!(!spliceable_named(bad, Some("jev"), "jev-1"), "{bad:?}");
-    }
-    assert!(spliceable_named(
-        br#"{"model":"jev"}"#,
-        Some("jev"),
-        "jev-1"
-    ));
 }
 
 #[test]

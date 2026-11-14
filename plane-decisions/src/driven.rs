@@ -242,6 +242,24 @@ pub enum ModelRead {
 /// Validate the bounded UTF-8 JSON document and read only its top-level `model`. Decision
 /// content has uniform syntax rules, regardless of field names; numeric values remain opaque.
 pub fn readable(body: &[u8]) -> Result<Option<ModelRead>, Unrouted> {
+    read_model(body).map(|model| model.map(|(model, _)| model))
+}
+
+/// Where a value sits in a request body: its bytes `start..end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    /// Its first byte.
+    pub start: usize,
+    /// One past its last byte.
+    pub end: usize,
+}
+
+/// [`readable`], with where the top-level `model`'s value sits in `body` (its last spelling, as
+/// [`spliced`] finds it): the one walk of the whole document a unit's `arrive` makes, whose place
+/// the unit keeps for its splice ([`spliced_at`]).
+pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH) {
         return Err(Unrouted::Unparsable);
     }
@@ -308,8 +326,9 @@ impl<'b> Skip<'b> {
         self.bump()
     }
 
-    /// Validate any root value; only an object's model is interpreted for routing.
-    fn top_level(&mut self) -> Result<Option<ModelRead>, ()> {
+    /// Validate any root value; only an object's model is interpreted for routing, and where its
+    /// value sits is kept.
+    fn top_level(&mut self) -> Result<Option<(ModelRead, At)>, ()> {
         self.eat_spaces();
         match self.peek() {
             Some(b'{') => {
@@ -330,8 +349,9 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// The root object's members, its `{` consumed.
-    fn head_object(&mut self) -> Result<Option<ModelRead>, ()> {
+    /// The root object's members, its `{` consumed: the last `model` member's value, and where it
+    /// sits.
+    fn head_object(&mut self) -> Result<Option<(ModelRead, At)>, ()> {
         let mut model = None;
         match self.next_non_space() {
             Some(b'}') => return Ok(None),
@@ -349,7 +369,11 @@ impl<'b> Skip<'b> {
             let start = self.at;
             self.skip_one()?;
             if is_model {
-                model = Some(decoded(&self.bytes[start..self.at])?);
+                let at = At {
+                    start,
+                    end: self.at,
+                };
+                model = Some((decoded(&self.bytes[start..self.at])?, at));
             }
             match self.next_non_space() {
                 Some(b'}') => return Ok(model),
@@ -560,22 +584,16 @@ pub(crate) fn named_in(
 pub type Routed<'m, V> = (&'m str, &'m V, Option<String>);
 
 /// The model a claimed request routes over among the `models` its claim's dialect `serves` (the
-/// generation's configured names, each with what this plane keeps of it): the one it names, else
-/// the only one of that dialect configured.
-pub fn route_named<'m, V>(
-    body: &[u8],
-    models: &'m std::collections::BTreeMap<String, V>,
-    serves: impl Fn(&V) -> bool,
-) -> Result<Routed<'m, V>, Unrouted> {
-    route_read(&readable(body), models, serves)
-}
-
-/// [`route_named`] over a read of the body already made ([`readable`], once).
+/// generation's configured names, each with what this plane keeps of it), over a read of the body
+/// already made ([`readable`], once): the one it names, else the only one of that dialect
+/// configured.
 pub(crate) fn route_read<'m, V>(
     read: &Result<Option<ModelRead>, Unrouted>,
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::ROUTE_READS);
     let requested = named_in(read)?;
     match &requested {
         Some(name) => models
@@ -610,6 +628,8 @@ pub fn spliced(body: &[u8], upstream: &str, out: &mut Vec<u8>) -> bool {
 
 /// [`spliced`]'s work, `None` where the body passes through.
 fn splice_into(body: &[u8], upstream: &str, out: &mut Vec<u8>) -> Option<()> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::MODEL_FINDS);
     let span = match busbar_contract::spans::resolve_pointer(body, codec::PTR_MODEL) {
         busbar_contract::spans::Resolved::Found(span) => span,
         busbar_contract::spans::Resolved::Missing => return None,
@@ -626,27 +646,42 @@ fn splice_into(body: &[u8], upstream: &str, out: &mut Vec<u8>) -> Option<()> {
     if !string_decodes(named) || Unescaped::of(named).eq(upstream.bytes()) {
         return None;
     }
-    out.extend_from_slice(body.get(..span.start)?);
-    doc::push_string(out, upstream.bytes());
-    out.extend_from_slice(body.get(span.end..)?);
-    Some(())
+    let at = At {
+        start: span.start,
+        end: span.end,
+    };
+    splice_at_into(body, at, upstream, out)
 }
 
-/// Validate a document when its route needs a model rename, without numeric conversion.
+/// The `upstream_model` splice at a known place: `body` with the value at `at` (its top-level
+/// `model`'s, as [`read_model`] found it) replaced by `upstream`, appended to `out`; whether it
+/// was (`false` when `at` is not in `body`, and `out` is then no more than it was). Nothing of
+/// `body` is searched.
 #[must_use]
-pub fn spliceable_named(body: &[u8], named: Option<&str>, upstream: &str) -> bool {
-    match named {
-        // `named` came from a read [`readable`] accepted, so the body is UTF-8 and within the parse
-        // depth already; validate its syntax without interpreting numeric content.
-        Some(named) if named != upstream => decodes(body),
-        _ => true,
+pub fn spliced_at(body: &[u8], at: At, upstream: &str, out: &mut Vec<u8>) -> bool {
+    let kept = out.len();
+    if splice_at_into(body, at, upstream, out).is_none() {
+        out.truncate(kept);
+        return false;
     }
+    true
+}
+
+/// [`spliced_at`]'s work, `None` where `at` is not in `body`.
+fn splice_at_into(body: &[u8], at: At, upstream: &str, out: &mut Vec<u8>) -> Option<()> {
+    let (head, tail) = (body.get(..at.start)?, body.get(at.end..)?);
+    out.extend_from_slice(head);
+    doc::push_string(out, upstream.bytes());
+    out.extend_from_slice(tail);
+    Some(())
 }
 
 /// Whether the whole body is bounded UTF-8 JSON. Numeric syntax is validated without
 /// conversion; strings must have valid escapes and paired surrogates.
 #[must_use]
 pub fn valid(body: &[u8]) -> bool {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH)
         || core::str::from_utf8(body).is_err()
     {
@@ -686,13 +721,11 @@ impl<'de> serde::de::Visitor<'de> for ValidVisitor {
     }
 }
 
-/// The words for a request whose document would not parse where it had to be rewritten for its
-/// hop, at 500.
-pub const INTERNAL_ERROR: &str = "We received an unexpected internal error. Please try again.";
-
 /// The dialect whose claim `target` names (its path; a query is not the path), where one does.
 #[must_use]
 pub fn dialect_at(target: &str) -> Option<u32> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::DIALECT_LOOKUPS);
     let path = path_of(target);
     tail::CLAIMS
         .iter()
@@ -708,7 +741,7 @@ fn path_of(target: &str) -> &str {
 /// The role the one turn of a projected request is shown under: the caller's.
 pub const PROJECTED_ROLE: &str = "user";
 
-/// What a hook is shown of one request ([`project_read`]): the entry it routes over, its dialect's
+/// What a hook is shown of one request ([`projected`]): the entry it routes over, its dialect's
 /// name and the characters of the request document, which is the view's one turn and its body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Projected<'r> {
@@ -720,9 +753,23 @@ pub struct Projected<'r> {
     pub chars: usize,
 }
 
-/// Project one request of `dialect` for the hooks: the model it routes over among the `routes` of
-/// that dialect ([`route_read`]; `dialect_of` reads a route's dialect), the dialect's name and the
-/// size of the document.
+/// Project one request of `dialect` for the hooks, over the `entry` it was routed over at arrival:
+/// the entry, the dialect's name and the size of the document.
+#[must_use]
+pub fn projected<'r>(request: &[u8], entry: &'r str, dialect: u32) -> Projected<'r> {
+    Projected {
+        entry,
+        dialect: tail::DIALECTS
+            .get(dialect as usize)
+            .copied()
+            .unwrap_or_default(),
+        chars: chars_of(request),
+    }
+}
+
+/// Project one request of `dialect` no arrival routed (the plane keeps no state for its unit):
+/// [`projected`] over the model it routes over among the `routes` of that dialect
+/// ([`route_read`]; `dialect_of` reads a route's dialect).
 #[must_use]
 pub fn project_read<'r, V>(
     request: &[u8],
@@ -733,15 +780,7 @@ pub fn project_read<'r, V>(
 ) -> Projected<'r> {
     let entry =
         route_read(read, routes, |r| dialect_of(r) == dialect).map_or("", |(name, _, _)| name);
-    let chars = chars_of(request);
-    Projected {
-        entry,
-        dialect: tail::DIALECTS
-            .get(dialect as usize)
-            .copied()
-            .unwrap_or_default(),
-        chars,
-    }
+    projected(request, entry, dialect)
 }
 
 /// The characters of a request document, as the hook view counts them.
@@ -845,16 +884,15 @@ fn describe(named: &[u8], scratch: &mut Scratch) -> Cow<'static, str> {
 
 /// A rewrite applied in the dialect: the rewrite's document ([`rewrite_document`]) replaces the
 /// request wholesale. Where it changes the request, the new request is built in `scratch`.
+/// `caller_model` is the model the caller's request names, as its one read found it: a rewrite
+/// may name it, or the `routed` entry, and no other. A body that does not parse is a FAULT.
 pub fn rewritten_read(
     body: &[u8],
-    read: &Result<Option<ModelRead>, Unrouted>,
+    caller_model: Option<&ModelRead>,
     rewrite: &[u8],
     routed: &str,
     scratch: &mut Scratch,
 ) -> Result<Option<Rewrite>, NotApplied> {
-    let Ok(caller_model) = read else {
-        return Err(NotApplied::Fault);
-    };
     if !valid(body) {
         return Err(NotApplied::Fault);
     }
@@ -1657,8 +1695,10 @@ fn reported(class: u32, count: Count) -> Units {
     }
 }
 
-/// THE CALLER FIELDS THE FAR END NEVER RECEIVES, besides the credential carriers: the ones the
-/// plane writes itself (the document type) and the ones naming the hop (`host`).
+/// THE CALLER FIELDS THE FAR END NEVER RECEIVES: the ones the plane writes itself (the document
+/// type) and the ones naming the hop (`host`). The credential carriers and hop-by-hop fields
+/// (`busbar_contract::abi::host::conn::connector::NEVER_KEPT`) never reach the plane: busbar keeps
+/// them off every arrival.
 pub(crate) const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
 
 /// The caller's fields the far end receives, held in one buffer per unit: each field's name
@@ -1684,15 +1724,17 @@ impl RelayedFields {
 
 /// Whether the caller's field `name` reaches the far end.
 fn relayed(name: &[u8]) -> bool {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::FIELD_JUDGEMENTS);
     !NOT_RELAYED
         .iter()
-        .chain(busbar_contract::abi::host::conn::connector::NEVER_KEPT)
         .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
 }
 
 /// The caller's fields the far end receives, in the order the caller sent them, a repeated name
-/// keeping every value: every field the caller sent but [`NOT_RELAYED`]'s and the credential
-/// carriers' (a same-dialect relay passes every header but the governed set).
+/// keeping every value: every field the host lent but [`NOT_RELAYED`]'s (a same-dialect relay
+/// passes every header but the governed set; busbar keeps the credential carriers off the arrival).
+/// Each field is judged once.
 #[must_use]
 pub fn relayed_fields<'f, I>(caller: I) -> RelayedFields
 where
@@ -1700,8 +1742,10 @@ where
     I::IntoIter: Clone,
 {
     let fields = caller.into_iter();
+    // Sized for every field the host lent: the few the plane drops are not judged twice to save
+    // their bytes.
     let (mut size, mut count) = (0, 0);
-    for (name, value) in fields.clone().filter(|(name, _)| relayed(name)) {
+    for (name, value) in fields.clone() {
         size += name.len() + value.len();
         count += 1;
     }

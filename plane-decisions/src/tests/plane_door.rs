@@ -401,3 +401,274 @@ fn the_wait_is_spelled_in_decimal() {
         assert_eq!(&digits[at..], n.to_string().as_bytes());
     }
 }
+
+/// What [`Drive::arrive`] answered.
+#[derive(Debug)]
+struct Arrived {
+    outcome: Outcome,
+    /// The entry the arrival routed over.
+    entry: String,
+}
+
+/// What [`Drive::project`] answered.
+#[derive(Debug)]
+struct Projected {
+    outcome: Option<Outcome>,
+    /// The view's pool and dialect.
+    pool: String,
+    dialect: String,
+}
+
+/// What [`Drive::attempt`] or [`Drive::caller`] answered.
+#[derive(Debug)]
+struct Answered {
+    /// The fields the ATTEMPT wrote, `(name, value)`.
+    fields: Vec<(String, String)>,
+    /// The piece went to the far end.
+    far: bool,
+    /// The bytes it carried.
+    bytes: Vec<u8>,
+}
+
+/// One generation's request path, driven in-crate over the slot bodies' own steps: `arrive`'s
+/// [`admit`] and what a unit keeps of it, `project`'s [`projection`], an ATTEMPT's
+/// [`Unit::attempted`] and its fields, and a caller piece's [`far_request`]. The crate forbids
+/// unsafe code, so its own tests cannot cross the door's ABI (`tests/door_harness`); a test that
+/// reads [`crate::counts`] around the door's work drives it here.
+struct Drive {
+    routes: Routes,
+    units: BTreeMap<u64, Unit>,
+}
+
+/// A drive over `settings`, the host stating provider `typesafe`'s protocol `jev`.
+fn open(settings: &str) -> Drive {
+    let section = read_settings(settings.as_bytes()).expect("the section reads");
+    Drive {
+        routes: routed(&section),
+        units: BTreeMap::new(),
+    }
+}
+
+impl Drive {
+    fn arrive(&mut self, unit: u64, body: &[u8]) -> Arrived {
+        self.arrive_on(unit, "POST", ops::PATH_SYSTEMONE, body, &[])
+    }
+
+    fn arrive_on(
+        &mut self,
+        unit: u64,
+        verb: &str,
+        target: &str,
+        body: &[u8],
+        fields: &[(&str, &str)],
+    ) -> Arrived {
+        let refused = Arrived {
+            outcome: Outcome::Refused,
+            entry: String::new(),
+        };
+        let Some(arrived) = driven::arrive(verb, target) else {
+            return refused;
+        };
+        let Ok(admitted) = admit(&self.routes, arrived.dialect, false, body) else {
+            return refused;
+        };
+        let entry = admitted.model.to_string();
+        let mut kept = Unit {
+            caller: driven::relayed_fields(
+                fields.iter().map(|(n, v)| (n.as_bytes(), v.as_bytes())),
+            ),
+            ..Unit::default()
+        };
+        kept.admitted(admitted, Some(arrived.dialect));
+        self.units.insert(unit, kept);
+        Arrived {
+            outcome: Outcome::Ready,
+            entry,
+        }
+    }
+
+    fn project(
+        &mut self,
+        unit: u64,
+        target: &str,
+        body: &[u8],
+        rewrite: Option<&[u8]>,
+    ) -> Projected {
+        let routes = &self.routes;
+        let mut scratch = crate::doc::Scratch::default();
+        let mut held = None;
+        match projection(
+            self.units.get_mut(&unit),
+            &mut held,
+            || std::sync::Arc::new(routes.clone()),
+            target,
+            body,
+            rewrite.unwrap_or_default(),
+            &mut scratch,
+        ) {
+            Ok((view, _)) => Projected {
+                outcome: Some(Outcome::Ready),
+                pool: view.entry.to_string(),
+                dialect: view.dialect.to_string(),
+            },
+            Err(outcome) => Projected {
+                outcome: Some(outcome),
+                pool: String::new(),
+                dialect: String::new(),
+            },
+        }
+    }
+
+    /// An ATTEMPT: its dialect's fields, then the caller's relayed fields.
+    fn attempt(&mut self, unit: u64) -> Answered {
+        let unit = self.units.get_mut(&unit).expect("an arrived unit");
+        let dialect = unit.claim.expect("a dialect's claim");
+        let request = driven::attempt_request(dialect).expect("the claim's head");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let fields = request
+            .fields
+            .iter()
+            .map(|(n, v)| ((*n).to_string(), text(*v)))
+            .chain(unit.caller.iter().map(|(n, v)| (text(n), text(v))))
+            .collect();
+        unit.attempted(dialect);
+        Answered {
+            fields,
+            far: false,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// The caller's whole body, after an ATTEMPT: what goes to the far end.
+    fn caller(&mut self, unit: u64, bytes: &[u8]) -> Answered {
+        let unit = self.units.get(&unit).expect("an arrived unit");
+        let dialect = unit.claim.expect("a dialect's claim");
+        let mut request = Vec::new();
+        let built = far_request(unit, dialect, bytes, &mut request);
+        Answered {
+            fields: Vec::new(),
+            far: unit.attempt,
+            bytes: if built { request } else { bytes.to_vec() },
+        }
+    }
+}
+
+/// A hook's rewrite envelope, as the kernel hands it: one turn whose content is `document`.
+fn rewrite_of(document: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "messages": [{ "role": "user", "content": document }],
+        "tools": [],
+    }))
+    .expect("JSON")
+}
+
+/// SINGLE-PATH SP-V1: a unit's entry is resolved once, at `arrive`. `project`, and each
+/// re-projection after a rewrite, reads the entry and the claim's dialect `arrive` kept: it never
+/// looks the dialect up again nor re-routes the body. The model-switch refusal is judged against
+/// the entry `arrive` kept.
+#[test]
+fn entry_resolved_once() {
+    use crate::counts::{get, DIALECT_LOOKUPS, ROUTE_READS};
+    let mut door = open(r#"{"models":{"a":{"provider":"typesafe"},"b":{"provider":"typesafe"}}}"#);
+    let body = br#"{"model":"b","state":{"amount":7}}"#;
+    let (routes, dialects) = (get(&ROUTE_READS), get(&DIALECT_LOOKUPS));
+    assert_eq!(door.arrive(1, body).entry, "b");
+    let view = door.project(1, ops::PATH_SYSTEMONE, body, None);
+    assert_eq!(
+        (view.outcome, view.pool.as_str(), view.dialect.as_str()),
+        (Some(Outcome::Ready), "b", "jev"),
+        "{view:?}"
+    );
+    let rewritten = door.project(
+        1,
+        ops::PATH_SYSTEMONE,
+        body,
+        Some(&rewrite_of(r#"{"model":"b","state":{"amount":8}}"#)),
+    );
+    assert_eq!(
+        (rewritten.outcome, rewritten.pool.as_str()),
+        (Some(Outcome::Ready), "b"),
+        "{rewritten:?}"
+    );
+    let switched = door.project(
+        1,
+        ops::PATH_SYSTEMONE,
+        body,
+        Some(&rewrite_of(r#"{"model":"a","state":{}}"#)),
+    );
+    assert_eq!(switched.outcome, Some(Outcome::Refused), "{switched:?}");
+    assert_eq!(
+        get(&ROUTE_READS) - routes,
+        1,
+        "the unit is routed once, at arrive"
+    );
+    assert_eq!(
+        get(&DIALECT_LOOKUPS) - dialects,
+        0,
+        "project reads the claim's dialect arrive kept"
+    );
+}
+
+/// SINGLE-PATH SP-P11: a unit's body is walked whole once, at `arrive`. The projection and the
+/// splice read what `arrive` kept (the body is valid, and where its `model` sits), and each caller
+/// field is judged once against the plane's own `NOT_RELAYED` list; the far end is still sent the
+/// routed `upstream_model`, every other byte as the caller sent it.
+#[test]
+fn body_walked_once() {
+    use crate::counts::{get, FIELD_JUDGEMENTS, MODEL_FINDS, VALIDITY_WALKS};
+    let mut door = open(r#"{"models":{"m":{"provider":"typesafe","upstream_model":"up"}}}"#);
+    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
+    let fields = [
+        ("X-Trace", "t-1"),
+        ("Host", "busbar.example"),
+        ("accept-language", "en"),
+    ];
+    let (walks, finds, judged) = (
+        get(&VALIDITY_WALKS),
+        get(&MODEL_FINDS),
+        get(&FIELD_JUDGEMENTS),
+    );
+    let arrived = door.arrive_on(1, "POST", ops::PATH_SYSTEMONE, body, &fields);
+    assert_eq!(
+        (arrived.outcome, arrived.entry.as_str()),
+        (Outcome::Ready, "m"),
+        "{arrived:?}"
+    );
+    let view = door.project(1, ops::PATH_SYSTEMONE, body, None);
+    assert_eq!(
+        (view.outcome, view.pool.as_str()),
+        (Some(Outcome::Ready), "m"),
+        "{view:?}"
+    );
+    let attempt = door.attempt(1);
+    assert_eq!(
+        attempt.fields,
+        [
+            ("content-type", "application/json"),
+            ("x-trace", "t-1"),
+            ("accept-language", "en"),
+        ]
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+    );
+    let sent = door.caller(1, body);
+    assert!(sent.far, "{sent:?}");
+    assert_eq!(
+        sent.bytes,
+        br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
+    );
+    assert_eq!(
+        get(&VALIDITY_WALKS) - walks,
+        1,
+        "the body is walked whole once, at arrive"
+    );
+    assert_eq!(
+        get(&MODEL_FINDS) - finds,
+        0,
+        "the splice reads where arrive found the model"
+    );
+    assert_eq!(
+        get(&FIELD_JUDGEMENTS) - judged,
+        fields.len(),
+        "each caller field is judged once"
+    );
+}
