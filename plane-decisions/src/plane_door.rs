@@ -38,12 +38,12 @@ use busbar_contract::abi::sdk::{Generations, Instance, Keyed, Lent, Out, Safe, S
 
 use crate::claims;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, FIELD_RETRY_AFTER};
-#[cfg(test)]
-use crate::config::DecisionsSection;
 use crate::config::INGRESS;
 pub use crate::config::{
-    generation_spec, read_dealt, read_settings, routes, snapshot_spec, spoken_overrides, ModelRoute,
+    generation_spec, read_dealt, read_settings, routes, spoken_overrides, ModelRoute,
 };
+#[cfg(test)]
+use crate::config::{snapshot_spec, DecisionsSection};
 use crate::driven::{self, tail, CallerAnswer, FarEndReading, Source};
 use crate::meta::PLANE_KEY;
 

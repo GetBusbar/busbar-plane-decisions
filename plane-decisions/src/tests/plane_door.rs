@@ -528,7 +528,7 @@ impl Drive {
         let fields = request
             .fields
             .iter()
-            .map(|(n, v)| ((*n).to_string(), text(*v)))
+            .map(|(n, v)| ((*n).to_string(), text(v)))
             .chain(unit.caller.iter().map(|(n, v)| (text(n), text(v))))
             .collect();
         unit.attempted(dialect);

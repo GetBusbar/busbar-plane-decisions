@@ -73,7 +73,7 @@ mod codec;
 )]
 mod doc;
 // Settings and boot: read once per validate, open or refresh, never on a request.
-mod config;
+pub mod config;
 // busbar:request-path
 #[cfg_attr(
     not(test),
