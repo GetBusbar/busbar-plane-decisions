@@ -87,7 +87,7 @@ impl Meter {
 
     fn report(mut self, case: &str) {
         let runs = self.ns.len().max(1) as u64;
-        self.ns.sort_unstable();
+        self.ns.sort();
         let at = |q: f64| self.ns[((self.ns.len() - 1) as f64 * q) as usize];
         println!(
             "{case:<44} {:>8.1} allocs {:>10.1} B {:>9} ns p50 {:>9} ns p99",

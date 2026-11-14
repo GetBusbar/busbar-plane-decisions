@@ -60,7 +60,15 @@ impl Request {
         }
         let mut request: Self =
             serde_json::from_slice(bytes).map_err(|_| "invalid classification request")?;
-        request.tiers.sort_unstable_by(|a, b| a.label.cmp(&b.label));
+        // Ordered at insert (stable: equal labels stay adjacent for the duplicate check). A tier
+        // list over the cap is refused below, so it is not worth ordering.
+        if request.tiers.len() <= 32 {
+            let given = std::mem::take(&mut request.tiers);
+            for tier in given {
+                let at = request.tiers.partition_point(|t| t.label <= tier.label);
+                request.tiers.insert(at, tier);
+            }
+        }
         if request.version != 1
             || request.model.is_empty()
             || !(2..=32).contains(&request.tiers.len())

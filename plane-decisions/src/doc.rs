@@ -367,20 +367,23 @@ fn key_bytes<'o>(object: &'o [u8], entry: &Entry) -> &'o [u8] {
 fn sort_run(object: &[u8], entries: &mut Vec<Entry>) -> Option<(usize, usize)> {
     let base = entries.len();
     let walked = scan(object, 0, |m| {
-        entries.push(Entry {
+        let new = Entry {
             key: (m.key_start, m.key_start + m.raw_key.len()),
             value: (m.value_start, m.value_end),
-        });
+        };
+        // Ordered at insert by unescaped name; a repeated name goes after its earlier members,
+        // so those stay in the order written.
+        let at = base
+            + entries[base..].partition_point(|e| {
+                Unescaped::of(key_bytes(object, e)).cmp(Unescaped::of(key_bytes(object, &new)))
+                    != std::cmp::Ordering::Greater
+            });
+        entries.insert(at, new);
     });
     if walked.is_none() {
         entries.truncate(base);
         return None;
     }
-    entries[base..].sort_unstable_by(|x, y| {
-        Unescaped::of(key_bytes(object, x))
-            .cmp(Unescaped::of(key_bytes(object, y)))
-            .then(x.value.0.cmp(&y.value.0))
-    });
     Some((base, entries.len()))
 }
 
