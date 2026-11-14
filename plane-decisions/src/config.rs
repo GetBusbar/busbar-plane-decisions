@@ -50,7 +50,6 @@ pub struct DecisionsSection {
     /// decisions unit beside the deployment's global hooks, over the view this plane's `project`
     /// answers. The door never reads it itself.
     #[serde(default)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub hooks: Vec<String>,
     /// The reserved upstream-credential override: `own` (this deployment's own credential, the
     /// default) or `passthrough` (relay the caller's). `None` means inherit whatever the
@@ -58,7 +57,6 @@ pub struct DecisionsSection {
     ///
     /// The kernel reads it off the folded section; the door never does.
     #[serde(default)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub upstream_credentials: Option<UpstreamCreds>,
 }
 
