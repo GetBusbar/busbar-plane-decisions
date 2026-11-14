@@ -378,3 +378,26 @@ fn settings_schema_integer_tokens_match_native_parser() {
         }
     }
 }
+
+/// The `Retry-After` wait is spelled as `to_string` spells it, with no allocation.
+#[test]
+fn the_wait_is_spelled_in_decimal() {
+    for n in [
+        1_u32,
+        7,
+        9,
+        10,
+        42,
+        99,
+        100,
+        3_600,
+        86_400,
+        999_999_999,
+        1_000_000_000,
+        u32::MAX,
+    ] {
+        let mut digits = [0_u8; 10];
+        let at = decimal(n, &mut digits);
+        assert_eq!(&digits[at..], n.to_string().as_bytes());
+    }
+}
