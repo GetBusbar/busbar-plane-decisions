@@ -30,12 +30,25 @@ pub(crate) const CONTENT_TYPE_JSON: &[u8] = b"application/json";
 /// Build the bare JSON error object jev's refusal/error shape is: `{"error": {"code": ..,
 /// "message": ..}}`.
 pub(crate) fn error_body(code: &str, message: &str) -> Vec<u8> {
-    format!(
-        "{{\"error\":{{\"code\":{},\"message\":{}}}}}",
-        serde_json::Value::from(code),
-        serde_json::Value::from(message),
-    )
-    .into_bytes()
+    const HEAD: &[u8] = b"{\"error\":{\"code\":";
+    const MIDDLE: &[u8] = b",\"message\":";
+    const TAIL: &[u8] = b"}}";
+    // One buffer, sized for the common case (nothing to escape), each string encoded into it as a
+    // `Value::String` displays it (serde's compact string encoding): no `Value`, no format string.
+    let mut body =
+        Vec::with_capacity(HEAD.len() + MIDDLE.len() + TAIL.len() + code.len() + message.len() + 4);
+    body.extend_from_slice(HEAD);
+    json_string(&mut body, code);
+    body.extend_from_slice(MIDDLE);
+    json_string(&mut body, message);
+    body.extend_from_slice(TAIL);
+    body
+}
+
+/// Append `text` as a JSON string.
+fn json_string(out: &mut Vec<u8>, text: &str) {
+    // Writing a `&str` into a `Vec` cannot fail.
+    let _ = serde_json::to_writer(&mut *out, text);
 }
 
 #[cfg(test)]

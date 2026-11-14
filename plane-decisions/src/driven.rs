@@ -272,6 +272,26 @@ fn decoded(span: &[u8]) -> Result<serde_json::Value, ()> {
     }
 }
 
+/// The text between a string token's quotes, where the token (`span`, quotes included) holds no
+/// escape and no inner quote: then the text IS the string, byte for byte, with nothing to decode.
+fn unescaped(span: &[u8]) -> Option<&[u8]> {
+    let inner = span.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    (!inner.iter().any(|&b| b == b'\\' || b == b'"')).then_some(inner)
+}
+
+/// Whether a root member's name (`span`, one string token with its quotes, already validated by
+/// [`Skip::skip_string`]) is [`MODEL`]: compared as written where it holds no escape, without
+/// building the name; decoded first only where it does (`"\u006dodel"` is `model`).
+fn names_model(span: &[u8]) -> Result<bool, ()> {
+    if let Some(inner) = unescaped(span) {
+        return Ok(inner == MODEL.as_bytes());
+    }
+    match decoded(span)? {
+        serde_json::Value::String(key) => Ok(key == MODEL),
+        _ => Err(()),
+    }
+}
+
 /// An iterative JSON syntax walk. It validates every string, while keeping numbers as lexemes.
 struct Skip<'b> {
     bytes: &'b [u8],
@@ -280,6 +300,53 @@ struct Skip<'b> {
 
 /// Simple JSON escapes, apart from `u`.
 const SIMPLE_ESCAPES: &[u8] = b"\"\\/bfnrt";
+
+/// How many open containers [`Open`] keeps as bits, with no allocation: twice the parse depth
+/// ([`MAX_PARSE_DEPTH`]) every walked body is bounded to before its walk.
+const OPEN_INLINE: usize = 256;
+
+/// [`Skip::skip_one`]'s containers still open, innermost last (`true` an object): one bit per
+/// level, held inline up to [`OPEN_INLINE`] levels and spilled to the heap past them only, so a
+/// walk of a body within the parse depth never allocates (a nested member value used to cost one
+/// `Vec` per value).
+#[derive(Default)]
+struct Open {
+    bits: [u64; OPEN_INLINE / 64],
+    len: usize,
+    spill: Vec<bool>,
+}
+
+impl Open {
+    fn push(&mut self, object: bool) {
+        if self.len < OPEN_INLINE {
+            let (word, bit) = (self.len / 64, self.len % 64);
+            if object {
+                self.bits[word] |= 1_u64 << bit;
+            } else {
+                self.bits[word] &= !(1_u64 << bit);
+            }
+        } else {
+            self.spill.push(object);
+        }
+        self.len += 1;
+    }
+
+    fn last(&self) -> Option<bool> {
+        let top = self.len.checked_sub(1)?;
+        if top < OPEN_INLINE {
+            Some(self.bits[top / 64] & (1_u64 << (top % 64)) != 0)
+        } else {
+            self.spill.last().copied()
+        }
+    }
+
+    fn pop(&mut self) {
+        if self.len > OPEN_INLINE {
+            self.spill.pop();
+        }
+        self.len = self.len.saturating_sub(1);
+    }
+}
 
 impl<'b> Skip<'b> {
     const fn new(bytes: &'b [u8]) -> Self {
@@ -397,16 +464,14 @@ impl<'b> Skip<'b> {
         loop {
             let key_start = self.at - 1;
             self.skip_string()?;
-            let serde_json::Value::String(key) = decoded(&self.bytes[key_start..self.at])? else {
-                return Err(());
-            };
+            let is_model = names_model(&self.bytes[key_start..self.at])?;
             if self.next_non_space() != Some(b':') {
                 return Err(());
             }
             self.eat_spaces();
             let start = self.at;
             self.skip_one()?;
-            if key == MODEL {
+            if is_model {
                 model = Some(decoded(&self.bytes[start..self.at])?);
             }
             match self.next_non_space() {
@@ -420,7 +485,7 @@ impl<'b> Skip<'b> {
     /// One value validated without
     /// recursion: the containers still open are kept innermost last (`true` an object).
     fn skip_one(&mut self) -> Result<(), ()> {
-        let mut open: Vec<bool> = Vec::new();
+        let mut open = Open::default();
         loop {
             match self.next_non_space().ok_or(())? {
                 first @ (b'-' | b'0'..=b'9') => self.skip_number_token(first)?,
@@ -451,7 +516,7 @@ impl<'b> Skip<'b> {
             }
 
             loop {
-                let Some(&object) = open.last() else {
+                let Some(object) = open.last() else {
                     return Ok(());
                 };
                 match (self.next_non_space(), object) {
@@ -612,7 +677,8 @@ pub fn route_named<'m, V>(
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
-    route_read(&readable(body), models, serves)
+    // The read is this call's own: the name it holds is moved into the answer, not copied.
+    route_requested(named_of(readable(body)), models, serves)
 }
 
 /// [`route_named`] over a read of the body already made ([`readable`], once).
@@ -621,7 +687,26 @@ pub fn route_read<'m, V>(
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
-    let requested = named_in(read)?;
+    route_requested(named_in(read), models, serves)
+}
+
+/// [`named_in`] of a read this call owns: the same answer, the name moved out of the read.
+fn named_of(read: Result<Option<serde_json::Value>, Unrouted>) -> Result<Option<String>, Unrouted> {
+    match read? {
+        None => Ok(None),
+        Some(serde_json::Value::String(name)) if name.is_empty() => Err(Unrouted::EmptyModel),
+        Some(serde_json::Value::String(name)) => Ok(Some(name)),
+        Some(_) => Err(Unrouted::NotAName),
+    }
+}
+
+/// [`route_read`] over the model the request names ([`named_in`]).
+fn route_requested<'m, V>(
+    requested: Result<Option<String>, Unrouted>,
+    models: &'m std::collections::BTreeMap<String, V>,
+    serves: impl Fn(&V) -> bool,
+) -> Result<Routed<'m, V>, Unrouted> {
+    let requested = requested?;
     match &requested {
         Some(name) => models
             .get_key_value(name.as_str())
@@ -642,9 +727,75 @@ pub fn route_read<'m, V>(
 
 /// The `upstream_model` splice: `body` with its top-level `model` value replaced by `upstream`, when
 /// the body names a model and it differs from `upstream`; `None` when the body passes through
-/// unchanged.
+/// unchanged. [`splice`]'s parts, joined (the door writes the parts straight into its reply).
+#[cfg(test)]
 #[must_use]
 pub fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
+    splice(body, upstream).map(|s| s.parts().concat())
+}
+
+/// The spliced request, in the parts it is written in: the caller's bytes before the `model`
+/// value, the routed model as a JSON string, the caller's bytes after it. Nothing of the caller's
+/// is copied to build it.
+#[derive(Debug)]
+pub struct Splice<'a> {
+    head: &'a [u8],
+    value: Quoted<'a>,
+    tail: &'a [u8],
+}
+
+/// A model written as a JSON string.
+#[derive(Debug)]
+enum Quoted<'a> {
+    /// A name with nothing JSON escapes: written between quotes as it is.
+    Plain(&'a str),
+    /// A name with a quote, a backslash or a control character: serde's encoding of it.
+    Encoded(Vec<u8>),
+}
+
+impl Splice<'_> {
+    /// The request's bytes, in order: their concatenation is the spliced request.
+    #[must_use]
+    pub fn parts(&self) -> [&[u8]; 5] {
+        match &self.value {
+            Quoted::Plain(name) => [self.head, b"\"", name.as_bytes(), b"\"", self.tail],
+            Quoted::Encoded(value) => [self.head, value.as_slice(), b"", b"", self.tail],
+        }
+    }
+}
+
+/// `name` as a JSON string ([`Splice`]'s value). serde escapes exactly a quote, a backslash and the
+/// control characters below `0x20`; a name with none of them is written as it is.
+fn quoted(name: &str) -> Option<Quoted<'_>> {
+    if name.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20) {
+        serde_json::to_vec(name).ok().map(Quoted::Encoded)
+    } else {
+        Some(Quoted::Plain(name))
+    }
+}
+
+/// The model a `model` value `span` names, as [`splice`] reads it: a JSON string, or none. One
+/// spelled with no escape is the bytes between its quotes (no control character, UTF-8), borrowed;
+/// only an escaped one is decoded.
+fn model_named(span: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(inner) = unescaped(span) {
+        if inner.iter().any(|&b| b < 0x20) {
+            return None;
+        }
+        return core::str::from_utf8(inner)
+            .ok()
+            .map(std::borrow::Cow::Borrowed);
+    }
+    serde_json::from_slice::<String>(span)
+        .ok()
+        .map(std::borrow::Cow::Owned)
+}
+
+/// The `upstream_model` splice of `body`, in parts ([`Splice`]): its top-level `model` value
+/// replaced by `upstream` when the body names a model and it differs from `upstream`; `None` when the
+/// body passes through unchanged.
+#[must_use]
+pub fn splice<'a>(body: &'a [u8], upstream: &'a str) -> Option<Splice<'a>> {
     let span = match busbar_contract::spans::resolve_pointer(body, codec::PTR_MODEL) {
         busbar_contract::spans::Resolved::Found(span) => span,
         busbar_contract::spans::Resolved::Missing => return None,
@@ -657,16 +808,15 @@ pub fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
                 .value()
         }
     };
-    let named: String = serde_json::from_slice(body.get(span.start..span.end)?).ok()?;
+    let named = model_named(body.get(span.start..span.end)?)?;
     if named == upstream {
         return None;
     }
-    let value = serde_json::to_string(upstream).ok()?;
-    let mut out = Vec::with_capacity(body.len() - (span.end - span.start) + value.len());
-    out.extend_from_slice(body.get(..span.start)?);
-    out.extend_from_slice(value.as_bytes());
-    out.extend_from_slice(body.get(span.end..)?);
-    Some(out)
+    Some(Splice {
+        head: body.get(..span.start)?,
+        value: quoted(upstream)?,
+        tail: body.get(span.end..)?,
+    })
 }
 
 /// Validate a document when its route needs a model rename, without numeric conversion.
@@ -695,6 +845,12 @@ pub fn valid(body: &[u8]) -> bool {
 /// Whether `span`, one string with its quotes, decodes: every escape
 /// whole and every surrogate paired.
 fn string_decodes(span: &[u8]) -> bool {
+    // With no escape, serde's string read is exactly this: the bytes between the quotes, no
+    // control character among them (the token walk refused one before this is asked), as UTF-8.
+    // Only a string with escapes needs the decoder, which buffers it.
+    if let Some(inner) = unescaped(span) {
+        return !inner.iter().any(|&b| b < 0x20) && core::str::from_utf8(inner).is_ok();
+    }
     let mut de = serde_json::Deserializer::from_slice(span);
     <Valid as serde::Deserialize>::deserialize(&mut de).is_ok() && de.end().is_ok()
 }
@@ -1277,9 +1433,25 @@ impl FarEndReading {
     }
 
     /// Read one far-end piece (relayed to the caller as it is, by the door).
+    ///
+    /// Byte for byte the reading [`Self::byte`] makes, without visiting the bytes no reading
+    /// depends on: inside a string that is no member name read, only its closing quote or an
+    /// escape changes the reading, so the scan jumps to the next of either (an answer is mostly
+    /// such string bytes); and once the root object is read whole, nothing after it is read.
     pub fn piece(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.byte(b);
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.rooted && self.root_object && self.depth == 0 {
+                return;
+            }
+            if self.in_str && !self.str_key && !self.escaped {
+                match memchr::memchr2(b'"', b'\\', &bytes[i..]) {
+                    Some(skipped) => i += skipped,
+                    None => return,
+                }
+            }
+            self.byte(bytes[i]);
+            i += 1;
         }
     }
 
@@ -1318,11 +1490,17 @@ impl FarEndReading {
         let Some(slot) = self.scalar_of.take() else {
             return;
         };
+        (self.error, self.members) = self.with_scalar(slot);
+    }
+
+    /// `/error` and the counts as they stand once the scalar being read for `slot` ends.
+    fn with_scalar(&self, slot: Slot) -> (Option<bool>, [Member; 3]) {
+        let (mut error, mut members) = (self.error, self.members);
         let raw = &self.scalar[..self.scalar_len];
         match slot {
-            Slot::Error => self.error = Some(raw != b"null"),
+            Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
-                self.members[i] = if raw == b"null" {
+                members[i] = if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
                     Member::Unreadable
@@ -1332,6 +1510,7 @@ impl FarEndReading {
             }
             _ => {}
         }
+        (error, members)
     }
 
     /// A member name, read whole.
@@ -1480,9 +1659,12 @@ impl FarEndReading {
 
     /// The reading as the answer stands: a scalar the answer ended in is read as it is.
     fn settled(&self) -> (Option<bool>, [Member; 3]) {
-        let mut done = self.clone();
-        done.end_scalar();
-        (done.error, done.members)
+        // Only the scalar's ending is applied, to copies of the two fields it touches: the whole
+        // reading (~120 bytes) is no longer cloned for each of the last piece's several asks.
+        match self.scalar_of {
+            Some(slot) => self.with_scalar(slot),
+            None => (self.error, self.members),
+        }
     }
 
     /// Whether the answer, with the far end's `status`, is a SUCCESS: a `2xx` status and no

@@ -1815,3 +1815,277 @@ fn a_non_success_bills_nothing_on_every_path() {
     assert_eq!(reading.cut(Some(500)), [None; 4]);
     assert_ne!(reading.floored(Some(200)), [None; 4]);
 }
+
+/// Answers the far-end reading is pinned over: strings with and without escapes in values and
+/// names, `\u` escapes, nested and repeated usage, a closed root with bytes after it, and roots
+/// that are no object.
+const READING_ANSWERS: &[&[u8]] = &[
+    br#"{"answers":{"blob":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"usage":{"units":4}}"#,
+    br#"{"answers":{"blob":"a\"b\\c\u0022d\n"},"usage":{"units":4,"input_tokens":12}}"#,
+    br#"{"note":"\"usage\":{\"units\":9}","usage":{"un\u0069ts":2.5,"output_tokens":"7"}}"#,
+    br#"{"usage":{"units":1},"usage":{"input_tokens":3}} {"usage":{"units":8}}"#,
+    br#"{"error":null,"usage":{"units":"\\"}, "tail":"\u00e9\u00e9"}"#,
+    br#"{"error":{"message":"no \"quota\""},"usage":{"units":1}}"#,
+    br#"{"execution":{"states":3,"x":"\\\\\\"}}"#,
+    br#"["usage",{"units":1}]"#,
+    br#""a string \" root""#,
+    br#"  {"a":[["deep","\\"],{"usage":{"units":5}}],"usage":{"units":6}}"#,
+    br#"{"usage":{"units":123456789012345678901234567890123}}"#,
+    br#"{"u\"sage":1,"usage":{"units":2}}"#,
+];
+
+/// The reading byte by byte, as [`FarEndReading::piece`] read before it skipped string insides.
+fn byte_reading(dialect: u32, pieces: &[&[u8]]) -> FarEndReading {
+    let mut reading = FarEndReading::for_dialect(dialect);
+    for piece in pieces {
+        for &b in *piece {
+            reading.byte(b);
+        }
+    }
+    reading
+}
+
+/// The skipping piece reader reaches exactly the state of the byte-by-byte one, wherever the
+/// answer is cut into pieces, and `settled` answers what ending a copy's scalar did.
+#[test]
+fn the_skipping_piece_reader_is_the_byte_reader() {
+    for dialect in [tail::DIALECT_JEV, tail::DIALECT_NANOJEV] {
+        for answer in READING_ANSWERS {
+            for cut in 0..=answer.len() {
+                let (head, rest) = answer.split_at(cut);
+                let mut skipping = FarEndReading::for_dialect(dialect);
+                skipping.piece(head);
+                assert_eq!(
+                    skipping,
+                    byte_reading(dialect, &[head]),
+                    "{:?} cut at {cut}",
+                    String::from_utf8_lossy(answer)
+                );
+                let mut whole = skipping.clone();
+                whole.end_scalar();
+                assert_eq!(skipping.settled(), (whole.error, whole.members));
+                skipping.piece(rest);
+                let expected = byte_reading(dialect, &[head, rest]);
+                assert_eq!(skipping, expected, "{:?}", String::from_utf8_lossy(answer));
+                let mut whole = skipping.clone();
+                whole.end_scalar();
+                assert_eq!(skipping.settled(), (whole.error, whole.members));
+            }
+        }
+    }
+}
+
+/// serde's verdict on one string token, as [`string_decodes`] asked it of every string before.
+fn serde_string_decodes(span: &[u8]) -> bool {
+    let mut de = serde_json::Deserializer::from_slice(span);
+    <Valid as serde::Deserialize>::deserialize(&mut de).is_ok() && de.end().is_ok()
+}
+
+/// A string with no escape is judged without serde exactly as serde judges it: control
+/// characters, DEL, non-ASCII, invalid UTF-8 and stray quotes included.
+#[test]
+fn an_unescaped_string_decodes_as_serde_decodes_it() {
+    let mut spans: Vec<Vec<u8>> = [
+        &br#""""#[..],
+        br#""plain""#,
+        "\"\u{e9}\u{4e2d}\u{1f600}\"".as_bytes(),
+        b"\"\x7f\"",
+        b"\"a\x01b\"",
+        b"\"\x1f\"",
+        b"\"\xff\"",
+        b"\"\xc3\"",
+        b"\"\xed\xa0\x80\"",
+        br#""a"b""#,
+        br#""a\"b""#,
+        br#""\ud800""#,
+        br#""\ud83d\ude00""#,
+        br#""\u00e9""#,
+        br#""\x""#,
+        b"\"",
+        b"",
+        b"x",
+    ]
+    .iter()
+    .map(|s| s.to_vec())
+    .collect();
+    for b in 0..=u8::MAX {
+        spans.push(vec![b'"', b, b'"']);
+        spans.push(vec![b'"', b'a', b, b'z', b'"']);
+    }
+    for span in &spans {
+        assert_eq!(
+            string_decodes(span),
+            serde_string_decodes(span),
+            "{:?}",
+            String::from_utf8_lossy(span)
+        );
+    }
+}
+
+/// A walk nested deeper than the inline open-container bits spills, and judges exactly as serde.
+#[test]
+fn a_walk_past_the_inline_open_containers_judges_as_serde() {
+    let deep = |levels: usize, open: &str, close: &str, inner: &str| {
+        format!("{}{inner}{}", open.repeat(levels), close.repeat(levels))
+    };
+    let cases = [
+        deep(OPEN_INLINE + 40, "[", "]", "1"),
+        deep(OPEN_INLINE + 40, r#"{"a":"#, "}", "[]"),
+        deep(OPEN_INLINE, "[", "]", ""),
+        deep(OPEN_INLINE + 1, r#"[{"k":"#, "}]", "null"),
+        format!(
+            "{}{}",
+            "[".repeat(OPEN_INLINE + 3),
+            "]".repeat(OPEN_INLINE + 2)
+        ),
+        format!(
+            "{}}}{}",
+            "[".repeat(OPEN_INLINE + 3),
+            "]".repeat(OPEN_INLINE + 2)
+        ),
+        format!(
+            "{}{}",
+            r#"{"a":["#.repeat(OPEN_INLINE / 2 + 9),
+            "]}".repeat(OPEN_INLINE / 2 + 9)
+        ),
+        format!(
+            "{}{}",
+            r#"{"a":["#.repeat(OPEN_INLINE / 2 + 9),
+            "}]".repeat(OPEN_INLINE / 2 + 9)
+        ),
+    ];
+    for case in &cases {
+        let mut de = serde_json::Deserializer::from_str(case);
+        de.disable_recursion_limit();
+        let serde_ok = <serde::de::IgnoredAny as serde::Deserialize>::deserialize(&mut de).is_ok()
+            && de.end().is_ok();
+        assert_eq!(decodes(case.as_bytes()), serde_ok, "{case}");
+    }
+    let mut open = Open::default();
+    let levels: Vec<bool> = (0..OPEN_INLINE * 2 + 5).map(|i| i % 3 == 0).collect();
+    for &object in &levels {
+        open.push(object);
+        assert_eq!(open.last(), Some(object));
+    }
+    for &object in levels.iter().rev() {
+        assert_eq!(open.last(), Some(object));
+        open.pop();
+    }
+    assert_eq!(open.last(), None);
+}
+
+/// The read the hook view takes refuses exactly the bodies the whole-document check refuses, so
+/// `project` judges a body by its one read.
+#[test]
+fn the_route_read_refuses_exactly_what_the_document_check_refuses() {
+    let bodies: &[&[u8]] = &[
+        br#"{"model":"jev","state":{}}"#,
+        br#"{"\u006dodel":"jev"}"#,
+        br#"{"mode":"jev","model":3}"#,
+        br#"{"model":"jev",}"#,
+        br#"{"model":"jev"} x"#,
+        br#"{"model":"\ud800"}"#,
+        br#"{"a":"\ud800","model":"m"}"#,
+        br#"{"a":[1,2,{"b":-0.5e+3}],"model":"m"}"#,
+        br#"{"a":01}"#,
+        br#"[1,2]"#,
+        br#""text""#,
+        br#"12"#,
+        br#"tru"#,
+        br#"{"a" "b"}"#,
+        b"{\"a\":\"\x01\"}",
+        b"{\"a\":\"\xff\"}",
+        br#"{}"#,
+        br#"  {"model" : "m" }  "#,
+        b"",
+    ];
+    let too_deep = format!(
+        "{}{}",
+        "[".repeat(MAX_PARSE_DEPTH + 1),
+        "]".repeat(MAX_PARSE_DEPTH + 1)
+    );
+    let at_depth = format!(
+        "{}{}",
+        "[".repeat(MAX_PARSE_DEPTH),
+        "]".repeat(MAX_PARSE_DEPTH)
+    );
+    for body in bodies
+        .iter()
+        .copied()
+        .chain([too_deep.as_bytes(), at_depth.as_bytes()])
+    {
+        assert_eq!(
+            readable(body).is_ok(),
+            valid(body),
+            "{:?}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    assert_eq!(
+        readable(br#"{"\u006dodel":"jev"}"#),
+        Ok(Some(serde_json::json!("jev")))
+    );
+    assert_eq!(readable(br#"{"mode":"jev"}"#), Ok(None));
+}
+
+/// The splice as it was built before it was written in parts: decoded through serde, encoded
+/// through serde, joined into one buffer.
+fn spliced_joined(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
+    let span = match busbar_contract::spans::resolve_pointer(body, codec::PTR_MODEL) {
+        busbar_contract::spans::Resolved::Found(span) => span,
+        busbar_contract::spans::Resolved::Missing => return None,
+        busbar_contract::spans::Resolved::Malformed
+        | busbar_contract::spans::Resolved::NeedMore => busbar_contract::spans::members(body, 0)?
+            .last(MODEL)?
+            .value(),
+    };
+    let named: String = serde_json::from_slice(body.get(span.start..span.end)?).ok()?;
+    if named == upstream {
+        return None;
+    }
+    let value = serde_json::to_string(upstream).ok()?;
+    let mut out = Vec::new();
+    out.extend_from_slice(body.get(..span.start)?);
+    out.extend_from_slice(value.as_bytes());
+    out.extend_from_slice(body.get(span.end..)?);
+    Some(out)
+}
+
+/// The splice in parts joins to the very bytes the joined splice built, for names that need
+/// escaping or decoding on either side.
+#[test]
+fn the_splice_in_parts_is_the_joined_splice() {
+    let bodies: &[&[u8]] = &[
+        br#"{"model":"jev","state":{}}"#,
+        br#"{"model" : "j\u0065v"}"#,
+        br#"{"model":"q\"x"}"#,
+        br#"{"model":"a\\b","model":"jev"}"#,
+        b"{\"model\":\"a\x01b\"}",
+        b"{\"model\":\"\xff\"}",
+        "{\"model\":\"\u{e9}\"}".as_bytes(),
+        br#"{"model":3}"#,
+        br#"{"model":null}"#,
+        br#"{"state":{"model":"jev"}}"#,
+        br#"{"model":"jev""#,
+    ];
+    let upstreams = [
+        "jev",
+        "jev-1.13.0",
+        "q\"x",
+        "a\\b",
+        "tab\there",
+        "\u{e9}",
+        "\u{7f}",
+        "",
+    ];
+    for body in bodies {
+        for upstream in upstreams {
+            assert_eq!(
+                spliced(body, upstream),
+                spliced_joined(body, upstream),
+                "{:?} -> {upstream:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+}
