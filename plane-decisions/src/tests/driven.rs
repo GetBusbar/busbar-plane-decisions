@@ -21,13 +21,44 @@ fn project_hook<'r, V>(
     project_read(request, &readable(request), dialect, routes, dialect_of)
 }
 
-/// [`rewritten_read`] over the caller model a read of the body made here names.
+/// [`rewritten_read`] over a read of the body made here, its request as bytes.
 fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>>, NotApplied> {
-    let named = match readable(body) {
-        Ok(Some(serde_json::Value::String(name))) => Some(name),
-        _ => None,
-    };
-    rewritten_read(body, named.as_deref(), rewrite, routed)
+    let mut scratch = Scratch::default();
+    rewritten_read(body, &readable(body), rewrite, routed, &mut scratch).map(|applied| {
+        applied.map(|applied| match applied {
+            Rewrite::Unchanged => body.to_vec(),
+            Rewrite::Replaced => scratch.out.clone(),
+        })
+    })
+}
+
+/// [`refusal_body`], collected.
+fn refusal_body(status: u16, text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    super::refusal_body(status, text, &mut |piece| out.extend_from_slice(piece));
+    out
+}
+
+/// [`served_claims`], collected.
+fn served_claims(dialects: &[u32]) -> Vec<(&'static str, &'static str, u32)> {
+    super::served_claims(dialects).collect()
+}
+
+/// [`spliced`], its request as bytes.
+fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    super::spliced(body, upstream, &mut out).then_some(out)
+}
+
+/// `text` as `serde_json` spells it, where it is a document.
+fn canon(text: &str) -> Option<String> {
+    if !valid(text.as_bytes()) {
+        return None;
+    }
+    let mut scratch = Scratch::default();
+    scratch
+        .respell(crate::doc::trimmed(text.as_bytes())?)
+        .then(|| String::from_utf8_lossy(&scratch.out).into_owned())
 }
 
 impl RelayedFields {
@@ -983,7 +1014,7 @@ fn a_rewrite_naming_another_model_is_refused() {
     assert_eq!(
         rewritten(body, &rewrite_of(r#"{"model":"other","state":{}}"#), "m"),
         Err(NotApplied::Model(ModelRewritten {
-            named: "other".to_string()
+            named: "other".into()
         }))
     );
     let same = rewritten(body, &rewrite_of(r#"{"model":"m","state":{"a":1}}"#), "m")
@@ -1095,7 +1126,10 @@ fn opaque_numbers_are_valid_under_every_content_key() {
             "__busbar_gemini_json_array",
         ] {
             let body = format!(r#"{{"model":"m","{key}":[{number}]}}"#);
-            assert_eq!(readable(body.as_bytes()), Ok(Some(serde_json::json!("m"))));
+            assert_eq!(
+                readable(body.as_bytes()),
+                Ok(Some(ModelRead::Text("m".to_string())))
+            );
             assert!(valid(body.as_bytes()));
             let expected = body.replacen(r#""model":"m""#, r#""model":"upstream""#, 1);
             assert_eq!(
@@ -1129,7 +1163,7 @@ fn invalid_strings_are_refused_in_every_position() {
                 "{body}"
             );
             assert!(!valid(body.as_bytes()), "{body}");
-            assert!(parsed(body.as_bytes()).is_err(), "{body}");
+            assert!(canon(&body).is_none(), "{body}");
         }
     }
     for body in [
@@ -1176,12 +1210,12 @@ fn rewrites_preserve_untouched_large_numbers_exactly() {
     ] {
         let number = format!("{mantissa}{exponent}");
         let body = format!(r#"{{"model":"m","x":{number},"pii":"secret","state":{{}}}}"#);
-        let document = parsed(body.as_bytes()).expect("valid exact document");
-        // The DOM preserves every digit but normalizes exponent syntax. The rewrite must
+        assert!(valid(body.as_bytes()), "valid exact document");
+        // The document tree preserves every digit but normalizes exponent syntax. The rewrite must
         // preserve the caller's original bytes, including that syntax, for untouched values.
         assert_eq!(
-            document["x"].to_string(),
-            format!("{mantissa}{stored_exponent}")
+            canon(&number).as_deref(),
+            Some(format!("{mantissa}{stored_exponent}").as_str())
         );
         let replacement = format!(r#"{{"x":{number},"state":{{}}}}"#);
         let actual = rewritten(body.as_bytes(), &rewrite_of(&replacement), "m")
@@ -1222,8 +1256,8 @@ fn marker_objects_survive_actual_parse_and_serialize() {
     ] {
         for (prefix, suffix) in [("", ""), ("[", "]"), (r#"{"nested":["#, "]}")] {
             let input = format!("{prefix}{raw}{suffix}");
-            let value = parsed(input.as_bytes()).expect("valid literal object");
-            assert_eq!(value.to_string(), format!("{prefix}{expected}{suffix}"));
+            let value = canon(&input).expect("valid literal object");
+            assert_eq!(value, format!("{prefix}{expected}{suffix}"));
         }
     }
 }
@@ -1280,17 +1314,12 @@ fn marker_objects_and_exact_numbers_survive_changed_members() {
         format!(r#"{{"model":"m","x":[{{"$serde_json::private::Number":"27"}},{number}]}}"#)
             .as_bytes()
     );
-    assert_eq!(
-        parsed(number.as_bytes())
-            .expect("exact numeric token")
-            .to_string(),
-        number
-    );
+    assert_eq!(canon(&number).expect("exact numeric token"), number);
     for malformed in [
         br#"{"x":{"$serde_json::private::Number":"27"}} trailing"#.as_slice(),
         br#"{"x":{"$serde_json::private::Number":"\ud800"}}"#,
     ] {
-        assert!(parsed(malformed).is_err());
+        assert!(!valid(malformed));
     }
 }
 
@@ -1737,7 +1766,7 @@ fn a_rewrite_naming_an_array_or_number_model_is_refused_by_kind() {
                 "m"
             ),
             Err(NotApplied::Model(ModelRewritten {
-                named: named.to_string()
+                named: named.into()
             })),
             "{model}"
         );

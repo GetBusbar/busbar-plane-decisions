@@ -19,22 +19,31 @@ use busbar_contract::abi::mechanism::ticket::Ticket;
 use busbar_contract::abi::plane::{
     ArriveIn, ArriveOut, BillableClass, DialectAuth, OnPieceIn, OnPieceOut, OpClass, OutField,
     PlaneOpenIn, PlaneSnapshot, PlaneTail, ProjectIn, ProjectOut, RefusalIn, RefusalOut, ServeIn,
-    ServeOut, UnitCount, ANSWER_LAYOUT, CLAIM_EXACT, EMIT_DONE, EMIT_TO_FAR_END, FROM_CALLER,
-    FROM_FAR_END, FROM_KERNEL, INGRESS_REQUEST_RESPONSE, PIECE_CUT, PIECE_FIELDS, PIECE_HAS_STATUS,
-    PIECE_LAST, PRINCIPAL_REQUIRED, ROUTE_DIRECT, SHAPE_WHOLE, SPAN_ABSENT, UNITS_ESTIMATED,
-    UNITS_FLOOR, UNITS_REPORTED, UNITS_REPORTED_MICROS, VERDICT_COUNT_REFUSED,
+    ServeOut, UnitCount, ANSWER_LAYOUT, EMIT_DONE, EMIT_TO_FAR_END, FROM_CALLER, FROM_FAR_END,
+    FROM_KERNEL, INGRESS_REQUEST_RESPONSE, PIECE_CUT, PIECE_FIELDS, PIECE_HAS_STATUS, PIECE_LAST,
+    PRINCIPAL_REQUIRED, ROUTE_DIRECT, SHAPE_WHOLE, SPAN_ABSENT, UNITS_ESTIMATED, UNITS_FLOOR,
+    UNITS_REPORTED, UNITS_REPORTED_MICROS, VERDICT_COUNT_REFUSED,
 };
 use busbar_contract::abi::plane::{PlaneCancelIn, PlaneCancelOut};
 use busbar_contract::abi::sdk::door::{abi_str, statement};
 use busbar_contract::abi::sdk::life::Refusal;
 use busbar_contract::abi::sdk::plane::{cancel_disposition, Ending, UnitCancel};
 use busbar_contract::abi::sdk::plane_life::{Opened, PlaneLife, Published};
-use busbar_contract::abi::sdk::publish::{ClaimSpec, SnapshotSpec};
+// The suite (`tests/plane_door.rs`, through `super::*`) builds the claims it expects.
+#[cfg(test)]
+use busbar_contract::abi::plane::CLAIM_EXACT;
+#[cfg(test)]
+use busbar_contract::abi::sdk::publish::ClaimSpec;
 use busbar_contract::abi::sdk::{Generations, Instance, Keyed, Lent, Out, Safe, SafeSlot};
 
+#[cfg(test)]
 use crate::claims;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, FIELD_RETRY_AFTER};
+#[cfg(test)]
 use crate::config::DecisionsSection;
+pub use crate::config::{
+    generation_spec, read_dealt, read_settings, routes, snapshot_spec, spoken_overrides, ModelRoute,
+};
 use crate::driven::{self, tail, CallerAnswer, FarEndReading, Source};
 use crate::meta::PLANE_KEY;
 
@@ -205,135 +214,6 @@ pub const STATEMENT: Statement = Statement {
         .with_kind_tail(TAIL)
 };
 
-/// The settings blob read as the `decisions:` section; an empty blob is the empty section.
-pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
-    if settings.is_empty() {
-        return Ok(DecisionsSection::default());
-    }
-    let mut value: serde_json::Value =
-        serde_json::from_slice(settings).map_err(|e| e.to_string())?;
-    let section = match value.as_object_mut() {
-        Some(blob)
-            if blob.contains_key(tail::SECTION_DECLARING)
-                && blob.keys().all(|k| {
-                    k == tail::SECTION_DECLARING || tail::SECTIONS_CONSUMED.contains(&k.as_str())
-                }) =>
-        {
-            blob.remove(tail::SECTION_DECLARING)
-                .unwrap_or(serde_json::Value::Null)
-        }
-        _ => value,
-    };
-    if section.is_null() {
-        return Ok(DecisionsSection::default());
-    }
-    serde_json::from_value(section).map_err(|e| e.to_string())
-}
-
-/// `validate`'s blob (`{<verb>: <section>}`), read at the `decisions:` section. An empty blob, or one that writes no
-/// `decisions:`, is the empty section.
-pub fn read_dealt(settings: &[u8]) -> Result<DecisionsSection, String> {
-    match busbar_contract::abi::sdk::plane::dealt_section(settings, tail::SECTION_DECLARING)? {
-        None => Ok(DecisionsSection::default()),
-        Some(section) => serde_json::from_value(section).map_err(|e| e.to_string()),
-    }
-}
-
-/// One generation's snapshot for a section whose models are of `dialects`: the claims
-/// [`driven::served_claims`] serves, each an exact target over the claim's transport, wearing its
-/// own dialect for a refusal before `arrive`.
-#[must_use]
-pub fn snapshot_spec(dialects: &[u32]) -> SnapshotSpec {
-    SnapshotSpec {
-        claims: driven::served_claims(dialects)
-            .into_iter()
-            .map(|(verb, target, dialect)| ClaimSpec {
-                refusal_dialect: u16::try_from(dialect).unwrap_or(0),
-                ..ClaimSpec::new(verb, target, claims::TRANSPORT, CLAIM_EXACT)
-            })
-            .collect(),
-        ..SnapshotSpec::default()
-    }
-}
-
-/// What a claimed arrival routes over: a model's dialect, and its `upstream_model`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelRoute {
-    /// Its index in [`tail::DIALECTS`].
-    pub dialect: u32,
-    /// Its `upstream_model`.
-    pub upstream: Option<Arc<str>>,
-}
-
-/// Every model's route under `section`: its dialect, its own `protocol` override or else its
-/// provider's protocol (`protocols`, the provider facts the host handed at `open`).
-pub fn routes(
-    section: &DecisionsSection,
-    protocols: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, ModelRoute>, String> {
-    section
-        .models
-        .iter()
-        .map(|(name, model)| {
-            let protocol = model
-                .protocol
-                .as_deref()
-                .or_else(|| protocols.get(&model.provider).map(String::as_str))
-                .ok_or_else(|| {
-                    format!(
-                        "decisions.models.{name} names provider '{}', whose protocol the host did \
-                         not state when the plane opened, and states no `protocol` of its own; the \
-                         decisions plane speaks only: {}.",
-                        model.provider,
-                        tail::DIALECTS.join(", ")
-                    )
-                })?;
-            Ok((
-                name.clone(),
-                ModelRoute {
-                    dialect: dialect_named(name, protocol)?,
-                    upstream: model.upstream_model.as_deref().map(Arc::from),
-                },
-            ))
-        })
-        .collect()
-}
-
-/// Every model's own `protocol` override under `section` is a dialect this plane speaks
-/// (`validate`, handed no provider facts: a provider's protocol is judged by the kernel against
-/// the dialects the Statement states).
-pub fn spoken_overrides(section: &DecisionsSection) -> Result<(), String> {
-    section
-        .models
-        .iter()
-        .filter_map(|(name, model)| model.protocol.as_deref().map(|p| (name, p)))
-        .try_for_each(|(name, protocol)| dialect_named(name, protocol).map(drop))
-}
-
-/// The index of `protocol`, model `name`'s resolved one, in [`tail::DIALECTS`], or the refusal
-/// naming the dialects the plane speaks.
-fn dialect_named(name: &str, protocol: &str) -> Result<u32, String> {
-    driven::dialect_of(protocol).ok_or_else(|| {
-        format!(
-            "decisions.models.{name} resolves to protocol '{protocol}', but the decisions plane \
-             speaks only: {}.",
-            tail::DIALECTS.join(", ")
-        )
-    })
-}
-
-/// One generation's snapshot for `section`'s `routes`: [`snapshot_spec`]'s claims for its models'
-/// dialects, and every model it configures listed (the kernel scope-filters them; `/v1/models`
-/// appends them), in ascending name order.
-#[must_use]
-pub fn generation_spec(routes: &BTreeMap<String, ModelRoute>) -> SnapshotSpec {
-    let dialects: Vec<u32> = routes.values().map(|r| r.dialect).collect();
-    SnapshotSpec {
-        listed: routes.keys().cloned().collect(),
-        ..snapshot_spec(&dialects)
-    }
-}
-
 /// One unit the instance keeps, from its arrival to its end (its last far-end piece, its refusal
 /// or its cancel).
 #[derive(Debug, Default)]
@@ -341,6 +221,11 @@ struct Unit {
     classification: Option<crate::classification::Request>,
     classification_response: Vec<u8>,
     classification_overflow: bool,
+    /// The request bound for the far end, built here when it is not the caller's own bytes; kept
+    /// between pieces.
+    request_buf: Vec<u8>,
+    /// The answer to a classification, built here; kept between pieces.
+    classification_reply: Vec<u8>,
     /// An ATTEMPT opened the request bound for the far end; the caller's body follows it there.
     attempt: bool,
     /// The far end's answer, read as it is relayed.
@@ -478,16 +363,7 @@ impl PlaneLife for DecisionsDoor {
         >,
     ) -> Result<Opened<Self>, Refusal> {
         let section = read_settings(input.open().settings().bytes()).map_err(Refusal::refused)?;
-        let protocols: BTreeMap<String, String> = input
-            .providers()
-            .iter()
-            .filter_map(|p| {
-                Some((
-                    p.name().as_str().ok()?.to_string(),
-                    p.protocol().as_str().ok()?.to_string(),
-                ))
-            })
-            .collect();
+        let protocols = crate::config::provider_protocols(input);
         let routed = routes(&section, &protocols).map_err(Refusal::refused)?;
         Ok(Opened {
             plane: DecisionsDoor::new(protocols),
@@ -674,9 +550,21 @@ fn release(owed: &mut Debt) {
     }
 }
 
-/// Owe the bytes `parts` hold, in order, under `flags`: write what fits straight from the parts
-/// (a spliced request is written from the caller's own bytes and the routed name, never joined
-/// first), and keep only what does not fit for the re-calls `more = 1` asks for.
+/// `n` in decimal, written at the end of `digits`: where it starts.
+fn decimal(mut n: u32, digits: &mut [u8; 10]) -> usize {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return at;
+        }
+    }
+}
+
+/// Owe `bytes` under `flags`: write what fits straight from `bytes`, and keep only what does not
+/// fit for the re-calls `more = 1` asks for.
 fn owe(
     owed: &mut Debt,
     parts: &[&[u8]],
@@ -753,10 +641,9 @@ fn attempt_piece(
         named: unit.named.take(),
         model_at: std::mem::take(&mut unit.model_at),
         ticket: unit.ticket,
-        owed: Debt {
-            bytes: std::mem::take(&mut unit.owed.bytes),
-            ..Debt::default()
-        },
+        owed: std::mem::take(&mut unit.owed),
+        request_buf: std::mem::take(&mut unit.request_buf),
+        classification_reply: std::mem::take(&mut unit.classification_reply),
         reading: FarEndReading::for_dialect(dialect),
         ..Unit::default()
     };
@@ -891,32 +778,26 @@ fn far_end(
         if !last {
             return (Outcome::Ready, false);
         }
+        let mut reply = std::mem::take(&mut unit.classification_reply);
+        reply.clear();
         let normalized = if !unit.classification_overflow
             && input.flags() & PIECE_CUT == 0
             && unit.reading.success(unit.status)
         {
-            classification.normalize(&unit.classification_response, input.dialect())
+            classification.normalize(&unit.classification_response, input.dialect(), &mut reply)
         } else {
             Err("classifier unavailable")
         };
-        let (status, response) = match normalized {
-            Ok(bytes) => (200, bytes),
-            Err(_) => (
-                502,
-                crate::codec::nanojev_error_body(
-                    "classification_unavailable",
-                    "classifier result unavailable or malformed",
-                ),
-            ),
+        let status = if normalized.is_ok() {
+            200
+        } else {
+            reply.clear();
+            reply.extend_from_slice(crate::codec::CLASSIFICATION_UNAVAILABLE);
+            502
         };
         out.set(|o| &o.reply_status, status);
-        let done = owe(
-            &mut unit.owed,
-            &[response.as_slice()],
-            EMIT_DONE,
-            input,
-            out,
-        );
+        let done = owe(unit, &reply, EMIT_DONE, input, out);
+        unit.classification_reply = reply;
         return (Outcome::Ready, done);
     }
     if first {
@@ -962,16 +843,16 @@ slot!(
                     FROM_CALLER => match driven::caller_piece(bytes, input.flags() & PIECE_LAST != 0) {
                         CallerAnswer::Empty => (Outcome::Refused, true),
                         CallerAnswer::Keep if unit.attempt => {
-                            if let Some(classification) = &unit.classification {
-                                let body = classification.provider_body(input.dialect(), unit.upstream.as_deref());
-                                owe(&mut unit.owed, &[body.as_slice()], EMIT_TO_FAR_END, input, &mut out);
-                            } else if let Some(splice) = unit.upstream.as_deref().and_then(|up| driven::splice(bytes, up)) {
-                                // The routed model goes out in the caller's own bytes around it,
-                                // written straight into the reply: no spliced copy is built.
-                                owe(&mut unit.owed, &splice.parts(), EMIT_TO_FAR_END, input, &mut out);
+                            let mut request = std::mem::take(&mut unit.request_buf);
+                            request.clear();
+                            let built = if let Some(classification) = &unit.classification {
+                                classification.provider_body(input.dialect(), unit.upstream.as_deref(), &mut request);
+                                true
                             } else {
-                                owe(&mut unit.owed, &[bytes], EMIT_TO_FAR_END, input, &mut out);
-                            }
+                                unit.upstream.as_deref().is_some_and(|up| driven::spliced(bytes, up, &mut request))
+                            };
+                            owe(unit, if built { &request } else { bytes }, EMIT_TO_FAR_END, input, &mut out);
+                            unit.request_buf = request;
                             (Outcome::Ready, false)
                         }
                         CallerAnswer::Keep => (Outcome::Ready, false),
@@ -1001,20 +882,21 @@ slot!(
         }
         let status = u16::try_from(input.status()).unwrap_or(0);
         let text = input.text().as_str().unwrap_or_default();
-        let body = driven::refusal_body(input.dialect(), status, text);
         let (mut reply, mut fields, mut arena) =
             (input.reply_buf(), input.fields_buf(), input.arena_buf());
-        reply.extend(&body);
+        driven::refusal_body(status, text, &mut |piece: &[u8]| {
+            reply.extend(piece);
+        });
         fields.push(OutField {
             name: arena.span(FIELD_CONTENT_TYPE.as_bytes()),
             value: arena.span(CONTENT_TYPE_JSON),
         });
         if input.retry_after_s() > 0 {
-            let mut digits = [0_u8; 10];
-            let wait = decimal(input.retry_after_s(), &mut digits);
+            let mut digits = [0u8; 10];
+            let from = decimal(input.retry_after_s(), &mut digits);
             fields.push(OutField {
                 name: arena.span(FIELD_RETRY_AFTER.as_bytes()),
-                value: arena.span(wait),
+                value: arena.span(&digits[from..]),
             });
         }
         let short = !(reply.fits() && fields.fits() && arena.fits());
@@ -1113,10 +995,11 @@ slot!(
             return Outcome::Fault;
         }
         let mut view = driven::project_read(body, &read, dialect, routes, |r| r.dialect);
+        let mut scratch = crate::doc::hold();
         let rewritten = if rewrite.is_empty() {
             None
         } else {
-            match driven::rewritten_read(body, named.as_deref(), rewrite, view.entry) {
+            match driven::rewritten_read(body, &read, rewrite, view.entry, &mut scratch) {
                 Ok(rewritten) => rewritten,
                 // A rewrite naming another model is never a switch of provider: REFUSED (and said
                 // so in the plugin's log), and the kernel refuses the unit.
@@ -1144,16 +1027,14 @@ slot!(
                 }
             }
         };
-        let request = rewritten.as_deref().unwrap_or(body);
-        if let Some(rewritten) = rewritten.as_deref() {
-            view.chars = driven::chars_of(rewritten);
-            // The kernel keeps the rewritten body from here on: where `arrive` found the model is
-            // no longer where it sits.
-            plane.units.with(&input.unit(), |unit| {
-                if let Some(unit) = unit {
-                    unit.model_at = ModelAt::Unread;
-                }
-            });
+        // An applied rewrite that changed nothing is the caller's own bytes; one that did is what
+        // the scratch holds.
+        let request: &[u8] = match rewritten {
+            Some(driven::Rewrite::Replaced) => &scratch.out,
+            _ => body,
+        };
+        if rewritten == Some(driven::Rewrite::Replaced) {
+            view.chars = driven::chars_of(request);
         }
         let (signals, mut arena, mut turns) =
             (input.signals_buf(), input.arena_buf(), input.messages_buf());

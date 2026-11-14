@@ -94,3 +94,10 @@ fn the_error_body_is_the_formatted_value_body() {
         assert_eq!(error_body(code, message), formatted.into_bytes());
     }
 }
+
+/// [`put_error_body`], collected.
+fn error_body(code: &str, message: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_error_body(code, message, &mut |piece| out.extend_from_slice(piece));
+    out
+}
