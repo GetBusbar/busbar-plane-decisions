@@ -357,28 +357,16 @@ struct Unit {
     /// The far end's status, read off its first piece; the request fee is judged on it.
     status: Option<u32>,
     /// The routed model's `upstream_model`, kept from `arrive`: the caller's top-level `model` is
-    /// spliced to it on the way to the far end where the two differ ([`driven::splice`]). Shared
-    /// with the generation's route, so keeping it costs no copy of the name.
-    upstream: Option<Arc<str>>,
-    /// The routes of the generation `arrive` routed the unit over: `project` sees the unit as it
-    /// was routed, whatever generation the host holds by then.
-    routes: Option<Arc<Routes>>,
-}
-
-/// What a `more = 1` answer still owes the host: the bytes, how much of them is written, and the
-/// `EMIT_*` bits they carry.
-#[derive(Debug, Default)]
-struct Debt {
-    bytes: Vec<u8>,
-    at: usize,
-    flags: u32,
-}
-
-impl Debt {
-    /// Whether any owed byte is still unwritten.
-    fn unpaid(&self) -> bool {
-        self.at < self.bytes.len()
-    }
+    /// spliced to it on the way to the far end where the two differ ([`driven::spliced`]).
+    upstream: Option<String>,
+    /// The configured model `arrive` routed the unit over, in the generation it arrived in:
+    /// `project` shows it as the view's pool and judges a rewrite's model against it, whatever
+    /// generation the host holds by then. The unit is routed once.
+    entry: String,
+    /// The dialect of the claim the unit arrived on, kept from `arrive` for `project`; `None` for
+    /// the classification operation, whose path no dialect's claim names and whose request is
+    /// never projected.
+    claim: Option<u32>,
 }
 
 /// Every model one generation routes over, directly, by name, each with its dialect and
@@ -566,11 +554,11 @@ slot!(
             }
         } else { None };
         let routed = driven::route_named(body, routes, |r| classification.is_some() || r.dialect == arrived.dialect);
-        let (upstream, named) = match routed {
+        let (entry, upstream, named) = match routed {
             Ok((model, routed, requested)) => {
                 out.route(ROUTE_DIRECT, model);
                 out.set(|o| &o.dialect, routed.dialect);
-                (routed.upstream.clone(), requested)
+                (model.to_string(), routed.upstream.clone(), requested)
             }
             Err(unrouted) => {
                 out.set(|o| &o.refusal, UNROUTED);
@@ -594,13 +582,15 @@ slot!(
                 f.value().bytes(),
             )
         }));
+        let claim = classification.is_none().then_some(arrived.dialect);
         let kept = plane
             .units
             .with_or_insert_within(input.unit(), MAX_UNITS, Unit::default, |kept| {
                 kept.classification = classification;
                 kept.caller = caller;
                 kept.upstream = upstream;
-                kept.routes = Some(std::sync::Arc::clone(&generation));
+                kept.entry = entry;
+                kept.claim = claim;
             });
         if kept.is_none() {
             // Full: the arrival is refused, about the entry it routed over, and no live unit
@@ -740,7 +730,8 @@ fn attempt_piece(
         classification: unit.classification.take(),
         caller: std::mem::take(&mut unit.caller),
         upstream: unit.upstream.take(),
-        routes: unit.routes.take(),
+        entry: std::mem::take(&mut unit.entry),
+        claim: unit.claim,
         ticket: unit.ticket,
         owed: Debt {
             bytes: std::mem::take(&mut unit.owed.bytes),
@@ -1060,7 +1051,7 @@ const NO_SPAN: Span = Span {
 };
 
 slot!(
-    /// `project`: the hook view of a unit's request ([`driven::project_read`]). A request-stage
+    /// `project`: the hook view of a unit's request ([`driven::projected`]). A request-stage
     /// hook's rewrite is applied first, in the request's dialect ([`driven::rewritten_read`],
     /// wholesale; a rewrite naming another model is REFUSED, and the kernel refuses the unit; a rewrite with a
     /// document over a body whose whole document does not parse is FAULT, the kernel's shared
@@ -1069,28 +1060,34 @@ slot!(
     /// document is answered READY with no rewritten body (the plane leaves the request as it was,
     /// and the kernel, which never forwards a body un-rewritten, refuses a unit whose rewrite named
     /// messages). The view's
-    /// pool is the entry the request routes over (in the generation `arrive` routed the unit in),
-    /// its dialect the claim's, and its one turn the
+    /// pool is the entry `arrive` routed the unit over (it is not routed again), its dialect the
+    /// claim's `arrive` kept, and its one turn the
     /// request document, shown only to a hook granted the prompt. The plane reads nothing of the content
     /// for itself: the view carries the caller's bytes, and no fact is minted from them.
     Project, ProjectIn, ProjectOut, |instance, input, mut out| {
         let Some(plane) = instance.get() else {
             return Outcome::Failed;
         };
-        let target = input.target().as_str().unwrap_or_default();
-        let Some(dialect) = driven::dialect_at(target) else {
-            // A target no claim of this plane names carries no request of this plane's.
-            return Outcome::Refused;
+        // The unit is seen as `arrive` routed it: over the entry and the claim's dialect it kept.
+        let kept = plane
+            .units
+            .with(&input.unit(), |unit| unit.map(|u| (u.claim, u.entry.clone())));
+        let (dialect, entry) = match kept {
+            Some((Some(claim), entry)) => (claim, Some(entry)),
+            // The classification operation's request is no dialect's: it is not projected.
+            Some((None, _)) => return Outcome::Refused,
+            // A unit the plane keeps no state for is judged by its target's claim.
+            None => {
+                let target = input.target().as_str().unwrap_or_default();
+                let Some(dialect) = driven::dialect_at(target) else {
+                    // A target no claim of this plane names carries no request of this plane's.
+                    return Outcome::Refused;
+                };
+                (dialect, None)
+            }
         };
         let body = input.body().bytes();
         let rewrite = input.rewrite().bytes();
-        // The unit is seen over the generation `arrive` routed it in; one it keeps no state for,
-        // over the newest the host holds.
-        let generation = plane
-            .units
-            .with(&input.unit(), |unit| unit.and_then(|u| u.routes.clone()))
-            .unwrap_or_else(|| plane.routes());
-        let routes: &Routes = &generation;
         // The document is checked before any rewrite hook runs, failing closed on a body that
         // would not parse: FAULT, which busbar answers 500 `request rewrite could not be
         // applied`, the body never forwarded and no hook invoked.
@@ -1106,7 +1103,19 @@ slot!(
             );
             return Outcome::Fault;
         }
-        let mut view = driven::project_read(body, &read, dialect, routes, |r| r.dialect);
+        // The request was routed once, at `arrive`: a rewrite keeps its `model`, so the entry
+        // stands. A unit the plane keeps no state for is routed over the newest generation the
+        // host holds.
+        let read = driven::readable(body);
+        let generation;
+        let mut view = match entry.as_deref() {
+            Some(entry) => driven::projected(body, entry, dialect),
+            None => {
+                generation = plane.routes();
+                let routes: &Routes = &generation;
+                driven::project_read(body, &read, dialect, routes, |r| r.dialect)
+            }
+        };
         let rewritten = if rewrite.is_empty() {
             None
         } else {

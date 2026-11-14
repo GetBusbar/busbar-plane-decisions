@@ -687,26 +687,9 @@ pub fn route_read<'m, V>(
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
-    route_requested(named_in(read), models, serves)
-}
-
-/// [`named_in`] of a read this call owns: the same answer, the name moved out of the read.
-fn named_of(read: Result<Option<serde_json::Value>, Unrouted>) -> Result<Option<String>, Unrouted> {
-    match read? {
-        None => Ok(None),
-        Some(serde_json::Value::String(name)) if name.is_empty() => Err(Unrouted::EmptyModel),
-        Some(serde_json::Value::String(name)) => Ok(Some(name)),
-        Some(_) => Err(Unrouted::NotAName),
-    }
-}
-
-/// [`route_read`] over the model the request names ([`named_in`]).
-fn route_requested<'m, V>(
-    requested: Result<Option<String>, Unrouted>,
-    models: &'m std::collections::BTreeMap<String, V>,
-    serves: impl Fn(&V) -> bool,
-) -> Result<Routed<'m, V>, Unrouted> {
-    let requested = requested?;
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::ROUTE_READS);
+    let requested = named_in(read)?;
     match &requested {
         Some(name) => models
             .get_key_value(name.as_str())
@@ -886,6 +869,8 @@ pub const INTERNAL_ERROR: &str = "We received an unexpected internal error. Plea
 /// The dialect whose claim `target` names (its path; a query is not the path), where one does.
 #[must_use]
 pub fn dialect_at(target: &str) -> Option<u32> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::DIALECT_LOOKUPS);
     let path = path_of(target);
     tail::CLAIMS
         .iter()
@@ -901,7 +886,7 @@ fn path_of(target: &str) -> &str {
 /// The role the one turn of a projected request is shown under: the caller's.
 pub const PROJECTED_ROLE: &str = "user";
 
-/// What a hook is shown of one request ([`project_read`]): the entry it routes over, its dialect's
+/// What a hook is shown of one request ([`projected`]): the entry it routes over, its dialect's
 /// name and the characters of the request document, which is the view's one turn and its body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Projected<'r> {
@@ -913,9 +898,23 @@ pub struct Projected<'r> {
     pub chars: usize,
 }
 
-/// Project one request of `dialect` for the hooks: the model it routes over among the `routes` of
-/// that dialect ([`route_read`]; `dialect_of` reads a route's dialect), the dialect's name and the
-/// size of the document.
+/// Project one request of `dialect` for the hooks, over the `entry` it was routed over at arrival:
+/// the entry, the dialect's name and the size of the document.
+#[must_use]
+pub fn projected<'r>(request: &[u8], entry: &'r str, dialect: u32) -> Projected<'r> {
+    Projected {
+        entry,
+        dialect: tail::DIALECTS
+            .get(dialect as usize)
+            .copied()
+            .unwrap_or_default(),
+        chars: chars_of(request),
+    }
+}
+
+/// Project one request of `dialect` no arrival routed (the plane keeps no state for its unit):
+/// [`projected`] over the model it routes over among the `routes` of that dialect
+/// ([`route_read`]; `dialect_of` reads a route's dialect).
 #[must_use]
 pub fn project_read<'r, V>(
     request: &[u8],
@@ -926,15 +925,7 @@ pub fn project_read<'r, V>(
 ) -> Projected<'r> {
     let entry =
         route_read(read, routes, |r| dialect_of(r) == dialect).map_or("", |(name, _, _)| name);
-    let chars = chars_of(request);
-    Projected {
-        entry,
-        dialect: tail::DIALECTS
-            .get(dialect as usize)
-            .copied()
-            .unwrap_or_default(),
-        chars,
-    }
+    projected(request, entry, dialect)
 }
 
 /// The characters of a request document, as the hook view counts them.
