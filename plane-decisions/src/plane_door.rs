@@ -259,8 +259,9 @@ struct Unit {
     /// The far end's status, read off its first piece; the request fee is judged on it.
     status: Option<u32>,
     /// The routed model's `upstream_model`, kept from `arrive`: the caller's top-level `model` is
-    /// spliced to it on the way to the far end where the two differ ([`driven::spliced`]).
-    upstream: Option<String>,
+    /// spliced to it on the way to the far end where the two differ ([`driven::spliced`]). Shared
+    /// with the generation's route, so keeping it costs no copy of the name.
+    upstream: Option<std::sync::Arc<str>>,
     /// The routes of the generation `arrive` routed the unit over: `project` sees the unit as it
     /// was routed, whatever generation the host holds by then.
     routes: Option<std::sync::Arc<Routes>>,
@@ -446,7 +447,7 @@ slot!(
             Ok((model, routed, requested)) => {
                 out.route(ROUTE_DIRECT, model);
                 out.set(|o| &o.dialect, routed.dialect);
-                (routed.upstream.clone(), requested)
+                (routed.upstream.as_ref().map(std::sync::Arc::clone), requested)
             }
             Err(unrouted) => {
                 out.set(|o| &o.refusal, UNROUTED);

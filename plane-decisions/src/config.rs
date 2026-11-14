@@ -35,6 +35,7 @@
 //! plane sets it aside unread before the section is typed.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -200,7 +201,7 @@ pub struct ModelRoute {
     /// Its index in [`tail::DIALECTS`].
     pub dialect: u32,
     /// Its `upstream_model`.
-    pub upstream: Option<String>,
+    pub upstream: Option<Arc<str>>,
 }
 
 /// Every model's route under `section`: its dialect, its own `protocol` override or else its
@@ -230,7 +231,7 @@ pub fn routes(
                 name.clone(),
                 ModelRoute {
                     dialect: dialect_named(name, protocol)?,
-                    upstream: model.upstream_model.clone(),
+                    upstream: model.upstream_model.as_deref().map(Arc::from),
                 },
             ))
         })

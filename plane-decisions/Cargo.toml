@@ -36,9 +36,16 @@ busbar-contract = { workspace = true }
 # routing and model-only splicing never convert numeric content.
 serde_json = { workspace = true, features = ["unbounded_depth"] }
 serde = { workspace = true }
+# The far-end reading skips the inside of an answer's strings to the next quote or escape.
+memchr = { workspace = true }
 # The plane's log lines (the unreadable-usage 5029 diagnostic and the refused hook rewrite): the
 # door's call capture carries them to the plugin's host log, compiled in or dropped in.
 tracing = { workspace = true }
 
 [dev-dependencies]
 jsonschema = { workspace = true }
+
+# Per-op allocations and time of the door over its own ABI (`benches/door.rs`, its own `main`).
+[[bench]]
+name = "door"
+harness = false

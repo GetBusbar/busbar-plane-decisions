@@ -1877,3 +1877,62 @@ fn jev_refusals_follow_the_published_error_envelope() {
         serde_json::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
     );
 }
+
+/// Answers the far-end reading is pinned over: strings with and without escapes in values and
+/// names, `\u` escapes, nested and repeated usage, a closed root with bytes after it, and roots
+/// that are no object.
+const READING_ANSWERS: &[&[u8]] = &[
+    br#"{"answers":{"blob":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"usage":{"units":4}}"#,
+    br#"{"answers":{"blob":"a\"b\\c\u0022d\n"},"usage":{"units":4,"input_tokens":12}}"#,
+    br#"{"note":"\"usage\":{\"units\":9}","usage":{"un\u0069ts":2.5,"output_tokens":"7"}}"#,
+    br#"{"usage":{"units":1},"usage":{"input_tokens":3}} {"usage":{"units":8}}"#,
+    br#"{"error":null,"usage":{"units":"\\"}, "tail":"\u00e9\u00e9"}"#,
+    br#"{"error":{"message":"no \"quota\""},"usage":{"units":1}}"#,
+    br#"{"execution":{"states":3,"x":"\\\\\\"}}"#,
+    br#"["usage",{"units":1}]"#,
+    br#""a string \" root""#,
+    br#"  {"a":[["deep","\\"],{"usage":{"units":5}}],"usage":{"units":6}}"#,
+    br#"{"usage":{"units":123456789012345678901234567890123}}"#,
+    br#"{"u\"sage":1,"usage":{"units":2}}"#,
+];
+
+/// The reading byte by byte, as [`FarEndReading::piece`] read before it skipped string insides.
+fn byte_reading(dialect: u32, pieces: &[&[u8]]) -> FarEndReading {
+    let mut reading = FarEndReading::for_dialect(dialect);
+    for piece in pieces {
+        for &b in *piece {
+            reading.byte(b);
+        }
+    }
+    reading
+}
+
+/// The skipping piece reader reaches exactly the state of the byte-by-byte one, wherever the
+/// answer is cut into pieces, and `settled` answers what ending a copy's scalar did.
+#[test]
+fn the_skipping_piece_reader_is_the_byte_reader() {
+    for dialect in [tail::DIALECT_JEV, tail::DIALECT_NANOJEV] {
+        for answer in READING_ANSWERS {
+            for cut in 0..=answer.len() {
+                let (head, rest) = answer.split_at(cut);
+                let mut skipping = FarEndReading::for_dialect(dialect);
+                skipping.piece(head);
+                assert_eq!(
+                    skipping,
+                    byte_reading(dialect, &[head]),
+                    "{:?} cut at {cut}",
+                    String::from_utf8_lossy(answer)
+                );
+                let mut whole = skipping.clone();
+                whole.end_scalar();
+                assert_eq!(skipping.settled(), (whole.error, whole.members));
+                skipping.piece(rest);
+                let expected = byte_reading(dialect, &[head, rest]);
+                assert_eq!(skipping, expected, "{:?}", String::from_utf8_lossy(answer));
+                let mut whole = skipping.clone();
+                whole.end_scalar();
+                assert_eq!(skipping.settled(), (whole.error, whole.members));
+            }
+        }
+    }
+}

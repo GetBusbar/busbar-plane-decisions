@@ -1295,10 +1295,24 @@ impl FarEndReading {
         USAGE.get(self.dialect as usize).unwrap_or(&USAGE[0])
     }
 
-    /// Read one far-end piece (relayed to the caller as it is, by the door).
+    /// Read one far-end piece (relayed to the caller as it is, by the door), as far as the reading
+    /// depends on: inside a string that is no member name read, only its closing quote or an
+    /// escape changes the reading, so the scan jumps to the next of either (an answer is mostly
+    /// such string bytes); and once the root object is read whole, nothing after it is read.
     pub fn piece(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.byte(b);
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.rooted && self.root_object && self.depth == 0 {
+                return;
+            }
+            if self.in_str && !self.str_key && !self.escaped {
+                match memchr::memchr2(b'"', b'\\', &bytes[i..]) {
+                    Some(skipped) => i += skipped,
+                    None => return,
+                }
+            }
+            self.byte(bytes[i]);
+            i += 1;
         }
     }
 
@@ -1337,11 +1351,17 @@ impl FarEndReading {
         let Some(slot) = self.scalar_of.take() else {
             return;
         };
+        (self.error, self.members) = self.with_scalar(slot);
+    }
+
+    /// `/error` and the counts as they stand once the scalar being read for `slot` ends.
+    fn with_scalar(&self, slot: Slot) -> (Option<bool>, [Member; 3]) {
+        let (mut error, mut members) = (self.error, self.members);
         let raw = &self.scalar[..self.scalar_len];
         match slot {
-            Slot::Error => self.error = Some(raw != b"null"),
+            Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
-                self.members[i] = if raw == b"null" {
+                members[i] = if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
                     Member::Unreadable
@@ -1351,6 +1371,7 @@ impl FarEndReading {
             }
             _ => {}
         }
+        (error, members)
     }
 
     /// A member name, read whole.
@@ -1499,9 +1520,12 @@ impl FarEndReading {
 
     /// The reading as the answer stands: a scalar the answer ended in is read as it is.
     fn settled(&self) -> (Option<bool>, [Member; 3]) {
-        let mut done = self.clone();
-        done.end_scalar();
-        (done.error, done.members)
+        // Only the scalar's ending is applied, to copies of the two fields it touches: the whole
+        // reading is not cloned for each of the last piece's several asks.
+        match self.scalar_of {
+            Some(slot) => self.with_scalar(slot),
+            None => (self.error, self.members),
+        }
     }
 
     /// Whether the answer, with the far end's `status`, is a SUCCESS: a `2xx` status and no
