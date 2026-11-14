@@ -11,6 +11,13 @@ thread_local! {
     pub(crate) static ROUTE_READS: Cell<usize> = const { Cell::new(0) };
     /// [`crate::driven::dialect_at`] calls: a claim's dialect looked up from a target.
     pub(crate) static DIALECT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    /// Whole-document validity walks of a request body: [`crate::driven::readable`],
+    /// [`crate::driven::valid`] and the rename check's syntax walk.
+    pub(crate) static VALIDITY_WALKS: Cell<usize> = const { Cell::new(0) };
+    /// Searches of a request body for its top-level `model` ([`crate::driven::spliced`]).
+    pub(crate) static MODEL_FINDS: Cell<usize> = const { Cell::new(0) };
+    /// Judgements of one caller field against the fields the far end never receives.
+    pub(crate) static FIELD_JUDGEMENTS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Count one occurrence on `counter`.

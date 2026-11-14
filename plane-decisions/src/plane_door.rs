@@ -68,14 +68,6 @@ const STATUS_BUSY: u32 = 429;
 const BUSY_WORDS: &str =
     "busbar is holding as many decision calls as it admits at once; retry once one has ended";
 
-/// [`ArriveOut::refusal`]: the request names a model other than its route's `upstream_model` and
-/// its document does not parse, so the far end cannot be sent the routed model
-/// ([`driven::spliceable_named`]); refused at [`STATUS_INTERNAL`], about the entry it routed over.
-pub const UNSPLICEABLE: u32 = 4;
-
-/// The status an [`UNSPLICEABLE`] arrival is refused at.
-const STATUS_INTERNAL: u32 = 500;
-
 /// The human label.
 const LABEL: &str = "Decisions";
 
@@ -367,6 +359,29 @@ struct Unit {
     /// the classification operation, whose path no dialect's claim names and whose request is
     /// never projected.
     claim: Option<u32>,
+    /// The top-level `model` the caller's request names, as `arrive`'s one read of the body found
+    /// it: a request-stage hook's rewrite may keep naming it ([`driven::rewritten_read`]).
+    named: Option<String>,
+    /// Where the caller's `model` sits in the body the far end is sent, for the `upstream_model`
+    /// splice.
+    model_at: ModelAt,
+}
+
+/// Where a unit's caller `model` sits in the body its caller piece carries. A unit is kept only
+/// once `arrive` has read its body whole and found it valid; this is what that read found.
+#[derive(Debug, Default)]
+enum ModelAt {
+    /// Not known for the body the far end is sent: this plane's rewrite replaced the body `arrive`
+    /// read, so the splice finds the model again ([`driven::spliced`]).
+    #[default]
+    Unread,
+    /// As `arrive` read it, in a body of `len` bytes: the span of the value to replace with the
+    /// route's `upstream_model` ([`driven::spliced_at`]), or `None` when nothing is replaced (no
+    /// `model` named, or it is the `upstream_model` already).
+    Read {
+        len: usize,
+        splice: Option<std::ops::Range<usize>>,
+    },
 }
 
 /// Every model one generation routes over, directly, by name, each with its dialect and
@@ -553,7 +568,13 @@ slot!(
                 }
             }
         } else { None };
-        let routed = driven::route_named(body, routes, |r| classification.is_some() || r.dialect == arrived.dialect);
+        // The body is read whole once, here: what routes it, and where its `model` sits.
+        let (read, at) = match driven::read_model(body) {
+            Ok(Some((model, at))) => (Ok(Some(model)), Some(at)),
+            Ok(None) => (Ok(None), None),
+            Err(unrouted) => (Err(unrouted), None),
+        };
+        let routed = driven::route_read(&read, routes, |r| classification.is_some() || r.dialect == arrived.dialect);
         let (entry, upstream, named) = match routed {
             Ok((model, routed, requested)) => {
                 out.route(ROUTE_DIRECT, model);
@@ -566,15 +587,13 @@ slot!(
                 return out.fail(Refusal::refused(unrouted.text()));
             }
         };
-        // A request whose model the far end could not be sent as the routed one is refused
-        // here, never relayed with the caller's model.
-        if let Some(up) = upstream.as_deref() {
-            if !driven::spliceable_named(body, named.as_deref(), up) {
-                out.set(|o| &o.refusal, UNSPLICEABLE);
-                out.set(|o| &o.refusal_status, STATUS_INTERNAL);
-                return out.fail(Refusal::refused(driven::INTERNAL_ERROR));
-            }
-        }
+        // The read that routed the body validated all of it, so its model can always be sent as
+        // the routed one: replaced where the route's `upstream_model` differs.
+        let renamed = upstream.is_some() && named.as_deref() != upstream.as_deref();
+        let model_at = ModelAt::Read {
+            len: body.len(),
+            splice: at.filter(|_| renamed),
+        };
         // The caller's head crosses here once: keep what the far end receives of it.
         let caller = driven::relayed_fields(input.fields().iter().map(|f| {
             (
@@ -591,6 +610,8 @@ slot!(
                 kept.upstream = upstream;
                 kept.entry = entry;
                 kept.claim = claim;
+                kept.named = named;
+                kept.model_at = model_at;
             });
         if kept.is_none() {
             // Full: the arrival is refused, about the entry it routed over, and no live unit
@@ -732,6 +753,8 @@ fn attempt_piece(
         upstream: unit.upstream.take(),
         entry: std::mem::take(&mut unit.entry),
         claim: unit.claim,
+        named: unit.named.take(),
+        model_at: std::mem::take(&mut unit.model_at),
         ticket: unit.ticket,
         owed: Debt {
             bytes: std::mem::take(&mut unit.owed.bytes),
@@ -950,8 +973,15 @@ slot!(
                                 // written straight into the reply: no spliced copy is built.
                                 owe(&mut unit.owed, &splice.parts(), EMIT_TO_FAR_END, input, &mut out);
                             } else {
-                                owe(&mut unit.owed, &[bytes], EMIT_TO_FAR_END, input, &mut out);
-                            }
+                                unit.upstream.as_deref().and_then(|up| match &unit.model_at {
+                                    // The body `arrive` read: its model is where that read found it.
+                                    ModelAt::Read { len, splice } if *len == bytes.len() => splice
+                                        .clone()
+                                        .and_then(|at| driven::spliced_at(bytes, at, up)),
+                                    _ => driven::spliced(bytes, up),
+                                })
+                            };
+                            owe(unit, spliced.as_deref().unwrap_or(bytes), EMIT_TO_FAR_END, input, &mut out);
                             (Outcome::Ready, false)
                         }
                         CallerAnswer::Keep => (Outcome::Ready, false),
@@ -1068,58 +1098,58 @@ slot!(
         let Some(plane) = instance.get() else {
             return Outcome::Failed;
         };
-        // The unit is seen as `arrive` routed it: over the entry and the claim's dialect it kept.
-        let kept = plane
-            .units
-            .with(&input.unit(), |unit| unit.map(|u| (u.claim, u.entry.clone())));
-        let (dialect, entry) = match kept {
-            Some((Some(claim), entry)) => (claim, Some(entry)),
+        let body = input.body().bytes();
+        let rewrite = input.rewrite().bytes();
+        // The unit is seen as `arrive` routed it: over the entry, the claim's dialect and the
+        // caller's model it kept. `arrive` read the body whole and kept the unit only once it was
+        // valid, and only this plane's own rewrite replaces it since: it is not walked again.
+        let kept = plane.units.with(&input.unit(), |unit| {
+            unit.map(|u| {
+                let named = if rewrite.is_empty() { None } else { u.named.clone() };
+                (u.claim, u.entry.clone(), named)
+            })
+        });
+        let entry: String;
+        let generation;
+        let (mut view, named) = match kept {
+            Some((Some(claim), routed, named)) => {
+                entry = routed;
+                (driven::projected(body, &entry, claim), named)
+            }
             // The classification operation's request is no dialect's: it is not projected.
-            Some((None, _)) => return Outcome::Refused,
-            // A unit the plane keeps no state for is judged by its target's claim.
+            Some((None, _, _)) => return Outcome::Refused,
+            // A unit the plane keeps no state for is judged by its target's claim, and its body as
+            // it is: routed over the newest generation the host holds.
             None => {
                 let target = input.target().as_str().unwrap_or_default();
                 let Some(dialect) = driven::dialect_at(target) else {
                     // A target no claim of this plane names carries no request of this plane's.
                     return Outcome::Refused;
                 };
-                (dialect, None)
-            }
-        };
-        let body = input.body().bytes();
-        let rewrite = input.rewrite().bytes();
-        // The document is checked before any rewrite hook runs, failing closed on a body that
-        // would not parse: FAULT, which busbar answers 500 `request rewrite could not be
-        // applied`, the body never forwarded and no hook invoked.
-        // The request is judged and routed once: a rewrite keeps its `model`, so the entry stands.
-        // The read is the whole document's check too: it refuses exactly the bodies
-        // `driven::valid` refuses (the same depth bound, UTF-8 and walk), so the body is walked
-        // once, not twice.
-        let read = driven::readable(body);
-        if rewrite.is_empty() && read.is_err() {
-            out.set(
-                |o| &o.view.flags,
-                busbar_contract::abi::plane::PROJECT_FAULT_UNPARSEABLE,
-            );
-            return Outcome::Fault;
-        }
-        // The request was routed once, at `arrive`: a rewrite keeps its `model`, so the entry
-        // stands. A unit the plane keeps no state for is routed over the newest generation the
-        // host holds.
-        let read = driven::readable(body);
-        let generation;
-        let mut view = match entry.as_deref() {
-            Some(entry) => driven::projected(body, entry, dialect),
-            None => {
+                // The document is checked before any rewrite hook runs, failing closed on a body
+                // that would not parse: FAULT, which busbar answers 500 `request rewrite could
+                // not be applied`, the body never forwarded and no hook invoked.
+                if rewrite.is_empty() && !driven::valid(body) {
+                    out.set(
+                        |o| &o.view.flags,
+                        busbar_contract::abi::plane::PROJECT_FAULT_UNPARSEABLE,
+                    );
+                    return Outcome::Fault;
+                }
+                let read = driven::readable(body);
+                let named = match &read {
+                    Ok(Some(serde_json::Value::String(name))) => Some(name.clone()),
+                    _ => None,
+                };
                 generation = plane.routes();
                 let routes: &Routes = &generation;
-                driven::project_read(body, &read, dialect, routes, |r| r.dialect)
+                (driven::project_read(body, &read, dialect, routes, |r| r.dialect), named)
             }
         };
         let rewritten = if rewrite.is_empty() {
             None
         } else {
-            match driven::rewritten_read(body, &read, rewrite, view.entry) {
+            match driven::rewritten_read(body, named.as_deref(), rewrite, view.entry) {
                 Ok(rewritten) => rewritten,
                 // A rewrite naming another model is never a switch of provider: REFUSED (and said
                 // so in the plugin's log), and the kernel refuses the unit.
@@ -1150,6 +1180,13 @@ slot!(
         let request = rewritten.as_deref().unwrap_or(body);
         if let Some(rewritten) = rewritten.as_deref() {
             view.chars = driven::chars_of(rewritten);
+            // The kernel keeps the rewritten body from here on: where `arrive` found the model is
+            // no longer where it sits.
+            plane.units.with(&input.unit(), |unit| {
+                if let Some(unit) = unit {
+                    unit.model_at = ModelAt::Unread;
+                }
+            });
         }
         let (signals, mut arena, mut turns) =
             (input.signals_buf(), input.arena_buf(), input.messages_buf());

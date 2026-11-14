@@ -1293,7 +1293,8 @@ fn project_over_an_unparseable_body_marks_its_fault_unparseable() {
 }
 
 /// The ATTEMPT piece writes the JSON content-type, then the caller's relayed fields in arrival
-/// order, and never a credential carrier.
+/// order, and never one the plane governs (`host`). The credential carriers never reach `arrive`:
+/// busbar keeps them off the arrival.
 #[test]
 fn the_attempt_carries_content_type_then_the_callers_relayed_fields() {
     let door = open(ONE);
@@ -1304,7 +1305,7 @@ fn the_attempt_carries_content_type_then_the_callers_relayed_fields() {
         br#"{"state":{}}"#,
         &[
             ("X-Trace", "t-1"),
-            ("Authorization", "Bearer k"),
+            ("Host", "busbar.example"),
             ("accept-language", "en"),
         ],
     );
