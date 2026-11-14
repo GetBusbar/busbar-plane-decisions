@@ -621,6 +621,8 @@ pub fn route_read<'m, V>(
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::ROUTE_READS);
     let requested = named_in(read)?;
     match &requested {
         Some(name) => models
@@ -730,6 +732,8 @@ pub const INTERNAL_ERROR: &str = "We received an unexpected internal error. Plea
 /// The dialect whose claim `target` names (its path; a query is not the path), where one does.
 #[must_use]
 pub fn dialect_at(target: &str) -> Option<u32> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::DIALECT_LOOKUPS);
     let path = path_of(target);
     tail::CLAIMS
         .iter()

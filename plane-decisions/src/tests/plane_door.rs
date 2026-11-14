@@ -378,3 +378,61 @@ fn settings_schema_integer_tokens_match_native_parser() {
         }
     }
 }
+
+/// A hook's rewrite envelope, as the kernel hands it: one turn whose content is `document`.
+fn rewrite_of(document: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "messages": [{ "role": "user", "content": document }],
+        "tools": [],
+    }))
+    .expect("JSON")
+}
+
+/// SINGLE-PATH SP-V1: a unit's entry is resolved once, at `arrive`. `project`, and each
+/// re-projection after a rewrite, reads the entry and the claim's dialect `arrive` kept: it never
+/// looks the dialect up again nor re-routes the body. The model-switch refusal is judged against
+/// the entry `arrive` kept.
+#[test]
+fn entry_resolved_once() {
+    use crate::counts::{get, DIALECT_LOOKUPS, ROUTE_READS};
+    let door = crate::door_harness::open(
+        r#"{"models":{"a":{"provider":"typesafe"},"b":{"provider":"typesafe"}}}"#,
+    );
+    let body = br#"{"model":"b","state":{"amount":7}}"#;
+    let (routes, dialects) = (get(&ROUTE_READS), get(&DIALECT_LOOKUPS));
+    assert_eq!(door.arrive(1, body).entry, "b");
+    let view = door.project(1, ops::PATH_SYSTEMONE, body, None);
+    assert_eq!(
+        (view.outcome, view.pool.as_str(), view.dialect.as_str()),
+        (Some(Outcome::Ready), "b", "jev"),
+        "{view:?}"
+    );
+    let rewritten = door.project(
+        1,
+        ops::PATH_SYSTEMONE,
+        body,
+        Some(&rewrite_of(r#"{"model":"b","state":{"amount":8}}"#)),
+    );
+    assert_eq!(
+        (rewritten.outcome, rewritten.pool.as_str()),
+        (Some(Outcome::Ready), "b"),
+        "{rewritten:?}"
+    );
+    let switched = door.project(
+        1,
+        ops::PATH_SYSTEMONE,
+        body,
+        Some(&rewrite_of(r#"{"model":"a","state":{}}"#)),
+    );
+    assert_eq!(switched.outcome, Some(Outcome::Refused), "{switched:?}");
+    assert_eq!(
+        get(&ROUTE_READS) - routes,
+        1,
+        "the unit is routed once, at arrive"
+    );
+    assert_eq!(
+        get(&DIALECT_LOOKUPS) - dialects,
+        0,
+        "project reads the claim's dialect arrive kept"
+    );
+}
