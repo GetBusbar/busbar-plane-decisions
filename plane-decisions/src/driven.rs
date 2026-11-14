@@ -4,12 +4,10 @@ use busbar_contract::ids::{MeterClassId, OpClassId};
 use busbar_contract::Count;
 
 use crate::codec::{
-    self, CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, PTR_EXECUTION_STATES, PTR_USAGE_INPUT_TOKENS,
-    PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS,
+    self, error_body, CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, PTR_EXECUTION_STATES,
+    PTR_USAGE_INPUT_TOKENS, PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS,
 };
-use crate::doc::{self, Scratch, Unescaped};
 use crate::ops;
-use std::borrow::Cow;
 
 /// The plane's Statement tail, as data.
 pub mod tail {
@@ -71,13 +69,13 @@ pub mod tail {
     ];
 
     /// The family every priced class of this plane is in.
-    pub(crate) const DECISION_FAMILY: &str = "decision";
+    pub const DECISION_FAMILY: &str = "decision";
 
     /// The far end's input tokens, where its answer reports them (`/usage/input_tokens`).
-    pub(crate) const CLASS_INPUT_TOKENS: MeterClassId = MeterClassId::new("input_tokens");
+    pub const CLASS_INPUT_TOKENS: MeterClassId = MeterClassId::new("input_tokens");
 
     /// The far end's output tokens, where its answer reports them (`/usage/output_tokens`).
-    pub(crate) const CLASS_OUTPUT_TOKENS: MeterClassId = MeterClassId::new("output_tokens");
+    pub const CLASS_OUTPUT_TOKENS: MeterClassId = MeterClassId::new("output_tokens");
 
     /// The index of [`meta::CLASS_DECISION`] in [`BILLABLE_CLASSES`].
     pub const CLASS_DECISION_INDEX: u32 = 0;
@@ -116,18 +114,16 @@ pub mod tail {
 /// The claims a generation's snapshot publishes, given the dialect of each model it configures:
 /// only the routes of a dialect some model uses.
 #[must_use]
-pub fn served_claims(
-    dialects: &[u32],
-) -> impl Iterator<Item = (&'static str, &'static str, u32)> + '_ {
-    tail::CLAIMS
+pub fn served_claims(dialects: &[u32]) -> Vec<(&'static str, &'static str, u32)> {
+    let mut claims: Vec<_> = tail::CLAIMS
         .iter()
         .filter(|(_, _, dialect)| dialects.contains(dialect))
         .copied()
-        .chain(
-            dialects
-                .first()
-                .map(|dialect| ("POST", crate::classification::PATH, *dialect)),
-        )
+        .collect();
+    if let Some(dialect) = dialects.first() {
+        claims.push(("POST", crate::classification::PATH, *dialect));
+    }
+    claims
 }
 
 /// A protocol's index in [`tail::DIALECTS`], where this plane speaks it.
@@ -159,17 +155,6 @@ pub enum Unrouted {
 }
 
 impl Unrouted {
-    /// Jev reports unreadable JSON as a validation error (TypeSafe HTTPValidationError).
-    /// Nanojev retains its existing malformed-request status.
-    #[must_use]
-    pub fn status_in(&self, dialect: u32) -> u16 {
-        if dialect == tail::DIALECT_JEV && *self == Self::Unparsable {
-            422
-        } else {
-            self.status()
-        }
-    }
-
     /// The status the refusal wears.
     #[must_use]
     pub const fn status(&self) -> u16 {
@@ -181,38 +166,51 @@ impl Unrouted {
 
     /// The words the caller reads, in the dialect's error shape ([`refusal_body`]).
     #[must_use]
-    pub fn text(&self) -> Cow<'static, str> {
+    pub fn text(&self) -> String {
         match self {
-            Self::Unnamed => Cow::Borrowed(
-                "the request names no model, and several decisions models are \
-                 configured: name one in `model`",
-            ),
-            Self::NoModel => Cow::Borrowed(NO_MODEL),
-            Self::NotAName | Self::EmptyModel => Cow::Borrowed(MISSING_MODEL),
-            Self::Unknown(model) => Cow::Owned(crate::words::unknown_model(model)),
-            Self::Unparsable => Cow::Borrowed(UNPARSABLE),
+            Self::Unnamed => "the request names no model, and several decisions models are \
+                              configured: name one in `model`"
+                .to_string(),
+            Self::NoModel => NO_MODEL.to_string(),
+            Self::NotAName | Self::EmptyModel => MISSING_MODEL.to_string(),
+            Self::Unknown(model) => format!("{UNKNOWN_HEAD}{model}{UNKNOWN_TAIL}"),
+            Self::Unparsable => UNPARSABLE.to_string(),
         }
     }
 }
 
 /// The words a body that cannot be parsed is refused in, at 400.
-pub(crate) const UNPARSABLE: &str = "We could not parse the JSON body of your request.";
+pub const UNPARSABLE: &str = "We could not parse the JSON body of your request.";
 
 /// The words a request with an empty `model` is refused in, at 400.
-pub(crate) const MISSING_MODEL: &str = "Missing required parameter: 'model'.";
+pub const MISSING_MODEL: &str = "Missing required parameter: 'model'.";
 
 /// The words a request is refused in, at 404, when no configured model speaks its dialect.
-pub(crate) const NO_MODEL: &str = "no decisions model is configured for this operation";
+pub const NO_MODEL: &str = "no decisions model is configured for this operation";
 
 /// The parse depth a body is read to: a body nested deeper is refused before any document is
 /// built, as one that does not parse.
 pub const MAX_PARSE_DEPTH: usize = 128;
 
+/// Materialize a bounded, valid request for a hook rewrite. Arbitrary-precision number storage
+/// preserves numeric precision; untouched values retain their original spelling when spliced
+/// from the caller's bytes by [`spliced_members`].
+pub fn parsed(body: &[u8]) -> Result<serde_json::Value, Unrouted> {
+    if !valid(body) {
+        return Err(Unrouted::Unparsable);
+    }
+    // Build containers from their actual tokens. Deserializing an arbitrary object as Value
+    // would mistake a literal `$serde_json::private::Number` key for AP number transport.
+    Skip::new(body)
+        .materialized()
+        .map_err(|()| Unrouted::Unparsable)
+}
+
 /// The unknown-model refusal's words before the echoed name.
-pub(crate) const UNKNOWN_HEAD: &str = "The model '";
+const UNKNOWN_HEAD: &str = "The model '";
 
 /// The unknown-model refusal's words after the echoed name.
-pub(crate) const UNKNOWN_TAIL: &str = "' does not exist or you do not have access to it.";
+const UNKNOWN_TAIL: &str = "' does not exist or you do not have access to it.";
 
 /// The most bytes of a requested model's name an unknown-model refusal echoes: every byte the
 /// refusal's words may run (`busbar_contract::abi::plane::MAX_REFUSAL_TEXT`, past which the `arrive`
@@ -222,37 +220,28 @@ pub const MAX_ECHOED_MODEL: usize = busbar_contract::abi::plane::MAX_REFUSAL_TEX
     - UNKNOWN_TAIL.len();
 
 /// The mark a cut name ends in.
-pub(crate) const CUT_MARK: &str = "...";
+const CUT_MARK: &str = "...";
 
-/// What an unknown-model refusal echoes of a requested model's name (built in [`crate::words`]).
-pub use crate::words::echoed;
+/// What an unknown-model refusal echoes of `name`: the whole name up to [`MAX_ECHOED_MODEL`] bytes,
+/// else its first bytes to a character boundary, followed by `...`, within the same bound.
+#[must_use]
+pub fn echoed(name: &str) -> String {
+    if name.len() <= MAX_ECHOED_MODEL {
+        return name.to_string();
+    }
+    let mut cut = MAX_ECHOED_MODEL - CUT_MARK.len();
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{CUT_MARK}", &name[..cut])
+}
 
 /// The request member a request names its model in, and routes by ([`codec::PTR_MODEL`]).
 const MODEL: &str = "model";
 
-/// What a request's top-level `model` is, where it has one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModelRead {
-    /// A string: the name, its escapes decoded.
-    Text(String),
-    /// Any other value: a name no route can be found for.
-    NotText,
-}
-
 /// Validate the bounded UTF-8 JSON document and read only its top-level `model`. Decision
 /// content has uniform syntax rules, regardless of field names; numeric values remain opaque.
 pub fn readable(body: &[u8]) -> Result<Option<serde_json::Value>, Unrouted> {
-    read_model(body).map(|model| model.map(|(model, _)| model))
-}
-
-/// [`readable`], with where the top-level `model`'s value sits in `body` (its last spelling, as
-/// [`spliced`] finds it): the one walk of the whole document a unit's `arrive` makes, whose span
-/// the unit keeps for its splice ([`spliced_at`]).
-pub fn read_model(
-    body: &[u8],
-) -> Result<Option<(serde_json::Value, std::ops::Range<usize>)>, Unrouted> {
-    #[cfg(test)]
-    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH) {
         return Err(Unrouted::Unparsable);
     }
@@ -271,35 +260,15 @@ fn decodes(span: &[u8]) -> bool {
     strict.skip_one().is_ok() && strict.next_non_space().is_none()
 }
 
-/// Decode only a model. Non-string models need no numeric interpretation:
-/// they are `NotText` and refused as `NotAName` by the routing check.
-fn decoded(span: &[u8]) -> Result<ModelRead, ()> {
+/// Decode only a routing key or model. Non-string models need no numeric interpretation:
+/// they are represented as null and refused as `NotAName` by the routing check.
+fn decoded(span: &[u8]) -> Result<serde_json::Value, ()> {
     if span.first() == Some(&b'"') {
         serde_json::from_slice::<String>(span)
-            .map(ModelRead::Text)
+            .map(serde_json::Value::String)
             .map_err(|_| ())
     } else {
-        Ok(ModelRead::NotText)
-    }
-}
-
-/// The text between a string token's quotes, where the token (`span`, quotes included) holds no
-/// escape and no inner quote: then the text IS the string, byte for byte, with nothing to decode.
-fn unescaped(span: &[u8]) -> Option<&[u8]> {
-    let inner = span.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
-    (!inner.iter().any(|&b| b == b'\\' || b == b'"')).then_some(inner)
-}
-
-/// Whether a root member's name (`span`, one string token with its quotes, already validated by
-/// [`Skip::skip_string`]) is [`MODEL`]: compared as written where it holds no escape, without
-/// building the name; decoded first only where it does (`"\u006dodel"` is `model`).
-fn names_model(span: &[u8]) -> Result<bool, ()> {
-    if let Some(inner) = unescaped(span) {
-        return Ok(inner == MODEL.as_bytes());
-    }
-    match decoded(span)? {
-        serde_json::Value::String(key) => Ok(key == MODEL),
-        _ => Err(()),
+        Ok(serde_json::Value::Null)
     }
 }
 
@@ -311,53 +280,6 @@ struct Skip<'b> {
 
 /// Simple JSON escapes, apart from `u`.
 const SIMPLE_ESCAPES: &[u8] = b"\"\\/bfnrt";
-
-/// How many open containers [`Open`] keeps as bits, with no allocation: twice the parse depth
-/// ([`MAX_PARSE_DEPTH`]) every walked body is bounded to before its walk.
-const OPEN_INLINE: usize = 256;
-
-/// [`Skip::skip_one`]'s containers still open, innermost last (`true` an object): one bit per
-/// level, held inline up to [`OPEN_INLINE`] levels and spilled to the heap past them only, so a
-/// walk of a body within the parse depth never allocates (a nested member value used to cost one
-/// `Vec` per value).
-#[derive(Default)]
-struct Open {
-    bits: [u64; OPEN_INLINE / 64],
-    len: usize,
-    spill: Vec<bool>,
-}
-
-impl Open {
-    fn push(&mut self, object: bool) {
-        if self.len < OPEN_INLINE {
-            let (word, bit) = (self.len / 64, self.len % 64);
-            if object {
-                self.bits[word] |= 1_u64 << bit;
-            } else {
-                self.bits[word] &= !(1_u64 << bit);
-            }
-        } else {
-            self.spill.push(object);
-        }
-        self.len += 1;
-    }
-
-    fn last(&self) -> Option<bool> {
-        let top = self.len.checked_sub(1)?;
-        if top < OPEN_INLINE {
-            Some(self.bits[top / 64] & (1_u64 << (top % 64)) != 0)
-        } else {
-            self.spill.last().copied()
-        }
-    }
-
-    fn pop(&mut self) {
-        if self.len > OPEN_INLINE {
-            self.spill.pop();
-        }
-        self.len = self.len.saturating_sub(1);
-    }
-}
 
 impl<'b> Skip<'b> {
     const fn new(bytes: &'b [u8]) -> Self {
@@ -442,9 +364,8 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// Validate any root value; only an object's model is interpreted for routing, and where its
-    /// value sits is kept.
-    fn top_level(&mut self) -> Result<Option<(serde_json::Value, std::ops::Range<usize>)>, ()> {
+    /// Validate any root value; only an object's model is interpreted for routing.
+    fn top_level(&mut self) -> Result<Option<serde_json::Value>, ()> {
         self.eat_spaces();
         match self.peek() {
             Some(b'{') => {
@@ -465,9 +386,8 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// The root object's members, its `{` consumed: the last `model` member's value, and where it
-    /// sits.
-    fn head_object(&mut self) -> Result<Option<(serde_json::Value, std::ops::Range<usize>)>, ()> {
+    /// The root object's members, its `{` consumed.
+    fn head_object(&mut self) -> Result<Option<serde_json::Value>, ()> {
         let mut model = None;
         match self.next_non_space() {
             Some(b'}') => return Ok(None),
@@ -477,14 +397,16 @@ impl<'b> Skip<'b> {
         loop {
             let key_start = self.at - 1;
             self.skip_string()?;
-            let is_model = names_model(&self.bytes[key_start..self.at])?;
+            let serde_json::Value::String(key) = decoded(&self.bytes[key_start..self.at])? else {
+                return Err(());
+            };
             if self.next_non_space() != Some(b':') {
                 return Err(());
             }
             self.eat_spaces();
             let start = self.at;
             self.skip_one()?;
-            if is_model {
+            if key == MODEL {
                 model = Some(decoded(&self.bytes[start..self.at])?);
             }
             match self.next_non_space() {
@@ -498,7 +420,7 @@ impl<'b> Skip<'b> {
     /// One value validated without
     /// recursion: the containers still open are kept innermost last (`true` an object).
     fn skip_one(&mut self) -> Result<(), ()> {
-        let mut open = Open::default();
+        let mut open: Vec<bool> = Vec::new();
         loop {
             match self.next_non_space().ok_or(())? {
                 first @ (b'-' | b'0'..=b'9') => self.skip_number_token(first)?,
@@ -509,11 +431,7 @@ impl<'b> Skip<'b> {
                 b'{' => match self.next_non_space() {
                     Some(b'}') => {}
                     Some(b'"') => {
-                        open = (open << 1) | 1;
-                        depth += 1;
-                        if depth > MAX_PARSE_DEPTH {
-                            return Err(());
-                        }
+                        open.push(true);
                         self.skip_key()?;
                         continue;
                     }
@@ -524,11 +442,7 @@ impl<'b> Skip<'b> {
                     match self.peek().ok_or(())? {
                         b']' => self.at += 1,
                         _ => {
-                            open <<= 1;
-                            depth += 1;
-                            if depth > MAX_PARSE_DEPTH {
-                                return Err(());
-                            }
+                            open.push(false);
                             continue;
                         }
                     }
@@ -537,10 +451,9 @@ impl<'b> Skip<'b> {
             }
 
             loop {
-                let Some(object) = open.last() else {
+                let Some(&object) = open.last() else {
                     return Ok(());
-                }
-                let object = (open & 1) == 1;
+                };
                 match (self.next_non_space(), object) {
                     (Some(b','), false) => break,
                     (Some(b','), true) if self.next_non_space() == Some(b'"') => {
@@ -548,8 +461,7 @@ impl<'b> Skip<'b> {
                         break;
                     }
                     (Some(b']'), false) | (Some(b'}'), true) => {
-                        open >>= 1;
-                        depth -= 1;
+                        open.pop();
                     }
                     _ => return Err(()),
                 }
@@ -677,15 +589,15 @@ impl<'b> Skip<'b> {
 
 /// What a read of the body ([`readable`], once) names as its model: the model of a
 /// read already made.
-pub(crate) fn named_in(
+pub fn named_in(
     read: &Result<Option<serde_json::Value>, Unrouted>,
 ) -> Result<Option<String>, Unrouted> {
     match read {
         Err(unrouted) => Err(unrouted.clone()),
         Ok(None) => Ok(None),
-        Ok(Some(ModelRead::Text(name))) if name.is_empty() => Err(Unrouted::EmptyModel),
-        Ok(Some(ModelRead::Text(name))) => Ok(Some(name.clone())),
-        Ok(Some(ModelRead::NotText)) => Err(Unrouted::NotAName),
+        Ok(Some(serde_json::Value::String(name))) if name.is_empty() => Err(Unrouted::EmptyModel),
+        Ok(Some(serde_json::Value::String(name))) => Ok(Some(name.clone())),
+        Ok(Some(_)) => Err(Unrouted::NotAName),
     }
 }
 
@@ -700,36 +612,16 @@ pub fn route_named<'m, V>(
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
-    // The read is this call's own: the name it holds is moved into the answer, not copied.
-    route_requested(named_of(readable(body)), models, serves)
+    route_read(&readable(body), models, serves)
 }
 
 /// [`route_named`] over a read of the body already made ([`readable`], once).
-pub(crate) fn route_read<'m, V>(
+pub fn route_read<'m, V>(
     read: &Result<Option<serde_json::Value>, Unrouted>,
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
-    route_requested(named_in(read), models, serves)
-}
-
-/// [`named_in`] of a read this call owns: the same answer, the name moved out of the read.
-fn named_of(read: Result<Option<serde_json::Value>, Unrouted>) -> Result<Option<String>, Unrouted> {
-    match read? {
-        None => Ok(None),
-        Some(serde_json::Value::String(name)) if name.is_empty() => Err(Unrouted::EmptyModel),
-        Some(serde_json::Value::String(name)) => Ok(Some(name)),
-        Some(_) => Err(Unrouted::NotAName),
-    }
-}
-
-/// [`route_read`] over the model the request names ([`named_in`]).
-fn route_requested<'m, V>(
-    requested: Result<Option<String>, Unrouted>,
-    models: &'m std::collections::BTreeMap<String, V>,
-    serves: impl Fn(&V) -> bool,
-) -> Result<Routed<'m, V>, Unrouted> {
-    let requested = requested?;
+    let requested = named_in(read)?;
     match &requested {
         Some(name) => models
             .get_key_value(name.as_str())
@@ -750,75 +642,9 @@ fn route_requested<'m, V>(
 
 /// The `upstream_model` splice: `body` with its top-level `model` value replaced by `upstream`, when
 /// the body names a model and it differs from `upstream`; `None` when the body passes through
-/// unchanged. [`splice`]'s parts, joined (the door writes the parts straight into its reply).
-#[cfg(test)]
+/// unchanged.
 #[must_use]
 pub fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
-    splice(body, upstream).map(|s| s.parts().concat())
-}
-
-/// The spliced request, in the parts it is written in: the caller's bytes before the `model`
-/// value, the routed model as a JSON string, the caller's bytes after it. Nothing of the caller's
-/// is copied to build it.
-#[derive(Debug)]
-pub struct Splice<'a> {
-    head: &'a [u8],
-    value: Quoted<'a>,
-    tail: &'a [u8],
-}
-
-/// A model written as a JSON string.
-#[derive(Debug)]
-enum Quoted<'a> {
-    /// A name with nothing JSON escapes: written between quotes as it is.
-    Plain(&'a str),
-    /// A name with a quote, a backslash or a control character: serde's encoding of it.
-    Encoded(Vec<u8>),
-}
-
-impl Splice<'_> {
-    /// The request's bytes, in order: their concatenation is the spliced request.
-    #[must_use]
-    pub fn parts(&self) -> [&[u8]; 5] {
-        match &self.value {
-            Quoted::Plain(name) => [self.head, b"\"", name.as_bytes(), b"\"", self.tail],
-            Quoted::Encoded(value) => [self.head, value.as_slice(), b"", b"", self.tail],
-        }
-    }
-}
-
-/// `name` as a JSON string ([`Splice`]'s value). serde escapes exactly a quote, a backslash and the
-/// control characters below `0x20`; a name with none of them is written as it is.
-fn quoted(name: &str) -> Option<Quoted<'_>> {
-    if name.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20) {
-        serde_json::to_vec(name).ok().map(Quoted::Encoded)
-    } else {
-        Some(Quoted::Plain(name))
-    }
-}
-
-/// The model a `model` value `span` names, as [`splice`] reads it: a JSON string, or none. One
-/// spelled with no escape is the bytes between its quotes (no control character, UTF-8), borrowed;
-/// only an escaped one is decoded.
-fn model_named(span: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
-    if let Some(inner) = unescaped(span) {
-        if inner.iter().any(|&b| b < 0x20) {
-            return None;
-        }
-        return core::str::from_utf8(inner)
-            .ok()
-            .map(std::borrow::Cow::Borrowed);
-    }
-    serde_json::from_slice::<String>(span)
-        .ok()
-        .map(std::borrow::Cow::Owned)
-}
-
-/// The `upstream_model` splice of `body`, in parts ([`Splice`]): its top-level `model` value
-/// replaced by `upstream` when the body names a model and it differs from `upstream`; `None` when the
-/// body passes through unchanged.
-#[must_use]
-pub fn splice<'a>(body: &'a [u8], upstream: &'a str) -> Option<Splice<'a>> {
     let span = match busbar_contract::spans::resolve_pointer(body, codec::PTR_MODEL) {
         busbar_contract::spans::Resolved::Found(span) => span,
         busbar_contract::spans::Resolved::Missing => return None,
@@ -831,36 +657,33 @@ pub fn splice<'a>(body: &'a [u8], upstream: &'a str) -> Option<Splice<'a>> {
                 .value()
         }
     };
-    let named = model_named(body.get(span.start..span.end)?)?;
+    let named: String = serde_json::from_slice(body.get(span.start..span.end)?).ok()?;
     if named == upstream {
         return None;
     }
-    Some(Splice {
-        head: body.get(..span.start)?,
-        value: quoted(upstream)?,
-        tail: body.get(span.end..)?,
-    })
+    let value = serde_json::to_string(upstream).ok()?;
+    let mut out = Vec::with_capacity(body.len() - (span.end - span.start) + value.len());
+    out.extend_from_slice(body.get(..span.start)?);
+    out.extend_from_slice(value.as_bytes());
+    out.extend_from_slice(body.get(span.end..)?);
+    Some(out)
 }
 
-/// The `upstream_model` splice at a known place: `body` with the value at `at` (its top-level
-/// `model`'s, as [`read_model`] found it) replaced by `upstream`; `None` when `at` is not in `body`.
+/// Validate a document when its route needs a model rename, without numeric conversion.
 #[must_use]
-pub fn spliced_at(body: &[u8], at: std::ops::Range<usize>, upstream: &str) -> Option<Vec<u8>> {
-    let (head, tail) = (body.get(..at.start)?, body.get(at.end..)?);
-    let value = serde_json::to_string(upstream).ok()?;
-    let mut out = Vec::with_capacity(head.len() + value.len() + tail.len());
-    out.extend_from_slice(head);
-    out.extend_from_slice(value.as_bytes());
-    out.extend_from_slice(tail);
-    Some(out)
+pub fn spliceable_named(body: &[u8], named: Option<&str>, upstream: &str) -> bool {
+    match named {
+        // `named` came from a read [`readable`] accepted, so the body is UTF-8 and within the parse
+        // depth already; validate its syntax without interpreting numeric content.
+        Some(named) if named != upstream => decodes(body),
+        _ => true,
+    }
 }
 
 /// Whether the whole body is bounded UTF-8 JSON. Numeric syntax is validated without
 /// conversion; strings must have valid escapes and paired surrogates.
 #[must_use]
 pub fn valid(body: &[u8]) -> bool {
-    #[cfg(test)]
-    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH)
         || core::str::from_utf8(body).is_err()
     {
@@ -872,12 +695,6 @@ pub fn valid(body: &[u8]) -> bool {
 /// Whether `span`, one string with its quotes, decodes: every escape
 /// whole and every surrogate paired.
 fn string_decodes(span: &[u8]) -> bool {
-    // With no escape, serde's string read is exactly this: the bytes between the quotes, no
-    // control character among them (the token walk refused one before this is asked), as UTF-8.
-    // Only a string with escapes needs the decoder, which buffers it.
-    if let Some(inner) = unescaped(span) {
-        return !inner.iter().any(|&b| b < 0x20) && core::str::from_utf8(inner).is_ok();
-    }
     let mut de = serde_json::Deserializer::from_slice(span);
     <Valid as serde::Deserialize>::deserialize(&mut de).is_ok() && de.end().is_ok()
 }
@@ -906,11 +723,13 @@ impl<'de> serde::de::Visitor<'de> for ValidVisitor {
     }
 }
 
+/// The words for a request whose document would not parse where it had to be rewritten for its
+/// hop, at 500.
+pub const INTERNAL_ERROR: &str = "We received an unexpected internal error. Please try again.";
+
 /// The dialect whose claim `target` names (its path; a query is not the path), where one does.
 #[must_use]
 pub fn dialect_at(target: &str) -> Option<u32> {
-    #[cfg(test)]
-    crate::counts::bump(&crate::counts::DIALECT_LOOKUPS);
     let path = path_of(target);
     tail::CLAIMS
         .iter()
@@ -926,7 +745,7 @@ fn path_of(target: &str) -> &str {
 /// The role the one turn of a projected request is shown under: the caller's.
 pub const PROJECTED_ROLE: &str = "user";
 
-/// What a hook is shown of one request ([`projected`]): the entry it routes over, its dialect's
+/// What a hook is shown of one request ([`project_read`]): the entry it routes over, its dialect's
 /// name and the characters of the request document, which is the view's one turn and its body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Projected<'r> {
@@ -938,34 +757,28 @@ pub struct Projected<'r> {
     pub chars: usize,
 }
 
-/// Project one request of `dialect` for the hooks, over the `entry` it was routed over at arrival:
-/// the entry, the dialect's name and the size of the document.
-#[must_use]
-pub fn projected<'r>(request: &[u8], entry: &'r str, dialect: u32) -> Projected<'r> {
-    Projected {
-        entry,
-        dialect: tail::DIALECTS
-            .get(dialect as usize)
-            .copied()
-            .unwrap_or_default(),
-        chars: chars_of(request),
-    }
-}
-
-/// Project one request of `dialect` no arrival routed (the plane keeps no state for its unit):
-/// [`projected`] over the model it routes over among the `routes` of that dialect
-/// ([`route_read`]; `dialect_of` reads a route's dialect).
+/// Project one request of `dialect` for the hooks: the model it routes over among the `routes` of
+/// that dialect ([`route_read`]; `dialect_of` reads a route's dialect), the dialect's name and the
+/// size of the document.
 #[must_use]
 pub fn project_read<'r, V>(
     request: &[u8],
-    read: &Result<Option<ModelRead>, Unrouted>,
+    read: &Result<Option<serde_json::Value>, Unrouted>,
     dialect: u32,
     routes: &'r std::collections::BTreeMap<String, V>,
     dialect_of: impl Fn(&V) -> u32,
 ) -> Projected<'r> {
     let entry =
         route_read(read, routes, |r| dialect_of(r) == dialect).map_or("", |(name, _, _)| name);
-    projected(request, entry, dialect)
+    let chars = chars_of(request);
+    Projected {
+        entry,
+        dialect: tail::DIALECTS
+            .get(dialect as usize)
+            .copied()
+            .unwrap_or_default(),
+        chars,
+    }
 }
 
 /// The characters of a request document, as the hook view counts them.
@@ -980,24 +793,30 @@ pub fn chars_of(request: &[u8]) -> usize {
 /// The document a request-stage hook's rewrite names (the rewrite JSON, `{"messages": [...],
 /// "tools": [...]}`, as the kernel hands it): the last message whose `content` is a JSON object,
 /// or a string holding one, or a message with no `role` that is itself an object.
-fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
-    if !valid(rewrite) {
+fn rewrite_document(rewrite: &[u8]) -> Option<serde_json::Map<String, serde_json::Value>> {
+    use serde_json::Value;
+    let Value::Object(mut reply) = parsed(rewrite).ok()? else {
         return None;
-    }
-    let messages = doc::member(doc::trimmed(rewrite)?, "messages")?;
+    };
+    let Value::Array(messages) = reply.remove("messages")? else {
+        return None;
+    };
     let mut document = None;
-    for message in doc::Elems::new(messages)? {
-        let candidate = match message.first() {
-            Some(b'{') => match doc::member(message, "content") {
+    for message in messages {
+        let candidate = match message {
+            Value::Object(mut fields) => match fields.remove("content") {
                 Some(content) => content,
-                None if doc::member(message, "role").is_none() => message,
+                None if !fields.contains_key("role") => Value::Object(fields),
                 None => continue,
             },
-            _ => message,
+            other => other,
         };
-        let resolved = match candidate.first() {
-            Some(b'{') => Some(Cow::Borrowed(candidate)),
-            Some(b'"') => text_object(candidate),
+        let resolved = match candidate {
+            Value::Object(map) => Some(map),
+            Value::String(text) => match parsed(text.as_bytes()).ok() {
+                Some(Value::Object(map)) => Some(map),
+                _ => None,
+            },
             _ => None,
         };
         if resolved.is_some() {
@@ -1007,17 +826,6 @@ fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
     document
 }
 
-/// The text the string `quoted` spells, where it is a JSON document whose root is an object.
-fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
-    let inner = quoted.get(1..quoted.len().checked_sub(1)?)?;
-    let text = if inner.contains(&b'\\') {
-        Cow::Owned(serde_json::from_slice::<String>(quoted).ok()?.into_bytes())
-    } else {
-        Cow::Borrowed(inner)
-    };
-    (valid(&text) && doc::trimmed(&text)?.first() == Some(&b'{')).then_some(text)
-}
-
 /// A rewrite the plane will not apply: its document names a top-level `model` other than the model
 /// the request is routed over. The model is no rewritable member (a rewrite never switches the
 /// provider a request goes to); the plane REFUSES it, and the kernel refuses the unit, never
@@ -1025,7 +833,7 @@ fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRewritten {
     /// The model the document names.
-    pub named: Cow<'static, str>,
+    pub named: String,
 }
 
 /// A rewrite that cannot be applied, and how the plane answers it.
@@ -1040,42 +848,18 @@ pub enum NotApplied {
     Fault,
 }
 
-/// What an applied rewrite leaves of the request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rewrite {
-    /// The caller's own bytes are the request.
-    Unchanged,
-    /// The request is what the [`Scratch`] holds.
-    Replaced,
-}
-
-/// How a rewrite's `model` is named in the refusal: a string by its characters, a number as it is
-/// kept, anything else by its kind (its value may carry decision content).
-fn describe(named: &[u8], scratch: &mut Scratch) -> Cow<'static, str> {
-    match named.first() {
-        Some(b'"') => Cow::Owned(serde_json::from_slice::<String>(named).unwrap_or_default()),
-        Some(b'{') => Cow::Borrowed("<an object>"),
-        Some(b'[') => Cow::Borrowed("<an array>"),
-        Some(b'n') => Cow::Borrowed("null"),
-        Some(b't') => Cow::Borrowed("true"),
-        Some(b'f') => Cow::Borrowed("false"),
-        _ => {
-            scratch.out.clear();
-            doc::push_number(&mut scratch.out, named);
-            Cow::Owned(String::from_utf8(core::mem::take(&mut scratch.out)).unwrap_or_default())
-        }
-    }
-}
-
 /// A rewrite applied in the dialect: the rewrite's document ([`rewrite_document`]) replaces the
-/// request wholesale. `caller_model` is the model the caller's request names, as its one read
-/// found it: a rewrite may name it, or the `routed` entry, and no other.
+/// request wholesale.
 pub fn rewritten_read(
     body: &[u8],
-    caller_model: Option<&str>,
+    read: &Result<Option<serde_json::Value>, Unrouted>,
     rewrite: &[u8],
     routed: &str,
 ) -> Result<Option<Vec<u8>>, NotApplied> {
+    let Ok(caller_model) = read else {
+        return Err(NotApplied::Fault);
+    };
+
     let current = match parsed(body) {
         Ok(serde_json::Value::Object(map)) => Some(map),
         Ok(_) => None,
@@ -1085,57 +869,33 @@ pub fn rewritten_read(
         return Ok(None);
     };
     if let Some(named) = document.remove(MODEL) {
-        let same = named
-            .as_str()
-            .is_some_and(|named| named == routed || caller_model == Some(named));
+        let same = named.as_str() == Some(routed) || caller_model.as_ref() == Some(&named);
         if !same {
             return Err(NotApplied::Model(ModelRewritten {
-                named: describe(named, scratch),
+                // A `model` that is no string is named by its kind only: the refusal is logged,
+                // and the value may carry decision content.
+                named: match &named {
+                    serde_json::Value::String(name) => name.clone(),
+                    serde_json::Value::Object(_) => "<an object>".to_string(),
+                    serde_json::Value::Array(_) => "<an array>".to_string(),
+                    other => other.to_string(),
+                },
             }));
         }
     }
     let Some(current) = current else {
         return Ok(None);
     };
-    // The caller's own bytes go on only where no member name repeats, at any depth: the document
-    // holds the last value of each name, so an earlier duplicate it never saw would otherwise
-    // reach the far end.
-    if unchanged(current, document) && unique_names(body) {
-        return Ok(Some(Rewrite::Unchanged));
-    }
-    scratch.out.clear();
-    if replaced(current, document, scratch) {
-        Ok(Some(Rewrite::Replaced))
-    } else {
-        Err(NotApplied::Fault)
-    }
-}
 
-/// Whether the rewrite's `document` leaves the request object `current` as it is: the same names
-/// (the `model` the document drops aside) over the same values.
-fn unchanged(current: &[u8], document: &[u8]) -> bool {
-    let (Some(held), Some(named)) = (doc::distinct_keys(current), doc::distinct_keys(document))
-    else {
-        return false;
-    };
-    let model = |object: &[u8]| usize::from(doc::member(object, MODEL).is_some());
-    if held != named - model(document) + model(current) {
-        return false;
+    let unchanged = current.len() == document.len() + usize::from(current.contains_key(MODEL))
+        && document.iter().all(|(k, v)| current.get(k) == Some(v));
+    // The caller's own bytes go on only where no member name repeats, at any depth: `current` is
+    // the last value of each name, so an earlier duplicate it never saw would otherwise reach the
+    // far end.
+    if unchanged && unique_names(body) {
+        return Ok(Some(body.to_vec()));
     }
-    let mut all = true;
-    let walked = busbar_contract::spans::scan(document, 0, |m| {
-        if !all || doc::names(Some(m.raw_key), MODEL) {
-            return;
-        }
-        all = match (
-            doc::member_raw(current, m.raw_key),
-            doc::member_raw(document, m.raw_key),
-        ) {
-            (Some(have), Some(wanted)) => doc::same(have, wanted),
-            _ => false,
-        };
-    });
-    walked.is_some() && all
+    Ok(Some(replaced(body, &current, &document)))
 }
 
 /// Whether no object in the JSON value `bytes` repeats a member name (compared decoded, so an
@@ -1195,79 +955,84 @@ fn unique_names(bytes: &[u8]) -> bool {
     Unique.deserialize(&mut de).and_then(|()| de.end()).is_ok()
 }
 
-/// [`rewritten_read`]'s request, built in `scratch`: the caller's members `document` keeps (the
-/// `model` always), in the caller's order, each the caller's own bytes where its value is unchanged,
-/// then the members the caller did not send, in name order. Whether it could be built.
-fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
-    /// What a member of the caller's request becomes.
-    enum Take<'d> {
-        /// The caller's own bytes.
-        Own,
-        /// The document's value, as the document holds it.
-        Wanted(&'d [u8]),
-        /// Nothing: the document drops the member.
-        Drop,
-    }
-    let (out, entries) = scratch.parts();
-    out.push(b'{');
-    let mut first = true;
-    let mut sound = true;
-    let walked = busbar_contract::spans::scan(current, 0, |m| {
-        if !sound {
-            return;
+/// [`rewritten_read`]'s request: the caller's members `document` keeps (the `model` always), in the
+/// caller's order, each the caller's own bytes where its value is unchanged, then the members the
+/// caller did not send.
+fn replaced(
+    body: &[u8],
+    current: &serde_json::Map<String, serde_json::Value>,
+    document: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<u8> {
+    spliced_members(body, current, document).unwrap_or_else(|| {
+        let mut whole = document.clone();
+        if let Some(model) = current.get(MODEL) {
+            whole.insert(MODEL.to_string(), model.clone());
         }
-        // Where a name repeats, the last member is the one the document holds.
-        let Some((at, end)) = doc::last_value(current, m.raw_key) else {
-            sound = false;
-            return;
-        };
-        if at != m.value_start {
-            return;
-        }
-        let own = &current[at..end];
+        serde_json::Value::Object(whole).to_string().into_bytes()
+    })
+}
+
+/// [`replaced`] in the caller's bytes; `None` when a member's span cannot be read.
+fn spliced_members(
+    body: &[u8],
+    current: &serde_json::Map<String, serde_json::Value>,
+    document: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Vec<u8>> {
+    // The root object walked once: each member's span, the last where a name repeats (the one
+    // the document holds, as serde's map keeps it).
+    let spans = root_spans(body)?;
+    let span_of = |key: &str| spans.get(key).copied();
+    let mut kept: Vec<(usize, Vec<u8>)> = Vec::with_capacity(current.len());
+    for (key, value) in current {
+        let span = span_of(key)?;
+        let own = body.get(span.start..span.end)?;
         // The caller's bytes for an unchanged value only where no name inside it repeats (the
         // hook read the last of each); otherwise the value as the hook saw it.
-        let take = if doc::names(Some(m.raw_key), MODEL) {
-            Take::Own
+        let bytes = if key == MODEL || (document.get(key) == Some(value) && unique_names(own)) {
+            own.to_vec()
+        } else if let Some(wanted) = document.get(key) {
+            wanted.to_string().into_bytes()
         } else {
-            match doc::member_raw(document, m.raw_key) {
-                Some(wanted) if doc::same(own, wanted) && unique_names(own) => Take::Own,
-                Some(wanted) => Take::Wanted(wanted),
-                None => Take::Drop,
-            }
+            continue;
         };
-        if matches!(take, Take::Drop) {
-            return;
-        }
-        if !first {
-            out.push(b',');
-        }
-        first = false;
-        doc::push_string(out, Unescaped::of(m.raw_key));
-        out.push(b':');
-        match take {
-            Take::Own => out.extend_from_slice(own),
-            Take::Wanted(wanted) => sound = doc::respell(wanted, out, entries),
-            Take::Drop => {}
-        }
-    });
-    if walked.is_none() || !sound {
-        return false;
+        kept.push((span.start, member_bytes(key, &bytes)));
     }
-    let done = doc::each_sorted(document, entries, |key, value, entries| {
-        if doc::names(Some(key), MODEL) || doc::last_value(current, key).is_some() {
-            return true;
+    kept.sort_by_key(|(at, _)| *at);
+    let mut members: Vec<Vec<u8>> = kept.into_iter().map(|(_, m)| m).collect();
+    for (key, value) in document {
+        if !current.contains_key(key) {
+            members.push(member_bytes(key, value.to_string().as_bytes()));
         }
-        if !first {
-            out.push(b',');
-        }
-        first = false;
-        doc::push_string(out, Unescaped::of(key));
-        out.push(b':');
-        doc::respell(value, out, entries)
-    });
+    }
+    let mut out = Vec::with_capacity(body.len());
+    out.push(b'{');
+    out.extend_from_slice(&members.join(&b','));
     out.push(b'}');
-    done
+    Some(out)
+}
+
+/// Each member of the request's root object with its value's span, the last where a name repeats.
+/// The only place [`spliced_members`] walks the body.
+fn root_spans(
+    body: &[u8],
+) -> Option<std::collections::HashMap<String, busbar_contract::spans::Span>> {
+    let root = busbar_contract::spans::members(body, 0)?;
+    Some(
+        root.members
+            .iter()
+            .map(|m| (m.key.clone(), m.value()))
+            .collect(),
+    )
+}
+
+/// One member, `"key":value`, `value` as written.
+fn member_bytes(key: &str, value: &[u8]) -> Vec<u8> {
+    let mut m = serde_json::Value::String(key.to_string())
+        .to_string()
+        .into_bytes();
+    m.push(b':');
+    m.extend_from_slice(value);
+    m
 }
 
 /// A claimed request, classified.
@@ -1512,25 +1277,9 @@ impl FarEndReading {
     }
 
     /// Read one far-end piece (relayed to the caller as it is, by the door).
-    ///
-    /// Byte for byte the reading [`Self::byte`] makes, without visiting the bytes no reading
-    /// depends on: inside a string that is no member name read, only its closing quote or an
-    /// escape changes the reading, so the scan jumps to the next of either (an answer is mostly
-    /// such string bytes); and once the root object is read whole, nothing after it is read.
     pub fn piece(&mut self, bytes: &[u8]) {
-        let mut i = 0;
-        while i < bytes.len() {
-            if self.rooted && self.root_object && self.depth == 0 {
-                return;
-            }
-            if self.in_str && !self.str_key && !self.escaped {
-                match memchr::memchr2(b'"', b'\\', &bytes[i..]) {
-                    Some(skipped) => i += skipped,
-                    None => return,
-                }
-            }
-            self.byte(bytes[i]);
-            i += 1;
+        for &b in bytes {
+            self.byte(b);
         }
     }
 
@@ -1569,17 +1318,11 @@ impl FarEndReading {
         let Some(slot) = self.scalar_of.take() else {
             return;
         };
-        (self.error, self.members) = self.with_scalar(slot);
-    }
-
-    /// `/error` and the counts as they stand once the scalar being read for `slot` ends.
-    fn with_scalar(&self, slot: Slot) -> (Option<bool>, [Member; 3]) {
-        let (mut error, mut members) = (self.error, self.members);
         let raw = &self.scalar[..self.scalar_len];
         match slot {
-            Slot::Error => error = Some(raw != b"null"),
+            Slot::Error => self.error = Some(raw != b"null"),
             Slot::Count(i) => {
-                members[i] = if raw == b"null" {
+                self.members[i] = if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
                     Member::Unreadable
@@ -1589,7 +1332,6 @@ impl FarEndReading {
             }
             _ => {}
         }
-        (error, members)
     }
 
     /// A member name, read whole.
@@ -1738,12 +1480,9 @@ impl FarEndReading {
 
     /// The reading as the answer stands: a scalar the answer ended in is read as it is.
     fn settled(&self) -> (Option<bool>, [Member; 3]) {
-        // Only the scalar's ending is applied, to copies of the two fields it touches: the whole
-        // reading (~120 bytes) is no longer cloned for each of the last piece's several asks.
-        match self.scalar_of {
-            Some(slot) => self.with_scalar(slot),
-            None => (self.error, self.members),
-        }
+        let mut done = self.clone();
+        done.end_scalar();
+        (done.error, done.members)
     }
 
     /// Whether the answer, with the far end's `status`, is a SUCCESS: a `2xx` status and no
@@ -1875,10 +1614,8 @@ fn reported(class: u32, count: Count) -> Units {
     }
 }
 
-/// THE CALLER FIELDS THE FAR END NEVER RECEIVES: the ones the plane writes itself (the document
-/// type) and the ones naming the hop (`host`). The credential carriers and hop-by-hop fields
-/// (`busbar_contract::abi::host::conn::connector::NEVER_KEPT`) never reach the plane: busbar keeps
-/// them off every arrival.
+/// THE CALLER FIELDS THE FAR END NEVER RECEIVES, besides the credential carriers: the ones the
+/// plane writes itself (the document type) and the ones naming the hop (`host`).
 pub const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
 
 /// The caller's fields the far end receives, held in one buffer per unit: each field's name
@@ -1904,17 +1641,15 @@ impl RelayedFields {
 
 /// Whether the caller's field `name` reaches the far end.
 fn relayed(name: &[u8]) -> bool {
-    #[cfg(test)]
-    crate::counts::bump(&crate::counts::FIELD_JUDGEMENTS);
     !NOT_RELAYED
         .iter()
+        .chain(busbar_contract::abi::host::conn::connector::NEVER_KEPT)
         .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
 }
 
 /// The caller's fields the far end receives, in the order the caller sent them, a repeated name
-/// keeping every value: every field the host lent but [`NOT_RELAYED`]'s (a same-dialect relay
-/// passes every header but the governed set; busbar keeps the credential carriers off the arrival).
-/// Each field is judged once.
+/// keeping every value: every field the caller sent but [`NOT_RELAYED`]'s and the credential
+/// carriers' (a same-dialect relay passes every header but the governed set).
 #[must_use]
 pub fn relayed_fields<'f, I>(caller: I) -> RelayedFields
 where
@@ -1922,11 +1657,11 @@ where
     I::IntoIter: Clone,
 {
     let fields = caller.into_iter();
-    // Sized for every field the host lent: the few the plane drops are not judged twice to save
-    // their bytes.
-    let (size, count) = fields.clone().fold((0, 0), |(size, count), (name, value)| {
-        (size + name.len() + value.len(), count + 1)
-    });
+    let (mut size, mut count) = (0, 0);
+    for (name, value) in fields.clone().filter(|(name, _)| relayed(name)) {
+        size += name.len() + value.len();
+        count += 1;
+    }
     let mut kept = RelayedFields {
         bytes: Vec::with_capacity(size),
         ends: Vec::with_capacity(count),
@@ -1940,23 +1675,9 @@ where
     kept
 }
 
-/// Render the kernel's unchanged status and message in the selected dialect's error envelope.
+/// Render a refusal the kernel decided, in this dialect's error shape: `{"error": {"code", "message"}}`.
 #[must_use]
-pub fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
-    if dialect != tail::DIALECT_NANOJEV {
-        if status == 422 {
-            return codec::validation_error_body(text);
-        }
-        let error_type = match status {
-            401 => "authentication_error",
-            403 => "permission_denied",
-            404 => "not_found",
-            429 => "rate_limit_error",
-            400..=499 => "api_usage_error",
-            _ => "internal_error",
-        };
-        return error_body(error_type, text);
-    }
+pub fn refusal_body(status: u16, text: &str) -> Vec<u8> {
     let code = match status {
         403 => "unsupported_operation",
         404 => "invalid_params",
@@ -1965,7 +1686,7 @@ pub fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
         500..=599 => "internal",
         _ => "unsupported_operation",
     };
-    codec::nanojev_error_body(code, text)
+    error_body(code, text)
 }
 
 #[cfg(test)]
