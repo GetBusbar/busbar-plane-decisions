@@ -749,7 +749,7 @@ fn path_of(target: &str) -> &str {
 /// The role the one turn of a projected request is shown under: the caller's.
 pub const PROJECTED_ROLE: &str = "user";
 
-/// What a hook is shown of one request ([`project_read`]): the entry it routes over, its dialect's
+/// What a hook is shown of one request ([`projected`]): the entry it routes over, its dialect's
 /// name and the characters of the request document, which is the view's one turn and its body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Projected<'r> {
@@ -761,9 +761,23 @@ pub struct Projected<'r> {
     pub chars: usize,
 }
 
-/// Project one request of `dialect` for the hooks: the model it routes over among the `routes` of
-/// that dialect ([`route_read`]; `dialect_of` reads a route's dialect), the dialect's name and the
-/// size of the document.
+/// Project one request of `dialect` for the hooks, over the `entry` it was routed over at arrival:
+/// the entry, the dialect's name and the size of the document.
+#[must_use]
+pub fn projected<'r>(request: &[u8], entry: &'r str, dialect: u32) -> Projected<'r> {
+    Projected {
+        entry,
+        dialect: tail::DIALECTS
+            .get(dialect as usize)
+            .copied()
+            .unwrap_or_default(),
+        chars: chars_of(request),
+    }
+}
+
+/// Project one request of `dialect` no arrival routed (the plane keeps no state for its unit):
+/// [`projected`] over the model it routes over among the `routes` of that dialect
+/// ([`route_read`]; `dialect_of` reads a route's dialect).
 #[must_use]
 pub fn project_read<'r, V>(
     request: &[u8],
@@ -774,15 +788,7 @@ pub fn project_read<'r, V>(
 ) -> Projected<'r> {
     let entry =
         route_read(read, routes, |r| dialect_of(r) == dialect).map_or("", |(name, _, _)| name);
-    let chars = chars_of(request);
-    Projected {
-        entry,
-        dialect: tail::DIALECTS
-            .get(dialect as usize)
-            .copied()
-            .unwrap_or_default(),
-        chars,
-    }
+    projected(request, entry, dialect)
 }
 
 /// The characters of a request document, as the hook view counts them.
