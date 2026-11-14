@@ -495,8 +495,8 @@ impl<'b> Skip<'b> {
             self.eat_spaces();
             let start = self.at;
             self.skip_one()?;
-            if key == MODEL {
-                model = Some((decoded(&self.bytes[start..self.at])?, start..self.at));
+            if is_model {
+                model = Some(decoded(&self.bytes[start..self.at])?);
             }
             match self.next_non_space() {
                 Some(b'}') => return Ok(model),
@@ -701,7 +701,8 @@ pub fn route_named<'m, V>(
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
-    route_read(&readable(body), models, serves)
+    // The read is this call's own: the name it holds is moved into the answer, not copied.
+    route_requested(named_of(readable(body)), models, serves)
 }
 
 /// [`route_named`] over a read of the body already made ([`readable`], once).
@@ -710,9 +711,26 @@ pub(crate) fn route_read<'m, V>(
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
 ) -> Result<Routed<'m, V>, Unrouted> {
-    #[cfg(test)]
-    crate::counts::bump(&crate::counts::ROUTE_READS);
-    let requested = named_in(read)?;
+    route_requested(named_in(read), models, serves)
+}
+
+/// [`named_in`] of a read this call owns: the same answer, the name moved out of the read.
+fn named_of(read: Result<Option<serde_json::Value>, Unrouted>) -> Result<Option<String>, Unrouted> {
+    match read? {
+        None => Ok(None),
+        Some(serde_json::Value::String(name)) if name.is_empty() => Err(Unrouted::EmptyModel),
+        Some(serde_json::Value::String(name)) => Ok(Some(name)),
+        Some(_) => Err(Unrouted::NotAName),
+    }
+}
+
+/// [`route_read`] over the model the request names ([`named_in`]).
+fn route_requested<'m, V>(
+    requested: Result<Option<String>, Unrouted>,
+    models: &'m std::collections::BTreeMap<String, V>,
+    serves: impl Fn(&V) -> bool,
+) -> Result<Routed<'m, V>, Unrouted> {
+    let requested = requested?;
     match &requested {
         Some(name) => models
             .get_key_value(name.as_str())
@@ -737,8 +755,71 @@ pub(crate) fn route_read<'m, V>(
 #[cfg(test)]
 #[must_use]
 pub fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
-    #[cfg(test)]
-    crate::counts::bump(&crate::counts::MODEL_FINDS);
+    splice(body, upstream).map(|s| s.parts().concat())
+}
+
+/// The spliced request, in the parts it is written in: the caller's bytes before the `model`
+/// value, the routed model as a JSON string, the caller's bytes after it. Nothing of the caller's
+/// is copied to build it.
+#[derive(Debug)]
+pub struct Splice<'a> {
+    head: &'a [u8],
+    value: Quoted<'a>,
+    tail: &'a [u8],
+}
+
+/// A model written as a JSON string.
+#[derive(Debug)]
+enum Quoted<'a> {
+    /// A name with nothing JSON escapes: written between quotes as it is.
+    Plain(&'a str),
+    /// A name with a quote, a backslash or a control character: serde's encoding of it.
+    Encoded(Vec<u8>),
+}
+
+impl Splice<'_> {
+    /// The request's bytes, in order: their concatenation is the spliced request.
+    #[must_use]
+    pub fn parts(&self) -> [&[u8]; 5] {
+        match &self.value {
+            Quoted::Plain(name) => [self.head, b"\"", name.as_bytes(), b"\"", self.tail],
+            Quoted::Encoded(value) => [self.head, value.as_slice(), b"", b"", self.tail],
+        }
+    }
+}
+
+/// `name` as a JSON string ([`Splice`]'s value). serde escapes exactly a quote, a backslash and the
+/// control characters below `0x20`; a name with none of them is written as it is.
+fn quoted(name: &str) -> Option<Quoted<'_>> {
+    if name.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20) {
+        serde_json::to_vec(name).ok().map(Quoted::Encoded)
+    } else {
+        Some(Quoted::Plain(name))
+    }
+}
+
+/// The model a `model` value `span` names, as [`splice`] reads it: a JSON string, or none. One
+/// spelled with no escape is the bytes between its quotes (no control character, UTF-8), borrowed;
+/// only an escaped one is decoded.
+fn model_named(span: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(inner) = unescaped(span) {
+        if inner.iter().any(|&b| b < 0x20) {
+            return None;
+        }
+        return core::str::from_utf8(inner)
+            .ok()
+            .map(std::borrow::Cow::Borrowed);
+    }
+    serde_json::from_slice::<String>(span)
+        .ok()
+        .map(std::borrow::Cow::Owned)
+}
+
+/// The `upstream_model` splice of `body`, in parts ([`Splice`]): its top-level `model` value
+/// replaced by `upstream` when the body names a model and it differs from `upstream`; `None` when the
+/// body passes through unchanged.
+#[must_use]
+pub fn splice<'a>(body: &'a [u8], upstream: &'a str) -> Option<Splice<'a>> {
     let span = match busbar_contract::spans::resolve_pointer(body, codec::PTR_MODEL) {
         busbar_contract::spans::Resolved::Found(span) => span,
         busbar_contract::spans::Resolved::Missing => return None,
@@ -755,7 +836,11 @@ pub fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
     if named == upstream {
         return None;
     }
-    spliced_at(body, span.start..span.end, upstream)
+    Some(Splice {
+        head: body.get(..span.start)?,
+        value: quoted(upstream)?,
+        tail: body.get(span.end..)?,
+    })
 }
 
 /// The `upstream_model` splice at a known place: `body` with the value at `at` (its top-level

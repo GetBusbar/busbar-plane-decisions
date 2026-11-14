@@ -357,39 +357,28 @@ struct Unit {
     /// The far end's status, read off its first piece; the request fee is judged on it.
     status: Option<u32>,
     /// The routed model's `upstream_model`, kept from `arrive`: the caller's top-level `model` is
-    /// spliced to it on the way to the far end where the two differ ([`driven::spliced`]).
-    upstream: Option<String>,
-    /// The configured model `arrive` routed the unit over, in the generation it arrived in:
-    /// `project` shows it as the view's pool and judges a rewrite's model against it, whatever
-    /// generation the host holds by then. The unit is routed once.
-    entry: String,
-    /// The dialect of the claim the unit arrived on, kept from `arrive` for `project`; `None` for
-    /// the classification operation, whose path no dialect's claim names and whose request is
-    /// never projected.
-    claim: Option<u32>,
-    /// The top-level `model` the caller's request names, as `arrive`'s one read of the body found
-    /// it: a request-stage hook's rewrite may keep naming it ([`driven::rewritten_read`]).
-    named: Option<String>,
-    /// Where the caller's `model` sits in the body the far end is sent, for the `upstream_model`
-    /// splice.
-    model_at: ModelAt,
+    /// spliced to it on the way to the far end where the two differ ([`driven::splice`]). Shared
+    /// with the generation's route, so keeping it costs no copy of the name.
+    upstream: Option<Arc<str>>,
+    /// The routes of the generation `arrive` routed the unit over: `project` sees the unit as it
+    /// was routed, whatever generation the host holds by then.
+    routes: Option<Arc<Routes>>,
 }
 
-/// Where a unit's caller `model` sits in the body its caller piece carries. A unit is kept only
-/// once `arrive` has read its body whole and found it valid; this is what that read found.
+/// What a `more = 1` answer still owes the host: the bytes, how much of them is written, and the
+/// `EMIT_*` bits they carry.
 #[derive(Debug, Default)]
-enum ModelAt {
-    /// Not known for the body the far end is sent: this plane's rewrite replaced the body `arrive`
-    /// read, so the splice finds the model again ([`driven::spliced`]).
-    #[default]
-    Unread,
-    /// As `arrive` read it, in a body of `len` bytes: the span of the value to replace with the
-    /// route's `upstream_model` ([`driven::spliced_at`]), or `None` when nothing is replaced (no
-    /// `model` named, or it is the `upstream_model` already).
-    Read {
-        len: usize,
-        splice: Option<std::ops::Range<usize>>,
-    },
+struct Debt {
+    bytes: Vec<u8>,
+    at: usize,
+    flags: u32,
+}
+
+impl Debt {
+    /// Whether any owed byte is still unwritten.
+    fn unpaid(&self) -> bool {
+        self.at < self.bytes.len()
+    }
 }
 
 /// Every model one generation routes over, directly, by name, each with its dialect and
@@ -981,15 +970,8 @@ slot!(
                                 // written straight into the reply: no spliced copy is built.
                                 owe(&mut unit.owed, &splice.parts(), EMIT_TO_FAR_END, input, &mut out);
                             } else {
-                                unit.upstream.as_deref().and_then(|up| match &unit.model_at {
-                                    // The body `arrive` read: its model is where that read found it.
-                                    ModelAt::Read { len, splice } if *len == bytes.len() => splice
-                                        .clone()
-                                        .and_then(|at| driven::spliced_at(bytes, at, up)),
-                                    _ => driven::spliced(bytes, up),
-                                })
-                            };
-                            owe(unit, spliced.as_deref().unwrap_or(bytes), EMIT_TO_FAR_END, input, &mut out);
+                                owe(&mut unit.owed, &[bytes], EMIT_TO_FAR_END, input, &mut out);
+                            }
                             (Outcome::Ready, false)
                         }
                         CallerAnswer::Keep => (Outcome::Ready, false),
@@ -1108,52 +1090,29 @@ slot!(
         };
         let body = input.body().bytes();
         let rewrite = input.rewrite().bytes();
-        // The unit is seen as `arrive` routed it: over the entry, the claim's dialect and the
-        // caller's model it kept. `arrive` read the body whole and kept the unit only once it was
-        // valid, and only this plane's own rewrite replaces it since: it is not walked again.
-        let kept = plane.units.with(&input.unit(), |unit| {
-            unit.map(|u| {
-                let named = if rewrite.is_empty() { None } else { u.named.clone() };
-                (u.claim, u.entry.clone(), named)
-            })
-        });
-        let entry: String;
-        let generation;
-        let (mut view, named) = match kept {
-            Some((Some(claim), routed, named)) => {
-                entry = routed;
-                (driven::projected(body, &entry, claim), named)
-            }
-            // The classification operation's request is no dialect's: it is not projected.
-            Some((None, _, _)) => return Outcome::Refused,
-            // A unit the plane keeps no state for is judged by its target's claim, and its body as
-            // it is: routed over the newest generation the host holds.
-            None => {
-                let target = input.target().as_str().unwrap_or_default();
-                let Some(dialect) = driven::dialect_at(target) else {
-                    // A target no claim of this plane names carries no request of this plane's.
-                    return Outcome::Refused;
-                };
-                // The document is checked before any rewrite hook runs, failing closed on a body
-                // that would not parse: FAULT, which busbar answers 500 `request rewrite could
-                // not be applied`, the body never forwarded and no hook invoked.
-                if rewrite.is_empty() && !driven::valid(body) {
-                    out.set(
-                        |o| &o.view.flags,
-                        busbar_contract::abi::plane::PROJECT_FAULT_UNPARSEABLE,
-                    );
-                    return Outcome::Fault;
-                }
-                let read = driven::readable(body);
-                let named = match &read {
-                    Ok(Some(serde_json::Value::String(name))) => Some(name.clone()),
-                    _ => None,
-                };
-                generation = plane.routes();
-                let routes: &Routes = &generation;
-                (driven::project_read(body, &read, dialect, routes, |r| r.dialect), named)
-            }
-        };
+        // The unit is seen over the generation `arrive` routed it in; one it keeps no state for,
+        // over the newest the host holds.
+        let generation = plane
+            .units
+            .with(&input.unit(), |unit| unit.and_then(|u| u.routes.clone()))
+            .unwrap_or_else(|| plane.routes());
+        let routes: &Routes = &generation;
+        // The document is checked before any rewrite hook runs, failing closed on a body that
+        // would not parse: FAULT, which busbar answers 500 `request rewrite could not be
+        // applied`, the body never forwarded and no hook invoked.
+        // The request is judged and routed once: a rewrite keeps its `model`, so the entry stands.
+        // The read is the whole document's check too: it refuses exactly the bodies
+        // `driven::valid` refuses (the same depth bound, UTF-8 and walk), so the body is walked
+        // once, not twice.
+        let read = driven::readable(body);
+        if rewrite.is_empty() && read.is_err() {
+            out.set(
+                |o| &o.view.flags,
+                busbar_contract::abi::plane::PROJECT_FAULT_UNPARSEABLE,
+            );
+            return Outcome::Fault;
+        }
+        let mut view = driven::project_read(body, &read, dialect, routes, |r| r.dialect);
         let rewritten = if rewrite.is_empty() {
             None
         } else {

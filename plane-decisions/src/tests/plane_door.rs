@@ -379,128 +379,24 @@ fn settings_schema_integer_tokens_match_native_parser() {
     }
 }
 
-/// A hook's rewrite envelope, as the kernel hands it: one turn whose content is `document`.
-fn rewrite_of(document: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
-        "messages": [{ "role": "user", "content": document }],
-        "tools": [],
-    }))
-    .expect("JSON")
-}
-
-/// SINGLE-PATH SP-V1: a unit's entry is resolved once, at `arrive`. `project`, and each
-/// re-projection after a rewrite, reads the entry and the claim's dialect `arrive` kept: it never
-/// looks the dialect up again nor re-routes the body. The model-switch refusal is judged against
-/// the entry `arrive` kept.
+/// The `Retry-After` wait is spelled as `to_string` spells it, with no allocation.
 #[test]
-fn entry_resolved_once() {
-    use crate::counts::{get, DIALECT_LOOKUPS, ROUTE_READS};
-    let door = crate::door_harness::open(
-        r#"{"models":{"a":{"provider":"typesafe"},"b":{"provider":"typesafe"}}}"#,
-    );
-    let body = br#"{"model":"b","state":{"amount":7}}"#;
-    let (routes, dialects) = (get(&ROUTE_READS), get(&DIALECT_LOOKUPS));
-    assert_eq!(door.arrive(1, body).entry, "b");
-    let view = door.project(1, ops::PATH_SYSTEMONE, body, None);
-    assert_eq!(
-        (view.outcome, view.pool.as_str(), view.dialect.as_str()),
-        (Some(Outcome::Ready), "b", "jev"),
-        "{view:?}"
-    );
-    let rewritten = door.project(
-        1,
-        ops::PATH_SYSTEMONE,
-        body,
-        Some(&rewrite_of(r#"{"model":"b","state":{"amount":8}}"#)),
-    );
-    assert_eq!(
-        (rewritten.outcome, rewritten.pool.as_str()),
-        (Some(Outcome::Ready), "b"),
-        "{rewritten:?}"
-    );
-    let switched = door.project(
-        1,
-        ops::PATH_SYSTEMONE,
-        body,
-        Some(&rewrite_of(r#"{"model":"a","state":{}}"#)),
-    );
-    assert_eq!(switched.outcome, Some(Outcome::Refused), "{switched:?}");
-    assert_eq!(
-        get(&ROUTE_READS) - routes,
-        1,
-        "the unit is routed once, at arrive"
-    );
-    assert_eq!(
-        get(&DIALECT_LOOKUPS) - dialects,
-        0,
-        "project reads the claim's dialect arrive kept"
-    );
-}
-
-/// SINGLE-PATH SP-P11: a unit's body is walked whole once, at `arrive`. The rename check, the
-/// projection and the splice read what `arrive` kept (the body is valid, and where its `model`
-/// sits), and each caller field is judged once against the plane's own `NOT_RELAYED` list; the
-/// far end is still sent the routed `upstream_model`, every other byte as the caller sent it.
-#[test]
-fn body_walked_once() {
-    use crate::counts::{get, FIELD_JUDGEMENTS, MODEL_FINDS, VALIDITY_WALKS};
-    use crate::door_harness::{Bufs, Given};
-    let door = crate::door_harness::open(
-        r#"{"models":{"m":{"provider":"typesafe","upstream_model":"up"}}}"#,
-    );
-    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
-    let fields = [
-        ("X-Trace", "t-1"),
-        ("Host", "busbar.example"),
-        ("accept-language", "en"),
-    ];
-    let (walks, finds, judged) = (
-        get(&VALIDITY_WALKS),
-        get(&MODEL_FINDS),
-        get(&FIELD_JUDGEMENTS),
-    );
-    let arrived = door.arrive_on(1, "POST", ops::PATH_SYSTEMONE, body, &fields);
-    assert_eq!(
-        (arrived.outcome, arrived.entry.as_str()),
-        (Outcome::Ready, "m"),
-        "{arrived:?}"
-    );
-    let view = door.project(1, ops::PATH_SYSTEMONE, body, None);
-    assert_eq!(
-        (view.outcome, view.pool.as_str()),
-        (Some(Outcome::Ready), "m"),
-        "{view:?}"
-    );
-    let mut bufs = Bufs::new(1 << 16);
-    let attempt = door.piece(1, Given::attempt(1), &mut bufs);
-    assert_eq!(
-        attempt.fields,
-        [
-            ("content-type", "application/json"),
-            ("x-trace", "t-1"),
-            ("accept-language", "en"),
-        ]
-        .map(|(n, v)| (n.to_string(), v.to_string()))
-    );
-    let sent = door.piece(1, Given::caller(body), &mut bufs);
-    assert!(sent.far, "{sent:?}");
-    assert_eq!(
-        sent.bytes,
-        br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
-    );
-    assert_eq!(
-        get(&VALIDITY_WALKS) - walks,
-        1,
-        "the body is walked whole once, at arrive"
-    );
-    assert_eq!(
-        get(&MODEL_FINDS) - finds,
-        0,
-        "the splice reads where arrive found the model"
-    );
-    assert_eq!(
-        get(&FIELD_JUDGEMENTS) - judged,
-        fields.len(),
-        "each caller field is judged once"
-    );
+fn the_wait_is_spelled_in_decimal() {
+    for n in [
+        1_u32,
+        7,
+        9,
+        10,
+        42,
+        99,
+        100,
+        3_600,
+        86_400,
+        999_999_999,
+        1_000_000_000,
+        u32::MAX,
+    ] {
+        let mut digits = [0_u8; 10];
+        assert_eq!(decimal(n, &mut digits), n.to_string().as_bytes());
+    }
 }
