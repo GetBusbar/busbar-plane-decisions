@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Versioned, bounded classification adapter. Provider evidence never leaves this adapter.
+use crate::doc::{self, Put, Unescaped};
 use serde::Deserialize;
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MAX_BYTES: usize = 65_536;
 pub(crate) const PATH: &str = "/busbar/decisions/v1/classify";
+
+/// What the provider is asked to judge the latest request by.
+const INSTRUCTIONS: &str = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,12 +20,29 @@ pub(crate) struct Tier {
     examples: Vec<String>,
 }
 
+impl Tier {
+    /// The criterion the provider reads for this tier: its description and examples, as JSON.
+    fn criterion(&self, put: Put<'_>) {
+        put(br#"{"description":"#);
+        doc::put_string(&self.description, &mut *put);
+        put(br#","examples":["#);
+        for (at, example) in self.examples.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            doc::put_string(example, &mut *put);
+        }
+        put(b"]}");
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
     version: u32,
     model: String,
     messages: Vec<Message>,
+    /// Sorted by label once parsed: a label is found by search, and a repeat sits beside its twin.
     tiers: Vec<Tier>,
 }
 
@@ -39,13 +58,16 @@ impl Request {
         if bytes.len() > MAX_BYTES {
             return Err("classification input exceeds byte limit");
         }
-        let request: Self =
+        let mut request: Self =
             serde_json::from_slice(bytes).map_err(|_| "invalid classification request")?;
-        let labels: BTreeSet<_> = request.tiers.iter().map(|t| &t.label).collect();
+        request.tiers.sort_unstable_by(|a, b| a.label.cmp(&b.label));
         if request.version != 1
             || request.model.is_empty()
             || !(2..=32).contains(&request.tiers.len())
-            || labels.len() != request.tiers.len()
+            || request
+                .tiers
+                .windows(2)
+                .any(|pair| pair[0].label == pair[1].label)
             || request
                 .tiers
                 .iter()
@@ -65,111 +87,216 @@ impl Request {
         }
         Ok(request)
     }
-    pub(crate) fn provider_body(&self, dialect: u32, upstream: Option<&str>) -> Vec<u8> {
-        let criteria: BTreeMap<_, _> = self
-            .tiers
-            .iter()
-            .map(|t| {
-                (
-                    &t.label,
-                    json!({"description":t.description,"examples":t.examples}).to_string(),
-                )
-            })
-            .collect();
-        let state = self
-            .messages
-            .iter()
-            .map(|m| json!({"role":m.role,"text":m.text}))
-            .collect::<Vec<_>>();
-        let questions = json!({"complexity":{"type":"choice","instructions":"Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.","criteria":criteria}});
-        let value = if dialect == 1 {
-            json!({"states":[{"id":"complexity","state":serde_json::to_string(&state).expect("JSON values serialize"),"questions":questions}]})
-        } else {
-            json!({"model":upstream.unwrap_or(&self.model),"state":state,"questions":questions})
-        };
-        serde_json::to_vec(&value).expect("JSON values serialize")
+
+    /// The conversation as the provider reads it, a JSON array of `{role, text}`.
+    fn state(&self, put: Put<'_>) {
+        put(b"[");
+        for (at, message) in self.messages.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            put(br#"{"role":"#);
+            doc::put_string(&message.role, &mut *put);
+            put(br#","text":"#);
+            doc::put_string(&message.text, &mut *put);
+            put(b"}");
+        }
+        put(b"]");
     }
-    pub(crate) fn normalize(&self, bytes: &[u8], dialect: u32) -> Result<Vec<u8>, &'static str> {
+
+    /// The one question asked: the tiers' criteria, each a JSON text kept as a string.
+    fn questions(&self, put: Put<'_>) {
+        put(br#"{"complexity":{"criteria":{"#);
+        for (at, tier) in self.tiers.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            doc::put_string(&tier.label, &mut *put);
+            put(b":\"");
+            tier.criterion(&mut |piece: &[u8]| doc::put_escaped(piece, &mut *put));
+            put(b"\"");
+        }
+        put(br#"},"instructions":"#);
+        doc::put_string(INSTRUCTIONS, &mut *put);
+        put(br#","type":"choice"}}"#);
+    }
+
+    /// The request the provider is sent in `dialect`, appended to `out`.
+    pub(crate) fn provider_body(&self, dialect: u32, upstream: Option<&str>, out: &mut Vec<u8>) {
+        let mut put = |piece: &[u8]| out.extend_from_slice(piece);
+        if dialect == 1 {
+            put(br#"{"states":[{"id":"complexity","questions":"#);
+            self.questions(&mut put);
+            put(br#","state":""#);
+            self.state(&mut |piece: &[u8]| doc::put_escaped(piece, &mut put));
+            put(br#""}]}"#);
+        } else {
+            put(br#"{"model":"#);
+            doc::put_string(upstream.unwrap_or(&self.model), &mut put);
+            put(br#","questions":"#);
+            self.questions(&mut put);
+            put(br#","state":"#);
+            self.state(&mut put);
+            put(b"}");
+        }
+    }
+
+    /// The provider's answer `bytes` of `dialect` as this adapter's, appended to `out`.
+    pub(crate) fn normalize(
+        &self,
+        bytes: &[u8],
+        dialect: u32,
+        out: &mut Vec<u8>,
+    ) -> Result<(), &'static str> {
+        const NULL: &[u8] = b"null";
         if bytes.len() > MAX_BYTES {
             return Err("classification response exceeds byte limit");
         }
-        let value: Value = serde_json::from_slice(bytes).map_err(|_| "invalid classifier JSON")?;
-        let answer = if dialect == 1 {
-            let states = value["states"]
-                .as_array()
-                .filter(|v| v.len() == 1)
+        serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
+            .map_err(|_| "invalid classifier JSON")?;
+        let value = doc::trimmed(bytes).ok_or("invalid classifier JSON")?;
+        let answers = if dialect == 1 {
+            let state = doc::member(value, "states")
+                .and_then(only_element)
                 .ok_or("invalid classifier states")?;
-            if states[0]["id"] != "complexity" {
+            if !doc::names(doc::member(state, "id"), "complexity") {
                 return Err("classifier state mismatch");
             }
-            &states[0]["answers"]["complexity"]
+            doc::member(state, "answers")
         } else {
-            &value["answers"]["complexity"]
+            doc::member(value, "answers")
         };
-        if answer["type"] != "choice" {
+        let answer = answers
+            .and_then(|answers| doc::member(answers, "complexity"))
+            .unwrap_or(NULL);
+        if !doc::names(doc::member(answer, "type"), "choice") {
             return Err("unsupported classifier answer schema");
         }
-        let label = answer["choice"]
-            .as_str()
-            .filter(|s| self.tiers.iter().any(|t| t.label == *s))
+        let chosen = doc::member(answer, "choice")
+            .filter(|choice| choice.first() == Some(&b'"'))
+            .and_then(|choice| {
+                self.tiers
+                    .binary_search_by(|t| t.label.bytes().cmp(Unescaped::of(choice)))
+                    .ok()
+            })
             .ok_or("unknown classifier label")?;
+        let label = &self.tiers[chosen].label;
         // Native NanoJev Choice has probabilities but no confidence field. Do not give an
         // unknown extension the semantics of Jev's documented confidence field.
         let confidence = if dialect == 1 {
             None
         } else {
-            match answer.get("confidence") {
-                None | Some(Value::Null) => None,
+            match doc::member(answer, "confidence") {
+                None | Some(NULL) => None,
                 Some(v) => Some(probability(v).ok_or("invalid confidence")?),
             }
         };
-        let probabilities = match answer.get("probabilities") {
-            None | Some(Value::Null) => None,
-            Some(value) => {
-                let map = value
-                    .as_object()
-                    .filter(|m| m.len() == self.tiers.len())
-                    .ok_or("incomplete probabilities")?;
+        let probabilities = match doc::member(answer, "probabilities") {
+            None | Some(NULL) => None,
+            Some(map) => {
+                if map.first() != Some(&b'{') || doc::distinct_keys(map) != Some(self.tiers.len()) {
+                    return Err("incomplete probabilities");
+                }
                 let mut sum = 0.0;
-                for tier in &self.tiers {
-                    sum += map
-                        .get(&tier.label)
+                let mut highest = 0.0_f64;
+                let mut selected = None;
+                for (at, tier) in self.tiers.iter().enumerate() {
+                    let p = doc::member(map, &tier.label)
                         .and_then(probability)
                         .ok_or("invalid probabilities")?;
+                    sum += p;
+                    highest = highest.max(p);
+                    if at == chosen {
+                        selected = Some(p);
+                    }
                 }
-                if (sum - 1.0).abs() > 1e-6 {
+                if (sum - 1.0_f64).abs() > 1e-6 {
                     return Err("unnormalized probabilities");
                 }
-                let selected = map
-                    .get(label)
-                    .and_then(probability)
-                    .ok_or("missing selected probability")?;
-                if map.values().filter_map(probability).any(|p| p > selected) {
+                let selected = selected.ok_or("missing selected probability")?;
+                if highest > selected {
                     return Err("choice contradicts probabilities");
                 }
-                Some(value)
+                Some(map)
             }
         };
         // No score-to-confidence formula is inferred. NanoJev calibration is not asserted.
-        serde_json::to_vec(&json!({"version":1,"label":label,"confidence":confidence,"probabilities":probabilities,"source":if dialect==1 {"nanojev"} else {"jev"},"schema":if dialect==1 {"nanojev-choice-v1"} else {"jev-choice-v1"}})).map_err(|_|"classification encoding failed")
+        out.extend_from_slice(br#"{"confidence":"#);
+        match confidence {
+            Some(c) => serde_json::to_writer(&mut *out, &c)
+                .map_err(|_| "classification encoding failed")?,
+            None => out.extend_from_slice(NULL),
+        }
+        out.extend_from_slice(br#","label":"#);
+        doc::push_string(out, label.bytes());
+        out.extend_from_slice(br#","probabilities":"#);
+        match probabilities {
+            // The names are exactly the tiers' labels, each over a probability: in name order.
+            Some(map) => {
+                out.push(b'{');
+                for (at, tier) in self.tiers.iter().enumerate() {
+                    if at != 0 {
+                        out.push(b',');
+                    }
+                    doc::push_string(out, tier.label.bytes());
+                    out.push(b':');
+                    doc::push_number(out, doc::member(map, &tier.label).unwrap_or(NULL));
+                }
+                out.push(b'}');
+            }
+            None => out.extend_from_slice(NULL),
+        }
+        out.extend_from_slice(if dialect == 1 {
+            br#","schema":"nanojev-choice-v1","source":"nanojev","version":1}"#
+        } else {
+            br#","schema":"jev-choice-v1","source":"jev","version":1}"#
+        });
+        Ok(())
     }
 }
-fn probability(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
+
+/// The one element of the array `array`, where it holds just one.
+fn only_element(array: &[u8]) -> Option<&[u8]> {
+    let mut elems = doc::Elems::new(array)?;
+    let first = elems.next()?;
+    elems.next().is_none().then_some(first)
+}
+
+/// `value`, a number, as a probability: finite, from 0 to 1.
+fn probability(value: &[u8]) -> Option<f64> {
+    if !value
+        .first()
+        .is_some_and(|b| *b == b'-' || b.is_ascii_digit())
+    {
+        return None;
+    }
+    core::str::from_utf8(value)
+        .ok()?
+        .parse::<f64>()
+        .ok()
         .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
     fn request() -> Request {
         Request::parse(br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#).unwrap()
+    }
+    fn normalized(r: &Request, bytes: &[u8], dialect: u32) -> Result<Vec<u8>, &'static str> {
+        let mut out = Vec::new();
+        r.normalize(bytes, dialect, &mut out).map(|()| out)
+    }
+    fn provider_body(r: &Request, dialect: u32, upstream: Option<&str>) -> Vec<u8> {
+        let mut out = Vec::new();
+        r.provider_body(dialect, upstream, &mut out);
+        out
     }
     #[test]
     fn classification_preserves_absent_confidence_and_validates_probabilities() {
         let r = request();
-        let out=r.normalize(br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#,0).unwrap();
+        let out=normalized(&r,br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#,0).unwrap();
         assert!(serde_json::from_slice::<Value>(&out).unwrap()["confidence"].is_null());
         for body in [
             json!({"choice":"arbitrary","confidence":1.0}),
@@ -180,31 +307,58 @@ mod tests {
         ] {
             let mut body = body;
             body["type"] = json!("choice");
-            assert!(r
-                .normalize(
-                    &serde_json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
-                    0
-                )
-                .is_err());
+            assert!(normalized(
+                &r,
+                &serde_json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
+                0
+            )
+            .is_err());
         }
     }
     #[test]
     fn classification_dialect_requests_and_nano_answer() {
         let r = request();
-        let j: Value = serde_json::from_slice(&r.provider_body(0, Some("pinned"))).unwrap();
+        let j: Value = serde_json::from_slice(&provider_body(&r, 0, Some("pinned"))).unwrap();
         assert_eq!(j["model"], "pinned");
         assert_eq!(j["questions"]["complexity"]["type"], "choice");
-        let n: Value = serde_json::from_slice(&r.provider_body(1, None)).unwrap();
+        let n: Value = serde_json::from_slice(&provider_body(&r, 1, None)).unwrap();
         assert_eq!(n["states"][0]["id"], "complexity");
         assert_eq!(
             n.as_object().unwrap().len(),
             1,
             "NanoJev only accepts the states envelope"
         );
-        let result=r.normalize(br#"{"states":[{"id":"complexity","answers":{"complexity":{"type":"choice","choice":"hard","confidence":0.99}}}]}"#,1).unwrap();
+        let result=normalized(&r,br#"{"states":[{"id":"complexity","answers":{"complexity":{"type":"choice","choice":"hard","confidence":0.99}}}]}"#,1).unwrap();
         assert!(
             serde_json::from_slice::<Value>(&result).unwrap()["confidence"].is_null(),
             "unrecognized NanoJev confidence is not assigned Jev semantics"
+        );
+    }
+    /// The bytes the provider and the caller read are the ones the document tree wrote.
+    #[test]
+    fn classification_bytes_are_the_documents_serialization() {
+        let r = request();
+        let criteria = json!({
+            "easy": json!({"description":"simple","examples":[]}).to_string(),
+            "hard": json!({"description":"complex","examples":[]}).to_string(),
+        });
+        let questions =
+            json!({"complexity":{"type":"choice","instructions":INSTRUCTIONS,"criteria":criteria}});
+        let state = json!([{"role":"user","text":"hello"}]);
+        assert_eq!(
+            provider_body(&r, 0, Some("pinned")),
+            serde_json::to_vec(&json!({"model":"pinned","state":state,"questions":questions}))
+                .unwrap()
+        );
+        assert_eq!(
+            provider_body(&r, 1, None),
+            serde_json::to_vec(&json!({"states":[{"id":"complexity","state":state.to_string(),"questions":questions}]}))
+                .unwrap()
+        );
+        let answer = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","confidence":1E0,"probabilities":{"hard":0.1e0,"easy":9E-1}}}}"#;
+        assert_eq!(
+            String::from_utf8(normalized(&r, answer, 0).unwrap()).unwrap(),
+            r#"{"confidence":1.0,"label":"easy","probabilities":{"easy":9e-1,"hard":0.1e+0},"schema":"jev-choice-v1","source":"jev","version":1}"#
         );
     }
 }

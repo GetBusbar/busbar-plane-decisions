@@ -27,16 +27,18 @@ pub(crate) const FIELD_RETRY_AFTER: &str = "retry-after";
 /// The document type every body of this protocol is.
 pub(crate) const CONTENT_TYPE_JSON: &[u8] = b"application/json";
 
-/// Build the bare JSON error object jev's refusal/error shape is: `{"error": {"code": ..,
-/// "message": ..}}`.
-pub(crate) fn error_body(code: &str, message: &str) -> Vec<u8> {
-    format!(
-        "{{\"error\":{{\"code\":{},\"message\":{}}}}}",
-        serde_json::Value::from(code),
-        serde_json::Value::from(message),
-    )
-    .into_bytes()
+/// The bare JSON error object jev's refusal/error shape is, `{"error": {"code": .., "message": ..}}`,
+/// handed to `put` a piece at a time.
+pub(crate) fn put_error_body(code: &str, message: &str, put: crate::doc::Put<'_>) {
+    put(br#"{"error":{"code":"#);
+    crate::doc::put_string(code, &mut *put);
+    put(br#","message":"#);
+    crate::doc::put_string(message, &mut *put);
+    put(b"}}");
 }
+
+/// The refusal a classification that could not be answered carries, whole.
+pub(crate) const CLASSIFICATION_UNAVAILABLE: &[u8] = br#"{"error":{"code":"classification_unavailable","message":"classifier result unavailable or malformed"}}"#;
 
 #[cfg(test)]
 #[path = "../tests/codec.rs"]

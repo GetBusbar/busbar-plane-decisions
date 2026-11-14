@@ -58,3 +58,10 @@ fn the_error_body_is_the_dialects_shape() {
     let parsed: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
     assert_eq!(parsed["error"]["message"], message);
 }
+
+/// [`put_error_body`], collected.
+fn error_body(code: &str, message: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_error_body(code, message, &mut |piece| out.extend_from_slice(piece));
+    out
+}
