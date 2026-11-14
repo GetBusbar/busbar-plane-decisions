@@ -69,13 +69,13 @@ pub mod tail {
     ];
 
     /// The family every priced class of this plane is in.
-    pub const DECISION_FAMILY: &str = "decision";
+    pub(crate) const DECISION_FAMILY: &str = "decision";
 
     /// The far end's input tokens, where its answer reports them (`/usage/input_tokens`).
-    pub const CLASS_INPUT_TOKENS: MeterClassId = MeterClassId::new("input_tokens");
+    pub(crate) const CLASS_INPUT_TOKENS: MeterClassId = MeterClassId::new("input_tokens");
 
     /// The far end's output tokens, where its answer reports them (`/usage/output_tokens`).
-    pub const CLASS_OUTPUT_TOKENS: MeterClassId = MeterClassId::new("output_tokens");
+    pub(crate) const CLASS_OUTPUT_TOKENS: MeterClassId = MeterClassId::new("output_tokens");
 
     /// The index of [`meta::CLASS_DECISION`] in [`BILLABLE_CLASSES`].
     pub const CLASS_DECISION_INDEX: u32 = 0;
@@ -180,13 +180,13 @@ impl Unrouted {
 }
 
 /// The words a body that cannot be parsed is refused in, at 400.
-pub const UNPARSABLE: &str = "We could not parse the JSON body of your request.";
+pub(crate) const UNPARSABLE: &str = "We could not parse the JSON body of your request.";
 
 /// The words a request with an empty `model` is refused in, at 400.
-pub const MISSING_MODEL: &str = "Missing required parameter: 'model'.";
+pub(crate) const MISSING_MODEL: &str = "Missing required parameter: 'model'.";
 
 /// The words a request is refused in, at 404, when no configured model speaks its dialect.
-pub const NO_MODEL: &str = "no decisions model is configured for this operation";
+pub(crate) const NO_MODEL: &str = "no decisions model is configured for this operation";
 
 /// The parse depth a body is read to: a body nested deeper is refused before any document is
 /// built, as one that does not parse.
@@ -589,7 +589,7 @@ impl<'b> Skip<'b> {
 
 /// What a read of the body ([`readable`], once) names as its model: the model of a
 /// read already made.
-pub fn named_in(
+pub(crate) fn named_in(
     read: &Result<Option<serde_json::Value>, Unrouted>,
 ) -> Result<Option<String>, Unrouted> {
     match read {
@@ -616,7 +616,7 @@ pub fn route_named<'m, V>(
 }
 
 /// [`route_named`] over a read of the body already made ([`readable`], once).
-pub fn route_read<'m, V>(
+pub(crate) fn route_read<'m, V>(
     read: &Result<Option<serde_json::Value>, Unrouted>,
     models: &'m std::collections::BTreeMap<String, V>,
     serves: impl Fn(&V) -> bool,
@@ -1616,7 +1616,7 @@ fn reported(class: u32, count: Count) -> Units {
 
 /// THE CALLER FIELDS THE FAR END NEVER RECEIVES, besides the credential carriers: the ones the
 /// plane writes itself (the document type) and the ones naming the hop (`host`).
-pub const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
+pub(crate) const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
 
 /// The caller's fields the far end receives, held in one buffer per unit: each field's name
 /// (lowercased) and value, back to back, and where each ends.

@@ -66,7 +66,7 @@ pub const PROTOCOL: &str = "jev";
 
 /// The second wire dialect, `nanojev`, whose request spine differs from `jev`'s; its decision call
 /// is `POST /api/evaluate`.
-pub const PROTOCOL_NANOJEV: &str = "nanojev";
+pub(crate) const PROTOCOL_NANOJEV: &str = "nanojev";
 
 /// Every dialect this plane speaks, in its dialect-index order.
 pub const PROTOCOLS: &[&str] = &[PROTOCOL, PROTOCOL_NANOJEV];
