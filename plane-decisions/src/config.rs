@@ -153,8 +153,7 @@ pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
     if section.is_null() {
         return Ok(DecisionsSection::default());
     }
-    let section: DecisionsSection = serde_json::from_value(section).map_err(|e| e.to_string())?;
-    Ok(section)
+    typed(section)
 }
 
 /// `validate`'s blob (`{<verb>: <section>}`), read at the `decisions:` section. An empty blob, or one that writes no
@@ -165,8 +164,17 @@ pub fn read_dealt(settings: &[u8]) -> Result<DecisionsSection, String> {
     else {
         return Ok(DecisionsSection::default());
     };
+    typed(section)
+}
+
+/// The `decisions:` section's value, typed and its catalogue judged. The host-owned [`INGRESS`]
+/// block is set aside unread first: the host validates and binds it.
+fn typed(mut section: serde_json::Value) -> Result<DecisionsSection, String> {
+    if let Some(blob) = section.as_object_mut() {
+        blob.remove(INGRESS);
+    }
     let section: DecisionsSection = serde_json::from_value(section).map_err(|e| e.to_string())?;
-    Ok(section)
+    section.judged()
 }
 
 /// One generation's snapshot for a section whose models are of `dialects`: the claims

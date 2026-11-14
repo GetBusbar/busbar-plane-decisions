@@ -27,28 +27,33 @@ pub(crate) const FIELD_RETRY_AFTER: &str = "retry-after";
 /// The document type every body of this protocol is.
 pub(crate) const CONTENT_TYPE_JSON: &[u8] = b"application/json";
 
-/// Build the bare JSON error object jev's refusal/error shape is: `{"error": {"code": ..,
-/// "message": ..}}`.
-pub(crate) fn error_body(code: &str, message: &str) -> Vec<u8> {
-    const HEAD: &[u8] = b"{\"error\":{\"code\":";
-    const MIDDLE: &[u8] = b",\"message\":";
-    const TAIL: &[u8] = b"}}";
-    // One buffer, sized for the common case (nothing to escape), each string encoded into it as a
-    // `Value::String` displays it (serde's compact string encoding): no `Value`, no format string.
-    let mut body =
-        Vec::with_capacity(HEAD.len() + MIDDLE.len() + TAIL.len() + code.len() + message.len() + 4);
-    body.extend_from_slice(HEAD);
-    json_string(&mut body, code);
-    body.extend_from_slice(MIDDLE);
-    json_string(&mut body, message);
-    body.extend_from_slice(TAIL);
-    body
+/// TypeSafe System One's error envelope (also accepted by the official SDK),
+/// `{"detail": {"error_type": .., "message": ..}}`, handed to `put` a piece at a time.
+/// See https://api.typesafe.ai/openapi.json and jevcompat SPEC.md §2/§6.
+pub(crate) fn put_error_body(error_type: &str, message: &str, put: crate::doc::Put<'_>) {
+    put(br#"{"detail":{"error_type":"#);
+    crate::doc::put_string(error_type, &mut *put);
+    put(br#","message":"#);
+    crate::doc::put_string(message, &mut *put);
+    put(b"}}");
 }
 
-/// Append `text` as a JSON string.
-fn json_string(out: &mut Vec<u8>, text: &str) {
-    // Writing a `&str` into a `Vec` cannot fail.
-    let _ = serde_json::to_writer(&mut *out, text);
+/// A whole-body validation refusal, without inventing a more specific field location,
+/// handed to `put` a piece at a time.
+pub(crate) fn put_validation_error_body(message: &str, put: crate::doc::Put<'_>) {
+    put(br#"{"detail":[{"loc":["body"],"msg":"#);
+    crate::doc::put_string(message, &mut *put);
+    put(br#","type":"value_error"}]}"#);
+}
+
+/// The `{"error": {"code", "message"}}` envelope nanojev (and the classify route) keep, handed to
+/// `put` a piece at a time.
+pub(crate) fn put_nanojev_error_body(code: &str, message: &str, put: crate::doc::Put<'_>) {
+    put(br#"{"error":{"code":"#);
+    crate::doc::put_string(code, &mut *put);
+    put(br#","message":"#);
+    crate::doc::put_string(message, &mut *put);
+    put(b"}}");
 }
 
 /// The refusal a classification that could not be answered carries, whole.

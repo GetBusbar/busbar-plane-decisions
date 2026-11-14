@@ -5,7 +5,7 @@
 //! over this plane's routing, relay and metering ([`crate::driven`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use busbar_contract::abi::host::conn::connector::{
     Need, DIRECTION_INBOUND, DIRECTION_OUTBOUND, EGRESS_PROVIDER, KEEP_NAMED,
@@ -36,11 +36,11 @@ use busbar_contract::abi::plane::CLAIM_EXACT;
 use busbar_contract::abi::sdk::publish::ClaimSpec;
 use busbar_contract::abi::sdk::{Generations, Instance, Keyed, Lent, Out, Safe, SafeSlot};
 
-#[cfg(test)]
 use crate::claims;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, FIELD_RETRY_AFTER};
 #[cfg(test)]
 use crate::config::DecisionsSection;
+use crate::config::INGRESS;
 pub use crate::config::{
     generation_spec, read_dealt, read_settings, routes, snapshot_spec, spoken_overrides, ModelRoute,
 };
@@ -76,6 +76,14 @@ const STATUS_BUSY: u32 = 429;
 /// The words a [`BUSY`] arrival is refused with: the sibling planes' sentence for a full unit table.
 const BUSY_WORDS: &str =
     "busbar is holding as many decision calls as it admits at once; retry once one has ended";
+
+/// [`ArriveOut::refusal`]: the request names a model other than its route's `upstream_model` and
+/// its document does not parse, so the far end cannot be sent the routed model
+/// ([`driven::spliceable_named`]); refused at [`STATUS_INTERNAL`], about the entry it routed over.
+pub(crate) const UNSPLICEABLE: u32 = 4;
+
+/// The status an [`UNSPLICEABLE`] arrival is refused at.
+const STATUS_INTERNAL: u32 = 500;
 
 /// The human label.
 const LABEL: &str = "Decisions";
@@ -219,146 +227,6 @@ pub const STATEMENT: Statement = Statement {
         .with_kind_tail(TAIL)
 };
 
-/// The settings blob read as the `decisions:` section; an empty blob is the empty section.
-pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
-    if settings.is_empty() {
-        return Ok(DecisionsSection::default());
-    }
-    let mut value: serde_json::Value =
-        serde_json::from_slice(settings).map_err(|e| e.to_string())?;
-    let section = match value.as_object_mut() {
-        Some(blob)
-            if blob.contains_key(tail::SECTION_DECLARING)
-                && blob.keys().all(|k| {
-                    k == tail::SECTION_DECLARING || tail::SECTIONS_CONSUMED.contains(&k.as_str())
-                }) =>
-        {
-            blob.remove(tail::SECTION_DECLARING)
-                .unwrap_or(serde_json::Value::Null)
-        }
-        _ => value,
-    };
-    if section.is_null() {
-        return Ok(DecisionsSection::default());
-    }
-    typed(section)
-}
-
-/// `validate`'s blob (`{<verb>: <section>}`), read at the `decisions:` section. An empty blob, or one that writes no
-/// `decisions:`, is the empty section.
-pub fn read_dealt(settings: &[u8]) -> Result<DecisionsSection, String> {
-    match busbar_contract::abi::sdk::plane::dealt_section(settings, tail::SECTION_DECLARING)? {
-        None => Ok(DecisionsSection::default()),
-        Some(section) => typed(section),
-    }
-}
-
-/// The `decisions:` section's value, typed and its catalogue judged. The host-owned [`INGRESS`]
-/// block is set aside unread first: the host validates and binds it.
-fn typed(mut section: serde_json::Value) -> Result<DecisionsSection, String> {
-    if let Some(blob) = section.as_object_mut() {
-        blob.remove(INGRESS);
-    }
-    serde_json::from_value::<DecisionsSection>(section)
-        .map_err(|e| e.to_string())
-        .and_then(DecisionsSection::judged)
-}
-
-/// One generation's snapshot for a section whose models are of `dialects`: the claims
-/// [`driven::served_claims`] serves, each an exact target over the claim's transport, wearing its
-/// own dialect for a refusal before `arrive`.
-#[must_use]
-pub fn snapshot_spec(dialects: &[u32]) -> SnapshotSpec {
-    SnapshotSpec {
-        claims: driven::served_claims(dialects)
-            .into_iter()
-            .map(|(verb, target, dialect)| ClaimSpec {
-                refusal_dialect: u16::try_from(dialect).unwrap_or(0),
-                ..ClaimSpec::new(verb, target, claims::TRANSPORT, CLAIM_EXACT)
-            })
-            .collect(),
-        ..SnapshotSpec::default()
-    }
-}
-
-/// What a claimed arrival routes over: a model's dialect, and its `upstream_model`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelRoute {
-    /// Its index in [`tail::DIALECTS`].
-    pub dialect: u32,
-    /// Its `upstream_model`.
-    pub upstream: Option<Arc<str>>,
-}
-
-/// Every model's route under `section`: its dialect, its own `protocol` override or else its
-/// provider's protocol (`protocols`, the provider facts the host handed at `open`).
-pub fn routes(
-    section: &DecisionsSection,
-    protocols: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, ModelRoute>, String> {
-    section
-        .models
-        .iter()
-        .map(|(name, model)| {
-            let protocol = model
-                .protocol
-                .as_deref()
-                .or_else(|| protocols.get(&model.provider).map(String::as_str))
-                .ok_or_else(|| {
-                    format!(
-                        "decisions.models.{name} names provider '{}', whose protocol the host did \
-                         not state when the plane opened, and states no `protocol` of its own; the \
-                         decisions plane speaks only: {}.",
-                        model.provider,
-                        tail::DIALECTS.join(", ")
-                    )
-                })?;
-            Ok((
-                name.clone(),
-                ModelRoute {
-                    dialect: dialect_named(name, protocol)?,
-                    upstream: model.upstream_model.as_deref().map(Arc::from),
-                },
-            ))
-        })
-        .collect()
-}
-
-/// Every model's own `protocol` override under `section` is a dialect this plane speaks
-/// (`validate`, handed no provider facts: a provider's protocol is judged by the kernel against
-/// the dialects the Statement states).
-pub fn spoken_overrides(section: &DecisionsSection) -> Result<(), String> {
-    section
-        .models
-        .iter()
-        .filter_map(|(name, model)| model.protocol.as_deref().map(|p| (name, p)))
-        .try_for_each(|(name, protocol)| dialect_named(name, protocol).map(drop))
-}
-
-/// The index of `protocol`, model `name`'s resolved one, in [`tail::DIALECTS`], or the refusal
-/// naming the dialects the plane speaks.
-fn dialect_named(name: &str, protocol: &str) -> Result<u32, String> {
-    driven::dialect_of(protocol).ok_or_else(|| {
-        format!(
-            "decisions.models.{name} resolves to protocol '{protocol}', but the decisions plane \
-             speaks only: {}.",
-            tail::DIALECTS.join(", ")
-        )
-    })
-}
-
-/// One generation's snapshot for `section`'s `routes`: [`snapshot_spec`]'s claims for its models'
-/// dialects, and every model it configures listed (the kernel scope-filters them; `/v1/models`
-/// appends them), in ascending name order.
-#[must_use]
-pub fn generation_spec(routes: &BTreeMap<String, ModelRoute>) -> SnapshotSpec {
-    let dialects: Vec<u32> = routes.values().map(|r| r.dialect).collect();
-    SnapshotSpec {
-        listed: routes.keys().cloned().collect(),
-        ..snapshot_spec(&dialects)
-    }
-}
-
 /// One unit the instance keeps, from its arrival to its end (its last far-end piece, its refusal
 /// or its cancel).
 #[derive(Debug, Default)]
@@ -377,8 +245,12 @@ struct Unit {
     reading: FarEndReading,
     /// The piece answered short: its re-call carries the same piece, which is not read twice.
     recall: bool,
-    /// What a `more = 1` answer still owes the host.
-    owed: Debt,
+    /// What a `more = 1` answer still owes the host, and how much of it is written.
+    owed: Vec<u8>,
+    /// How much of [`Unit::owed`] is written.
+    at: usize,
+    /// The `EMIT_*` bits the owed bytes carry.
+    owed_flags: u32,
     /// The caller's fields the far end receives ([`driven::relayed_fields`]), kept from `arrive`
     /// (the caller's head crosses once) for every ATTEMPT of the unit.
     caller: driven::RelayedFields,
@@ -387,28 +259,11 @@ struct Unit {
     /// The far end's status, read off its first piece; the request fee is judged on it.
     status: Option<u32>,
     /// The routed model's `upstream_model`, kept from `arrive`: the caller's top-level `model` is
-    /// spliced to it on the way to the far end where the two differ ([`driven::splice`]). Shared
-    /// with the generation's route, so keeping it costs no copy of the name.
-    upstream: Option<Arc<str>>,
+    /// spliced to it on the way to the far end where the two differ ([`driven::spliced`]).
+    upstream: Option<String>,
     /// The routes of the generation `arrive` routed the unit over: `project` sees the unit as it
     /// was routed, whatever generation the host holds by then.
-    routes: Option<Arc<Routes>>,
-}
-
-/// What a `more = 1` answer still owes the host: the bytes, how much of them is written, and the
-/// `EMIT_*` bits they carry.
-#[derive(Debug, Default)]
-struct Debt {
-    bytes: Vec<u8>,
-    at: usize,
-    flags: u32,
-}
-
-impl Debt {
-    /// Whether any owed byte is still unwritten.
-    fn unpaid(&self) -> bool {
-        self.at < self.bytes.len()
-    }
+    routes: Option<std::sync::Arc<Routes>>,
 }
 
 /// Every model one generation routes over, directly, by name, each with its dialect and
@@ -586,18 +441,12 @@ slot!(
                 }
             }
         } else { None };
-        // The body is read whole once, here: what routes it, and where its `model` sits.
-        let (read, at) = match driven::read_model(body) {
-            Ok(Some((model, at))) => (Ok(Some(model)), Some(at)),
-            Ok(None) => (Ok(None), None),
-            Err(unrouted) => (Err(unrouted), None),
-        };
-        let routed = driven::route_read(&read, routes, |r| classification.is_some() || r.dialect == arrived.dialect);
-        let (entry, upstream, named) = match routed {
+        let routed = driven::route_named(body, routes, |r| classification.is_some() || r.dialect == arrived.dialect);
+        let (upstream, named) = match routed {
             Ok((model, routed, requested)) => {
                 out.route(ROUTE_DIRECT, model);
                 out.set(|o| &o.dialect, routed.dialect);
-                (model.to_string(), routed.upstream.clone(), requested)
+                (routed.upstream.clone(), requested)
             }
             Err(unrouted) => {
                 out.set(|o| &o.refusal, UNROUTED);
@@ -605,13 +454,15 @@ slot!(
                 return out.fail(Refusal::refused(unrouted.text()));
             }
         };
-        // The read that routed the body validated all of it, so its model can always be sent as
-        // the routed one: replaced where the route's `upstream_model` differs.
-        let renamed = upstream.is_some() && named.as_deref() != upstream.as_deref();
-        let model_at = ModelAt::Read {
-            len: body.len(),
-            splice: at.filter(|_| renamed),
-        };
+        // A request whose model the far end could not be sent as the routed one is refused
+        // here, never relayed with the caller's model.
+        if let Some(up) = upstream.as_deref() {
+            if !driven::spliceable_named(body, named.as_deref(), up) {
+                out.set(|o| &o.refusal, UNSPLICEABLE);
+                out.set(|o| &o.refusal_status, STATUS_INTERNAL);
+                return out.fail(Refusal::refused(driven::INTERNAL_ERROR));
+            }
+        }
         // The caller's head crosses here once: keep what the far end receives of it.
         let caller = driven::relayed_fields(input.fields().iter().map(|f| {
             (
@@ -619,17 +470,13 @@ slot!(
                 f.value().bytes(),
             )
         }));
-        let claim = classification.is_none().then_some(arrived.dialect);
         let kept = plane
             .units
             .with_or_insert_within(input.unit(), MAX_UNITS, Unit::default, |kept| {
                 kept.classification = classification;
                 kept.caller = caller;
                 kept.upstream = upstream;
-                kept.entry = entry;
-                kept.claim = claim;
-                kept.named = named;
-                kept.model_at = model_at;
+                kept.routes = Some(std::sync::Arc::clone(&generation));
             });
         if kept.is_none() {
             // Full: the arrival is refused, about the entry it routed over, and no live unit
@@ -660,26 +507,26 @@ slot!(
     }
 );
 
-/// Write what `owed` holds into the reply buffer, as much as fits; `more = 1` while any is left,
+/// Write what `unit` owes into the reply buffer, as much as fits; `more = 1` while any is left,
 /// and its flags (with `EMIT_DONE` held back until the last byte) on every write.
-fn pay(owed: &mut Debt, input: Lent<'_, OnPieceIn>, out: &mut Out<'_, OnPieceOut>) -> bool {
-    let n = input.reply_buf().stream(&owed.bytes[owed.at..]);
-    owed.at += n;
-    let more = owed.unpaid();
-    let done = !more && owed.flags & EMIT_DONE != 0;
+fn pay(unit: &mut Unit, input: Lent<'_, OnPieceIn>, out: &mut Out<'_, OnPieceOut>) -> bool {
+    let n = input.reply_buf().stream(&unit.owed[unit.at..]);
+    unit.at += n;
+    let more = unit.at < unit.owed.len();
+    let done = !more && unit.owed_flags & EMIT_DONE != 0;
     out.set(|o| &o.emitted, n as u64);
     out.set(|o| &o.more, u32::from(more));
     out.set(
         |o| &o.flags,
         if more {
-            owed.flags & !EMIT_DONE
+            unit.owed_flags & !EMIT_DONE
         } else {
-            owed.flags
+            unit.owed_flags
         },
     );
     if !more {
-        release(owed);
-        owed.at = 0;
+        release(unit);
+        unit.at = 0;
     }
     done
 }
@@ -687,45 +534,45 @@ fn pay(owed: &mut Debt, input: Lent<'_, OnPieceIn>, out: &mut Out<'_, OnPieceOut
 /// A paid debt's buffer: one bound for the far end (the caller's body) goes now, not when the far
 /// end's last piece ends the unit, since nothing more is owed that way while the unit waits; one
 /// of the far end's answer is kept, emptied, for its next piece.
-fn release(owed: &mut Debt) {
-    if owed.flags & EMIT_TO_FAR_END != 0 {
-        owed.bytes = Vec::new();
+fn release(unit: &mut Unit) {
+    if unit.owed_flags & EMIT_TO_FAR_END != 0 {
+        unit.owed = Vec::new();
     } else {
-        owed.bytes.clear();
+        unit.owed.clear();
     }
 }
 
-/// Owe the bytes `parts` hold, in order, under `flags`: write what fits straight from the parts
-/// (a spliced request is written from the caller's own bytes and the routed name, never joined
-/// first), and keep only what does not fit for the re-calls `more = 1` asks for.
+/// `n` in decimal, written at the end of `digits`: where it starts.
+fn decimal(mut n: u32, digits: &mut [u8; 10]) -> usize {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return at;
+        }
+    }
+}
+
+/// Owe `bytes` under `flags`: write what fits straight from `bytes`, and keep only what does not
+/// fit for the re-calls `more = 1` asks for.
 fn owe(
-    owed: &mut Debt,
-    parts: &[&[u8]],
+    unit: &mut Unit,
+    bytes: &[u8],
     flags: u32,
     input: Lent<'_, OnPieceIn>,
     out: &mut Out<'_, OnPieceOut>,
 ) -> bool {
-    let mut reply = input.reply_buf();
-    let (mut n, mut total) = (0, 0);
-    for part in parts {
-        n += reply.stream(part);
-        total += part.len();
-    }
-    owed.at = 0;
-    owed.flags = flags;
-    let more = n < total;
+    let n = input.reply_buf().stream(bytes);
+    unit.at = 0;
+    unit.owed_flags = flags;
+    let more = n < bytes.len();
     if more {
-        // The reply took the first `n` bytes of the parts; the rest is kept, in one allocation.
-        owed.bytes.clear();
-        owed.bytes.reserve(total - n);
-        let mut written = n;
-        for part in parts {
-            let from = written.min(part.len());
-            owed.bytes.extend_from_slice(&part[from..]);
-            written -= from;
-        }
+        unit.owed.clear();
+        unit.owed.extend_from_slice(&bytes[n..]);
     } else {
-        release(owed);
+        release(unit);
     }
     out.set(|o| &o.emitted, n as u64);
     out.set(|o| &o.more, u32::from(more));
@@ -769,19 +616,15 @@ fn attempt_piece(
         classification: unit.classification.take(),
         caller: std::mem::take(&mut unit.caller),
         upstream: unit.upstream.take(),
-        entry: std::mem::take(&mut unit.entry),
-        claim: unit.claim,
-        named: unit.named.take(),
-        model_at: std::mem::take(&mut unit.model_at),
+        routes: unit.routes.take(),
         ticket: unit.ticket,
-        owed: Debt {
-            bytes: std::mem::take(&mut unit.owed.bytes),
-            ..Debt::default()
-        },
+        owed: std::mem::take(&mut unit.owed),
+        request_buf: std::mem::take(&mut unit.request_buf),
+        classification_reply: std::mem::take(&mut unit.classification_reply),
         reading: FarEndReading::for_dialect(dialect),
         ..Unit::default()
     };
-    unit.owed.bytes.clear();
+    unit.owed.clear();
     out.set(|o| &o.verb, verb);
     out.set(|o| &o.target, target);
     out.set(|o| &o.flags, EMIT_TO_FAR_END);
@@ -922,36 +765,22 @@ fn far_end(
         } else {
             Err("classifier unavailable")
         };
-        let (status, response) = match normalized {
-            Ok(bytes) => (200, bytes),
-            Err(_) => (
-                502,
-                crate::codec::nanojev_error_body(
-                    "classification_unavailable",
-                    "classifier result unavailable or malformed",
-                ),
-            ),
+        let status = if normalized.is_ok() {
+            200
+        } else {
+            reply.clear();
+            reply.extend_from_slice(crate::codec::CLASSIFICATION_UNAVAILABLE);
+            502
         };
         out.set(|o| &o.reply_status, status);
-        let done = owe(
-            &mut unit.owed,
-            &[response.as_slice()],
-            EMIT_DONE,
-            input,
-            out,
-        );
+        let done = owe(unit, &reply, EMIT_DONE, input, out);
+        unit.classification_reply = reply;
         return (Outcome::Ready, done);
     }
     if first {
         out.set(|o| &o.reply_status, input.status_code());
     }
-    let done = owe(
-        &mut unit.owed,
-        &[bytes],
-        if last { EMIT_DONE } else { 0 },
-        input,
-        out,
-    );
+    let done = owe(unit, bytes, if last { EMIT_DONE } else { 0 }, input, out);
     (Outcome::Ready, done)
 }
 
@@ -975,8 +804,8 @@ slot!(
             // A re-call after `more = 1` carries no bytes, no flags and no attempt: it is paid from
             // what is owed.
             let continues = bytes.is_empty() && input.flags() == 0 && input.attempt_no() == 0;
-            if continues && unit.owed.unpaid() {
-                (Outcome::Ready, pay(&mut unit.owed, input, &mut out))
+            if continues && unit.at < unit.owed.len() {
+                (Outcome::Ready, pay(unit, input, &mut out))
             } else {
                 match input.from() {
                     FROM_KERNEL if input.attempt_no() != 0 => {
@@ -985,16 +814,16 @@ slot!(
                     FROM_CALLER => match driven::caller_piece(bytes, input.flags() & PIECE_LAST != 0) {
                         CallerAnswer::Empty => (Outcome::Refused, true),
                         CallerAnswer::Keep if unit.attempt => {
-                            if let Some(classification) = &unit.classification {
-                                let body = classification.provider_body(input.dialect(), unit.upstream.as_deref());
-                                owe(&mut unit.owed, &[body.as_slice()], EMIT_TO_FAR_END, input, &mut out);
-                            } else if let Some(splice) = unit.upstream.as_deref().and_then(|up| driven::splice(bytes, up)) {
-                                // The routed model goes out in the caller's own bytes around it,
-                                // written straight into the reply: no spliced copy is built.
-                                owe(&mut unit.owed, &splice.parts(), EMIT_TO_FAR_END, input, &mut out);
+                            let mut request = std::mem::take(&mut unit.request_buf);
+                            request.clear();
+                            let built = if let Some(classification) = &unit.classification {
+                                classification.provider_body(input.dialect(), unit.upstream.as_deref(), &mut request);
+                                true
                             } else {
-                                owe(&mut unit.owed, &[bytes], EMIT_TO_FAR_END, input, &mut out);
-                            }
+                                unit.upstream.as_deref().is_some_and(|up| driven::spliced(bytes, up, &mut request))
+                            };
+                            owe(unit, if built { &request } else { bytes }, EMIT_TO_FAR_END, input, &mut out);
+                            unit.request_buf = request;
                             (Outcome::Ready, false)
                         }
                         CallerAnswer::Keep => (Outcome::Ready, false),
@@ -1024,10 +853,9 @@ slot!(
         }
         let status = u16::try_from(input.status()).unwrap_or(0);
         let text = input.text().as_str().unwrap_or_default();
-        let body = driven::refusal_body(input.dialect(), status, text);
         let (mut reply, mut fields, mut arena) =
             (input.reply_buf(), input.fields_buf(), input.arena_buf());
-        driven::refusal_body(status, text, &mut |piece: &[u8]| {
+        driven::refusal_body(input.dialect(), status, text, &mut |piece: &[u8]| {
             reply.extend(piece);
         });
         fields.push(OutField {
@@ -1035,11 +863,11 @@ slot!(
             value: arena.span(CONTENT_TYPE_JSON),
         });
         if input.retry_after_s() > 0 {
-            let mut digits = [0_u8; 10];
-            let wait = decimal(input.retry_after_s(), &mut digits);
+            let mut digits = [0u8; 10];
+            let from = decimal(input.retry_after_s(), &mut digits);
             fields.push(OutField {
                 name: arena.span(FIELD_RETRY_AFTER.as_bytes()),
-                value: arena.span(wait),
+                value: arena.span(&digits[from..]),
             });
         }
         let short = !(reply.fits() && fields.fits() && arena.fits());
@@ -1059,20 +887,6 @@ slot!(
         }
     }
 );
-
-/// `n` in decimal, as `to_string` spells it, written into `digits` (a `u32` has at most 10).
-fn decimal(mut n: u32, digits: &mut [u8; 10]) -> &[u8] {
-    let mut at = digits.len();
-    loop {
-        at -= 1;
-        // `n % 10` is a single digit.
-        digits[at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            return &digits[at..];
-        }
-    }
-}
 
 slot!(
     /// `serve`: the plane publishes no admin route.
@@ -1096,7 +910,7 @@ const NO_SPAN: Span = Span {
 };
 
 slot!(
-    /// `project`: the hook view of a unit's request ([`driven::projected`]). A request-stage
+    /// `project`: the hook view of a unit's request ([`driven::project_read`]). A request-stage
     /// hook's rewrite is applied first, in the request's dialect ([`driven::rewritten_read`],
     /// wholesale; a rewrite naming another model is REFUSED, and the kernel refuses the unit; a rewrite with a
     /// document over a body whose whole document does not parse is FAULT, the kernel's shared
@@ -1105,68 +919,46 @@ slot!(
     /// document is answered READY with no rewritten body (the plane leaves the request as it was,
     /// and the kernel, which never forwards a body un-rewritten, refuses a unit whose rewrite named
     /// messages). The view's
-    /// pool is the entry `arrive` routed the unit over (it is not routed again), its dialect the
-    /// claim's `arrive` kept, and its one turn the
+    /// pool is the entry the request routes over (in the generation `arrive` routed the unit in),
+    /// its dialect the claim's, and its one turn the
     /// request document, shown only to a hook granted the prompt. The plane reads nothing of the content
     /// for itself: the view carries the caller's bytes, and no fact is minted from them.
     Project, ProjectIn, ProjectOut, |instance, input, mut out| {
         let Some(plane) = instance.get() else {
             return Outcome::Failed;
         };
-        let body = input.body().bytes();
-        let rewrite = input.rewrite().bytes();
-        // The unit is seen as `arrive` routed it: over the entry, the claim's dialect and the
-        // caller's model it kept. `arrive` read the body whole and kept the unit only once it was
-        // valid, and only this plane's own rewrite replaces it since: it is not walked again.
-        let kept = plane.units.with(&input.unit(), |unit| {
-            unit.map(|u| {
-                let named = if rewrite.is_empty() { None } else { u.named.clone() };
-                (u.claim, u.entry.clone(), named)
-            })
-        });
-        let entry: String;
-        let generation;
-        let (mut view, named) = match kept {
-            Some((Some(claim), routed, named)) => {
-                entry = routed;
-                (driven::projected(body, &entry, claim), named)
-            }
-            // The classification operation's request is no dialect's: it is not projected.
-            Some((None, _, _)) => return Outcome::Refused,
-            // A unit the plane keeps no state for is judged by its target's claim, and its body as
-            // it is: routed over the newest generation the host holds.
-            None => {
-                let target = input.target().as_str().unwrap_or_default();
-                let Some(dialect) = driven::dialect_at(target) else {
-                    // A target no claim of this plane names carries no request of this plane's.
-                    return Outcome::Refused;
-                };
-                (dialect, None)
-            }
+        let target = input.target().as_str().unwrap_or_default();
+        let Some(dialect) = driven::dialect_at(target) else {
+            // A target no claim of this plane names carries no request of this plane's.
+            return Outcome::Refused;
         };
         let body = input.body().bytes();
         let rewrite = input.rewrite().bytes();
+        // The unit is seen over the generation `arrive` routed it in; one it keeps no state for,
+        // over the newest the host holds.
+        let generation = plane
+            .units
+            .with(&input.unit(), |unit| unit.and_then(|u| u.routes.clone()))
+            .unwrap_or_else(|| plane.routes());
+        let routes: &Routes = &generation;
         // The document is checked before any rewrite hook runs, failing closed on a body that
         // would not parse: FAULT, which busbar answers 500 `request rewrite could not be
         // applied`, the body never forwarded and no hook invoked.
-        // The request is judged and routed once: a rewrite keeps its `model`, so the entry stands.
-        // The read is the whole document's check too: it refuses exactly the bodies
-        // `driven::valid` refuses (the same depth bound, UTF-8 and walk), so the body is walked
-        // once, not twice.
-        let read = driven::readable(body);
-        if rewrite.is_empty() && read.is_err() {
+        if rewrite.is_empty() && !driven::valid(body) {
             out.set(
                 |o| &o.view.flags,
                 busbar_contract::abi::plane::PROJECT_FAULT_UNPARSEABLE,
             );
             return Outcome::Fault;
         }
+        // The request is judged and routed once: a rewrite keeps its `model`, so the entry stands.
+        let read = driven::readable(body);
         let mut view = driven::project_read(body, &read, dialect, routes, |r| r.dialect);
         let mut scratch = crate::doc::hold();
         let rewritten = if rewrite.is_empty() {
             None
         } else {
-            match driven::rewritten_read(body, named.as_deref(), rewrite, view.entry) {
+            match driven::rewritten_read(body, &read, rewrite, view.entry, &mut scratch) {
                 Ok(rewritten) => rewritten,
                 // A rewrite naming another model is never a switch of provider: REFUSED (and said
                 // so in the plugin's log), and the kernel refuses the unit.
@@ -1194,16 +986,14 @@ slot!(
                 }
             }
         };
-        let request = rewritten.as_deref().unwrap_or(body);
-        if let Some(rewritten) = rewritten.as_deref() {
-            view.chars = driven::chars_of(rewritten);
-            // The kernel keeps the rewritten body from here on: where `arrive` found the model is
-            // no longer where it sits.
-            plane.units.with(&input.unit(), |unit| {
-                if let Some(unit) = unit {
-                    unit.model_at = ModelAt::Unread;
-                }
-            });
+        // An applied rewrite that changed nothing is the caller's own bytes; one that did is what
+        // the scratch holds.
+        let request: &[u8] = match rewritten {
+            Some(driven::Rewrite::Replaced) => &scratch.out,
+            _ => body,
+        };
+        if rewritten == Some(driven::Rewrite::Replaced) {
+            view.chars = driven::chars_of(request);
         }
         let (signals, mut arena, mut turns) =
             (input.signals_buf(), input.arena_buf(), input.messages_buf());

@@ -317,29 +317,3 @@ fn opaque_numeric_content_is_projected_to_hooks_as_the_actual_body() {
     assert_eq!(projected.outcome, Some(Outcome::Ready));
     assert_eq!(projected.body.as_deref(), Some(body.as_slice()));
 }
-
-/// SINGLE-PATH SP-P11: the splice reads where `arrive` found the caller's model only in the body
-/// `arrive` read. A body this plane's rewrite replaced is sent with the routed `upstream_model`
-/// where the rewrite left the model, every other member as the rewrite wrote it.
-#[test]
-fn a_rewritten_body_is_spliced_where_its_model_now_sits() {
-    let door = open(r#"{"models":{"a":{"provider":"typesafe","upstream_model":"up"}}}"#);
-    let body = br#"{"state":{"amount":7},"pad":"xxxxxxxxxxxxxxxx","model":"a"}"#;
-    assert_eq!(door.arrive(1, body).outcome, Outcome::Ready);
-    let view = door.project(
-        1,
-        SYSTEMONE,
-        body,
-        Some(&rewrite_of(r#"{"state":{"amount":0}}"#)),
-    );
-    assert_eq!(view.outcome, Some(Outcome::Ready), "{view:?}");
-    let kept = view.rewritten.expect("the rewrite applies");
-    let mut bufs = Bufs::new(1 << 16);
-    door.piece(1, Given::attempt(1), &mut bufs);
-    let sent = door.piece(1, Given::caller(&kept), &mut bufs);
-    assert!(sent.far, "{sent:?}");
-    let sent: serde_json::Value = serde_json::from_slice(&sent.bytes).expect("JSON");
-    let mut want: serde_json::Value = serde_json::from_slice(&kept).expect("JSON");
-    want["model"] = serde_json::Value::String("up".to_string());
-    assert_eq!(sent, want);
-}

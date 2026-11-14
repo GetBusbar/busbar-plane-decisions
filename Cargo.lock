@@ -170,7 +170,6 @@ version = "1.6.0"
 dependencies = [
  "busbar-contract",
  "jsonschema",
- "memchr",
  "serde",
  "serde_json",
  "tracing",
