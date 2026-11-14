@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::abi::host::conn::connector::{
-    Need, DIRECTION_OUTBOUND, EGRESS_PROVIDER, KEEP_NAMED,
+    Need, DIRECTION_INBOUND, DIRECTION_OUTBOUND, EGRESS_PROVIDER, KEEP_NAMED,
 };
 use busbar_contract::abi::mechanism::call::{AbiStr, Blob, OutHead, Outcome, Span};
 use busbar_contract::abi::mechanism::door::{
@@ -39,11 +39,7 @@ use busbar_contract::abi::sdk::{Generations, Instance, Keyed, Lent, Out, Safe, S
 #[cfg(test)]
 use crate::claims;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, FIELD_RETRY_AFTER};
-#[cfg(test)]
-use crate::config::DecisionsSection;
-pub use crate::config::{
-    generation_spec, read_dealt, read_settings, routes, snapshot_spec, spoken_overrides, ModelRoute,
-};
+use crate::config::{DecisionsSection, INGRESS};
 use crate::driven::{self, tail, CallerAnswer, FarEndReading, Source};
 use crate::meta::PLANE_KEY;
 
@@ -158,18 +154,31 @@ const FEE_UNITS: &[AbiStr] = &[abi_str(tail::FEE_UNITS[0])];
 /// The far end's one response field the plane relays: the document type of the answer.
 const KEEP_RESPONSE_HEADERS: &[AbiStr] = &[abi_str(FIELD_CONTENT_TYPE)];
 
-/// The plane's one need ([`tail::NEEDS`]): outbound to a configured provider, over the claim's
-/// transport, decorated by the kernel in the outbound style it names ([`tail::OUTBOUND_STYLE`],
-/// the operator's credential as a bearer, which the plane never holds).
-pub const NEEDS: &[Need] = &[{
-    let mut n = Need::EMPTY.with_keep_response_headers(KEEP_RESPONSE_HEADERS);
-    n.direction = DIRECTION_OUTBOUND;
-    n.egress_class = EGRESS_PROVIDER;
-    n.transport = abi_str(tail::NEEDS[0].0);
-    n.auth = abi_str(tail::NEEDS[0].1);
-    n.keep_mode = KEEP_NAMED;
-    n
-}];
+/// The plane's two needs. First ([`tail::NEEDS`]): outbound to a configured provider, over the
+/// claim's transport, decorated by the kernel in the outbound style it names
+/// ([`tail::OUTBOUND_STYLE`], the operator's credential as a bearer, which the plane never holds).
+/// Second: inbound, the plane's claims reached over the same transport at the listener its
+/// `ingress` settings block names ([`INGRESS`]); absent, the host's data listener is inherited.
+/// It names no auth style of its own: callers are admitted by the host's data chain.
+pub const NEEDS: &[Need] = &[
+    {
+        let mut n = Need::EMPTY.with_keep_response_headers(KEEP_RESPONSE_HEADERS);
+        n.direction = DIRECTION_OUTBOUND;
+        n.egress_class = EGRESS_PROVIDER;
+        n.transport = abi_str(tail::NEEDS[0].0);
+        n.auth = abi_str(tail::NEEDS[0].1);
+        n.keep_mode = KEEP_NAMED;
+        n
+    },
+    {
+        let mut n = Need::EMPTY;
+        n.direction = DIRECTION_INBOUND;
+        n.transport = abi_str(claims::TRANSPORT);
+        n.target_from = abi_str(INGRESS);
+        n.keep_mode = KEEP_NAMED;
+        n
+    },
+];
 
 /// The Statement tail: the plane's static facts, every list [`crate::driven::tail`]'s.
 pub const TAIL: &PlaneTail = &{
@@ -213,6 +222,146 @@ pub const STATEMENT: Statement = Statement {
         .with_needs(NEEDS)
         .with_kind_tail(TAIL)
 };
+
+/// The settings blob read as the `decisions:` section; an empty blob is the empty section.
+pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
+    if settings.is_empty() {
+        return Ok(DecisionsSection::default());
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_slice(settings).map_err(|e| e.to_string())?;
+    let section = match value.as_object_mut() {
+        Some(blob)
+            if blob.contains_key(tail::SECTION_DECLARING)
+                && blob.keys().all(|k| {
+                    k == tail::SECTION_DECLARING || tail::SECTIONS_CONSUMED.contains(&k.as_str())
+                }) =>
+        {
+            blob.remove(tail::SECTION_DECLARING)
+                .unwrap_or(serde_json::Value::Null)
+        }
+        _ => value,
+    };
+    if section.is_null() {
+        return Ok(DecisionsSection::default());
+    }
+    typed(section)
+}
+
+/// `validate`'s blob (`{<verb>: <section>}`), read at the `decisions:` section. An empty blob, or one that writes no
+/// `decisions:`, is the empty section.
+pub fn read_dealt(settings: &[u8]) -> Result<DecisionsSection, String> {
+    match busbar_contract::abi::sdk::plane::dealt_section(settings, tail::SECTION_DECLARING)? {
+        None => Ok(DecisionsSection::default()),
+        Some(section) => typed(section),
+    }
+}
+
+/// The `decisions:` section's value, typed and its catalogue judged. The host-owned [`INGRESS`]
+/// block is set aside unread first: the host validates and binds it.
+fn typed(mut section: serde_json::Value) -> Result<DecisionsSection, String> {
+    if let Some(blob) = section.as_object_mut() {
+        blob.remove(INGRESS);
+    }
+    serde_json::from_value::<DecisionsSection>(section)
+        .map_err(|e| e.to_string())
+        .and_then(DecisionsSection::judged)
+}
+
+/// One generation's snapshot for a section whose models are of `dialects`: the claims
+/// [`driven::served_claims`] serves, each an exact target over the claim's transport, wearing its
+/// own dialect for a refusal before `arrive`.
+#[must_use]
+pub fn snapshot_spec(dialects: &[u32]) -> SnapshotSpec {
+    SnapshotSpec {
+        claims: driven::served_claims(dialects)
+            .into_iter()
+            .map(|(verb, target, dialect)| ClaimSpec {
+                refusal_dialect: u16::try_from(dialect).unwrap_or(0),
+                ..ClaimSpec::new(verb, target, claims::TRANSPORT, CLAIM_EXACT)
+            })
+            .collect(),
+        ..SnapshotSpec::default()
+    }
+}
+
+/// What a claimed arrival routes over: a model's dialect, and its `upstream_model`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelRoute {
+    /// Its index in [`tail::DIALECTS`].
+    pub dialect: u32,
+    /// Its `upstream_model`.
+    pub upstream: Option<String>,
+}
+
+/// Every model's route under `section`: its dialect, its own `protocol` override or else its
+/// provider's protocol (`protocols`, the provider facts the host handed at `open`).
+pub fn routes(
+    section: &DecisionsSection,
+    protocols: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, ModelRoute>, String> {
+    section
+        .models
+        .iter()
+        .map(|(name, model)| {
+            let protocol = model
+                .protocol
+                .as_deref()
+                .or_else(|| protocols.get(&model.provider).map(String::as_str))
+                .ok_or_else(|| {
+                    format!(
+                        "decisions.models.{name} names provider '{}', whose protocol the host did \
+                         not state when the plane opened, and states no `protocol` of its own; the \
+                         decisions plane speaks only: {}.",
+                        model.provider,
+                        tail::DIALECTS.join(", ")
+                    )
+                })?;
+            Ok((
+                name.clone(),
+                ModelRoute {
+                    dialect: dialect_named(name, protocol)?,
+                    upstream: model.upstream_model.clone(),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Every model's own `protocol` override under `section` is a dialect this plane speaks
+/// (`validate`, handed no provider facts: a provider's protocol is judged by the kernel against
+/// the dialects the Statement states).
+pub fn spoken_overrides(section: &DecisionsSection) -> Result<(), String> {
+    section
+        .models
+        .iter()
+        .filter_map(|(name, model)| model.protocol.as_deref().map(|p| (name, p)))
+        .try_for_each(|(name, protocol)| dialect_named(name, protocol).map(drop))
+}
+
+/// The index of `protocol`, model `name`'s resolved one, in [`tail::DIALECTS`], or the refusal
+/// naming the dialects the plane speaks.
+fn dialect_named(name: &str, protocol: &str) -> Result<u32, String> {
+    driven::dialect_of(protocol).ok_or_else(|| {
+        format!(
+            "decisions.models.{name} resolves to protocol '{protocol}', but the decisions plane \
+             speaks only: {}.",
+            tail::DIALECTS.join(", ")
+        )
+    })
+}
+
+/// One generation's snapshot for `section`'s `routes`: [`snapshot_spec`]'s claims for its models'
+/// dialects, and every model it configures listed (the kernel scope-filters them; `/v1/models`
+/// appends them), in ascending name order.
+#[must_use]
+pub fn generation_spec(routes: &BTreeMap<String, ModelRoute>) -> SnapshotSpec {
+    let dialects: Vec<u32> = routes.values().map(|r| r.dialect).collect();
+    SnapshotSpec {
+        listed: routes.keys().cloned().collect(),
+        ..snapshot_spec(&dialects)
+    }
+}
 
 /// One unit the instance keeps, from its arrival to its end (its last far-end piece, its refusal
 /// or its cancel).

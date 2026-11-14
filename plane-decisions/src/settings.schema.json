@@ -55,9 +55,37 @@
             "passthrough",
             null
           ]
+        },
+        "catalog": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/catalog_entry"
+          },
+          "default": {}
+        },
+        "ingress": {
+          "description": "The host-owned listener block of the plane's inbound need; the host validates it."
         }
       },
       "additionalProperties": false
+    },
+    "catalog_entry": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "release_date": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "description",
+        "release_date"
+      ]
     },
     "model": {
       "type": "object",

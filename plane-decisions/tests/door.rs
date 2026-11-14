@@ -1053,7 +1053,8 @@ fn an_open_the_door_refuses_is_refused_with_its_reason() {
         (
             Outcome::Refused,
             false,
-            "unknown field `modles`, expected one of `models`, `hooks`, `upstream_credentials`"
+            "unknown field `modles`, expected one of `models`, `hooks`, `upstream_credentials`, \
+             `catalog`"
                 .to_string()
         )
     );
