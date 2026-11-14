@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Allocation-free JSON span scanner over raw byte slices.
+
+pub(crate) fn past_ws(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        i += 1;
+    }
+    i
+}
+
+#[must_use]
+pub(crate) fn string_end(b: &[u8], open_quote: usize) -> Option<usize> {
+    if b.get(open_quote) != Some(&b'"') {
+        return None;
+    }
+    busbar_plugin_sdk::json::past_string_body(b, open_quote + 1)
+}
+
+#[must_use]
+pub(crate) fn value_end(b: &[u8], start: usize) -> Option<usize> {
+    let end = walk_value(b, start);
+    #[cfg(test)]
+    if let Some(end) = end {
+        crate::counts::add(&crate::counts::WALKED_BYTES, end.saturating_sub(start));
+    }
+    end
+}
+
+fn walk_value(b: &[u8], start: usize) -> Option<usize> {
+    let mut i = past_ws(b, start);
+    match b.get(i)? {
+        b'"' => string_end(b, i),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            while let Some(c) = b.get(i) {
+                match c {
+                    b'"' => i = string_end(b, i)?,
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        i += 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let first = i;
+            while !matches!(
+                b.get(i),
+                None | Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+            ) {
+                i += 1;
+            }
+            (i > first).then_some(i)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RawMember<'a> {
+    pub(crate) raw_key: &'a [u8],
+    pub(crate) key_start: usize,
+    pub(crate) value_start: usize,
+    pub(crate) value_end: usize,
+}
+
+impl RawMember<'_> {
+    /// Matches a key from an already-validated JSON document without allocating.
+    pub(crate) fn validated_is(&self, key: &str) -> bool {
+        self.raw_key
+            .get(1..self.raw_key.len().saturating_sub(1))
+            .is_some_and(|inner| {
+                if inner.contains(&b'\\') {
+                    crate::doc::Unescaped::of(self.raw_key).eq(key.bytes())
+                } else {
+                    inner == key.as_bytes()
+                }
+            })
+    }
+
+    /// Matches a key from an unvalidated scan, verifying escapes via `json::parse`.
+    #[must_use]
+    pub(crate) fn is(&self, key: &str) -> bool {
+        let inner = self
+            .raw_key
+            .get(1..self.raw_key.len().saturating_sub(1))
+            .unwrap_or_default();
+        if inner.contains(&b'\\') {
+            self.validated_is(key) && crate::cold::escaped_key_decodes_to(self.raw_key, key)
+        } else {
+            inner == key.as_bytes()
+        }
+    }
+}
+
+/// Visits object member spans in order without validating JSON; returns `(open_brace, close_brace)`.
+pub(crate) fn scan<'a>(
+    b: &'a [u8],
+    at: usize,
+    each: impl FnMut(RawMember<'a>),
+) -> Option<(usize, usize)> {
+    scan_with(b, at, value_end, each)
+}
+
+/// [`scan`], with `ends` finding where the value at a position ends.
+pub(crate) fn scan_with<'a>(
+    b: &'a [u8],
+    at: usize,
+    ends: impl Fn(&[u8], usize) -> Option<usize>,
+    mut each: impl FnMut(RawMember<'a>),
+) -> Option<(usize, usize)> {
+    let open = past_ws(b, at);
+    if b.get(open) != Some(&b'{') {
+        return None;
+    }
+    let mut i = past_ws(b, open + 1);
+    if b.get(i) == Some(&b'}') {
+        return Some((open, i));
+    }
+    loop {
+        let key_start = i;
+        let key_end = string_end(b, i)?;
+        i = past_ws(b, key_end);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        let value_start = past_ws(b, i + 1);
+        let value_end = ends(b, value_start)?;
+        i = past_ws(b, value_end);
+        let comma = match b.get(i) {
+            Some(b',') => Some(i),
+            Some(b'}') => None,
+            _ => return None,
+        };
+        each(RawMember {
+            raw_key: b.get(key_start..key_end)?,
+            key_start,
+            value_start,
+            value_end,
+        });
+        match comma {
+            Some(c) => i = past_ws(b, c + 1),
+            None => return Some((open, i)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use busbar_plugin_sdk::json::exceeds_max_depth;
+
+    #[test]
+    fn scan_meets_every_member_with_its_positions() {
+        let body = br#" {"a": 1, "b" : [1,{"c":"x"}], "a":"y"} "#;
+        let mut seen = Vec::new();
+        let walked = scan(body, 0, |m| {
+            seen.push((
+                m.raw_key.to_vec(),
+                body[m.value_start..m.value_end].to_vec(),
+            ));
+        });
+        assert!(walked.is_some());
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[1].1, br#"[1,{"c":"x"}]"#);
+        assert_eq!(seen[2].1, br#""y""#);
+    }
+
+    #[test]
+    fn scan_refuses_what_is_not_one_object() {
+        assert!(scan(b"[1]", 0, |_| {}).is_none());
+        assert!(scan(br#"{"a":1"#, 0, |_| {}).is_none());
+        assert!(scan(br#"{"a" 1}"#, 0, |_| {}).is_none());
+    }
+
+    #[test]
+    fn a_key_is_compared_with_its_escapes_decoded() {
+        let body = br#"{"mo\u0064el":1}"#;
+        let mut hit = false;
+        scan(body, 0, |m| hit = m.is("model"));
+        assert!(hit);
+    }
+
+    #[test]
+    fn depth_counts_only_structure_outside_strings() {
+        assert!(!exceeds_max_depth(br#"{"a":"[[[[{{"}"#, 2));
+        assert!(exceeds_max_depth(b"[[[1]]]", 2));
+    }
+}
