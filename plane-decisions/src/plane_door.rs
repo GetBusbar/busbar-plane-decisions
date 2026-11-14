@@ -5,7 +5,7 @@
 //! over this plane's routing, relay and metering ([`crate::driven`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use busbar_contract::abi::host::conn::connector::{
     Need, DIRECTION_OUTBOUND, EGRESS_PROVIDER, KEEP_NAMED,
@@ -262,7 +262,7 @@ pub struct ModelRoute {
     /// Its index in [`tail::DIALECTS`].
     pub dialect: u32,
     /// Its `upstream_model`.
-    pub upstream: Option<String>,
+    pub upstream: Option<Arc<str>>,
 }
 
 /// Every model's route under `section`: its dialect, its own `protocol` override or else its
@@ -292,7 +292,7 @@ pub fn routes(
                 name.clone(),
                 ModelRoute {
                     dialect: dialect_named(name, protocol)?,
-                    upstream: model.upstream_model.clone(),
+                    upstream: model.upstream_model.as_deref().map(Arc::from),
                 },
             ))
         })
@@ -347,12 +347,8 @@ struct Unit {
     reading: FarEndReading,
     /// The piece answered short: its re-call carries the same piece, which is not read twice.
     recall: bool,
-    /// What a `more = 1` answer still owes the host, and how much of it is written.
-    owed: Vec<u8>,
-    /// How much of [`Unit::owed`] is written.
-    at: usize,
-    /// The `EMIT_*` bits the owed bytes carry.
-    owed_flags: u32,
+    /// What a `more = 1` answer still owes the host.
+    owed: Debt,
     /// The caller's fields the far end receives ([`driven::relayed_fields`]), kept from `arrive`
     /// (the caller's head crosses once) for every ATTEMPT of the unit.
     caller: driven::RelayedFields,
@@ -361,11 +357,28 @@ struct Unit {
     /// The far end's status, read off its first piece; the request fee is judged on it.
     status: Option<u32>,
     /// The routed model's `upstream_model`, kept from `arrive`: the caller's top-level `model` is
-    /// spliced to it on the way to the far end where the two differ ([`driven::spliced`]).
-    upstream: Option<String>,
+    /// spliced to it on the way to the far end where the two differ ([`driven::splice`]). Shared
+    /// with the generation's route, so keeping it costs no copy of the name.
+    upstream: Option<Arc<str>>,
     /// The routes of the generation `arrive` routed the unit over: `project` sees the unit as it
     /// was routed, whatever generation the host holds by then.
-    routes: Option<std::sync::Arc<Routes>>,
+    routes: Option<Arc<Routes>>,
+}
+
+/// What a `more = 1` answer still owes the host: the bytes, how much of them is written, and the
+/// `EMIT_*` bits they carry.
+#[derive(Debug, Default)]
+struct Debt {
+    bytes: Vec<u8>,
+    at: usize,
+    flags: u32,
+}
+
+impl Debt {
+    /// Whether any owed byte is still unwritten.
+    fn unpaid(&self) -> bool {
+        self.at < self.bytes.len()
+    }
 }
 
 /// Every model one generation routes over, directly, by name, each with its dialect and
@@ -618,26 +631,26 @@ slot!(
     }
 );
 
-/// Write what `unit` owes into the reply buffer, as much as fits; `more = 1` while any is left,
+/// Write what `owed` holds into the reply buffer, as much as fits; `more = 1` while any is left,
 /// and its flags (with `EMIT_DONE` held back until the last byte) on every write.
-fn pay(unit: &mut Unit, input: Lent<'_, OnPieceIn>, out: &mut Out<'_, OnPieceOut>) -> bool {
-    let n = input.reply_buf().stream(&unit.owed[unit.at..]);
-    unit.at += n;
-    let more = unit.at < unit.owed.len();
-    let done = !more && unit.owed_flags & EMIT_DONE != 0;
+fn pay(owed: &mut Debt, input: Lent<'_, OnPieceIn>, out: &mut Out<'_, OnPieceOut>) -> bool {
+    let n = input.reply_buf().stream(&owed.bytes[owed.at..]);
+    owed.at += n;
+    let more = owed.unpaid();
+    let done = !more && owed.flags & EMIT_DONE != 0;
     out.set(|o| &o.emitted, n as u64);
     out.set(|o| &o.more, u32::from(more));
     out.set(
         |o| &o.flags,
         if more {
-            unit.owed_flags & !EMIT_DONE
+            owed.flags & !EMIT_DONE
         } else {
-            unit.owed_flags
+            owed.flags
         },
     );
     if !more {
-        release(unit);
-        unit.at = 0;
+        release(owed);
+        owed.at = 0;
     }
     done
 }
@@ -645,32 +658,45 @@ fn pay(unit: &mut Unit, input: Lent<'_, OnPieceIn>, out: &mut Out<'_, OnPieceOut
 /// A paid debt's buffer: one bound for the far end (the caller's body) goes now, not when the far
 /// end's last piece ends the unit, since nothing more is owed that way while the unit waits; one
 /// of the far end's answer is kept, emptied, for its next piece.
-fn release(unit: &mut Unit) {
-    if unit.owed_flags & EMIT_TO_FAR_END != 0 {
-        unit.owed = Vec::new();
+fn release(owed: &mut Debt) {
+    if owed.flags & EMIT_TO_FAR_END != 0 {
+        owed.bytes = Vec::new();
     } else {
-        unit.owed.clear();
+        owed.bytes.clear();
     }
 }
 
-/// Owe `bytes` under `flags`: write what fits straight from `bytes`, and keep only what does not
-/// fit for the re-calls `more = 1` asks for.
+/// Owe the bytes `parts` hold, in order, under `flags`: write what fits straight from the parts
+/// (a spliced request is written from the caller's own bytes and the routed name, never joined
+/// first), and keep only what does not fit for the re-calls `more = 1` asks for.
 fn owe(
-    unit: &mut Unit,
-    bytes: &[u8],
+    owed: &mut Debt,
+    parts: &[&[u8]],
     flags: u32,
     input: Lent<'_, OnPieceIn>,
     out: &mut Out<'_, OnPieceOut>,
 ) -> bool {
-    let n = input.reply_buf().stream(bytes);
-    unit.at = 0;
-    unit.owed_flags = flags;
-    let more = n < bytes.len();
+    let mut reply = input.reply_buf();
+    let (mut n, mut total) = (0, 0);
+    for part in parts {
+        n += reply.stream(part);
+        total += part.len();
+    }
+    owed.at = 0;
+    owed.flags = flags;
+    let more = n < total;
     if more {
-        unit.owed.clear();
-        unit.owed.extend_from_slice(&bytes[n..]);
+        // The reply took the first `n` bytes of the parts; the rest is kept, in one allocation.
+        owed.bytes.clear();
+        owed.bytes.reserve(total - n);
+        let mut written = n;
+        for part in parts {
+            let from = written.min(part.len());
+            owed.bytes.extend_from_slice(&part[from..]);
+            written -= from;
+        }
     } else {
-        release(unit);
+        release(owed);
     }
     out.set(|o| &o.emitted, n as u64);
     out.set(|o| &o.more, u32::from(more));
@@ -716,11 +742,14 @@ fn attempt_piece(
         upstream: unit.upstream.take(),
         routes: unit.routes.take(),
         ticket: unit.ticket,
-        owed: std::mem::take(&mut unit.owed),
+        owed: Debt {
+            bytes: std::mem::take(&mut unit.owed.bytes),
+            ..Debt::default()
+        },
         reading: FarEndReading::for_dialect(dialect),
         ..Unit::default()
     };
-    unit.owed.clear();
+    unit.owed.bytes.clear();
     out.set(|o| &o.verb, verb);
     out.set(|o| &o.target, target);
     out.set(|o| &o.flags, EMIT_TO_FAR_END);
@@ -870,13 +899,25 @@ fn far_end(
             ),
         };
         out.set(|o| &o.reply_status, status);
-        let done = owe(unit, &response, EMIT_DONE, input, out);
+        let done = owe(
+            &mut unit.owed,
+            &[response.as_slice()],
+            EMIT_DONE,
+            input,
+            out,
+        );
         return (Outcome::Ready, done);
     }
     if first {
         out.set(|o| &o.reply_status, input.status_code());
     }
-    let done = owe(unit, bytes, if last { EMIT_DONE } else { 0 }, input, out);
+    let done = owe(
+        &mut unit.owed,
+        &[bytes],
+        if last { EMIT_DONE } else { 0 },
+        input,
+        out,
+    );
     (Outcome::Ready, done)
 }
 
@@ -900,8 +941,8 @@ slot!(
             // A re-call after `more = 1` carries no bytes, no flags and no attempt: it is paid from
             // what is owed.
             let continues = bytes.is_empty() && input.flags() == 0 && input.attempt_no() == 0;
-            if continues && unit.at < unit.owed.len() {
-                (Outcome::Ready, pay(unit, input, &mut out))
+            if continues && unit.owed.unpaid() {
+                (Outcome::Ready, pay(&mut unit.owed, input, &mut out))
             } else {
                 match input.from() {
                     FROM_KERNEL if input.attempt_no() != 0 => {
@@ -910,12 +951,16 @@ slot!(
                     FROM_CALLER => match driven::caller_piece(bytes, input.flags() & PIECE_LAST != 0) {
                         CallerAnswer::Empty => (Outcome::Refused, true),
                         CallerAnswer::Keep if unit.attempt => {
-                            let spliced = if let Some(classification) = &unit.classification {
-                                Some(classification.provider_body(input.dialect(), unit.upstream.as_deref()))
+                            if let Some(classification) = &unit.classification {
+                                let body = classification.provider_body(input.dialect(), unit.upstream.as_deref());
+                                owe(&mut unit.owed, &[body.as_slice()], EMIT_TO_FAR_END, input, &mut out);
+                            } else if let Some(splice) = unit.upstream.as_deref().and_then(|up| driven::splice(bytes, up)) {
+                                // The routed model goes out in the caller's own bytes around it,
+                                // written straight into the reply: no spliced copy is built.
+                                owe(&mut unit.owed, &splice.parts(), EMIT_TO_FAR_END, input, &mut out);
                             } else {
-                                unit.upstream.as_deref().and_then(|up| driven::spliced(bytes, up))
-                            };
-                            owe(unit, spliced.as_deref().unwrap_or(bytes), EMIT_TO_FAR_END, input, &mut out);
+                                owe(&mut unit.owed, &[bytes], EMIT_TO_FAR_END, input, &mut out);
+                            }
                             (Outcome::Ready, false)
                         }
                         CallerAnswer::Keep => (Outcome::Ready, false),
@@ -954,10 +999,11 @@ slot!(
             value: arena.span(CONTENT_TYPE_JSON),
         });
         if input.retry_after_s() > 0 {
-            let wait = input.retry_after_s().to_string();
+            let mut digits = [0_u8; 10];
+            let wait = decimal(input.retry_after_s(), &mut digits);
             fields.push(OutField {
                 name: arena.span(FIELD_RETRY_AFTER.as_bytes()),
-                value: arena.span(wait.as_bytes()),
+                value: arena.span(wait),
             });
         }
         let short = !(reply.fits() && fields.fits() && arena.fits());
@@ -977,6 +1023,20 @@ slot!(
         }
     }
 );
+
+/// `n` in decimal, as `to_string` spells it, written into `digits` (a `u32` has at most 10).
+fn decimal(mut n: u32, digits: &mut [u8; 10]) -> &[u8] {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        // `n % 10` is a single digit.
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return &digits[at..];
+        }
+    }
+}
 
 slot!(
     /// `serve`: the plane publishes no admin route.
@@ -1034,15 +1094,18 @@ slot!(
         // The document is checked before any rewrite hook runs, failing closed on a body that
         // would not parse: FAULT, which busbar answers 500 `request rewrite could not be
         // applied`, the body never forwarded and no hook invoked.
-        if rewrite.is_empty() && !driven::valid(body) {
+        // The request is judged and routed once: a rewrite keeps its `model`, so the entry stands.
+        // The read is the whole document's check too: it refuses exactly the bodies
+        // `driven::valid` refuses (the same depth bound, UTF-8 and walk), so the body is walked
+        // once, not twice.
+        let read = driven::readable(body);
+        if rewrite.is_empty() && read.is_err() {
             out.set(
                 |o| &o.view.flags,
                 busbar_contract::abi::plane::PROJECT_FAULT_UNPARSEABLE,
             );
             return Outcome::Fault;
         }
-        // The request is judged and routed once: a rewrite keeps its `model`, so the entry stands.
-        let read = driven::readable(body);
         let mut view = driven::project_read(body, &read, dialect, routes, |r| r.dialect);
         let rewritten = if rewrite.is_empty() {
             None
