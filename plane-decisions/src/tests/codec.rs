@@ -58,3 +58,21 @@ fn the_error_body_is_the_dialects_shape() {
     let parsed: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
     assert_eq!(parsed["error"]["message"], message);
 }
+
+/// The error body is the bytes the `format!` of two `Value`s wrote, for every escape serde makes.
+#[test]
+fn the_error_body_is_the_formatted_value_body() {
+    for (code, message) in [
+        ("internal", ""),
+        ("invalid_params", "no \"such\" model"),
+        ("rate_limit", "back\\slash / slash \u{e9} \u{1f600}"),
+        ("x", "\u{0}\u{1}\u{8}\u{9}\u{a}\u{c}\u{d}\u{1f}\u{7f}"),
+    ] {
+        let formatted = format!(
+            "{{\"error\":{{\"code\":{},\"message\":{}}}}}",
+            serde_json::Value::from(code),
+            serde_json::Value::from(message),
+        );
+        assert_eq!(error_body(code, message), formatted.into_bytes());
+    }
+}
