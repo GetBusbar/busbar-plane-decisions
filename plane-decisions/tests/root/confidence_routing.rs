@@ -520,11 +520,11 @@ impl Served {
         std::mem::take(&mut *self.upstream.requests.lock().unwrap())
     }
     fn audit_len(&self) -> usize {
-        self.book.durability.lock().unwrap().audit_records.len()
+        self.book.durability.lock().unwrap().audit_records().len()
     }
     fn assert_usage(&self, start: usize, child: bool) {
         let book = self.book.durability.lock().unwrap();
-        let records = &book.audit_records[start..];
+        let records = &book.audit_records()[start..];
         assert_eq!(
             records.len(),
             if child { 2 } else { 1 },

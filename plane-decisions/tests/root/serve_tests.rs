@@ -484,8 +484,8 @@ async fn a_claimed_request_is_served_through_the_door_and_its_money_posted() {
         .durability
         .lock()
         .expect("unpoisoned")
-        .audit_records
-        .clone();
+        .audit_records()
+        .to_vec();
     let decided: Vec<busbar_contract::Count> = records
         .iter()
         .flat_map(|r| r.usage.lines.iter())
@@ -858,7 +858,11 @@ impl Serving {
     }
 
     fn audit_records(&self) -> Vec<busbar_kernel_audit::AuditRecord> {
-        self.book.lock().expect("unpoisoned").audit_records.clone()
+        self.book
+            .lock()
+            .expect("unpoisoned")
+            .audit_records()
+            .to_vec()
     }
 }
 
