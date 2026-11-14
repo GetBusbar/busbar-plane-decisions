@@ -21,44 +21,13 @@ fn project_hook<'r, V>(
     project_read(request, &readable(request), dialect, routes, dialect_of)
 }
 
-/// [`rewritten_read`] over a read of the body made here, its request as bytes.
+/// [`rewritten_read`] over the caller model a read of the body made here names.
 fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>>, NotApplied> {
-    let mut scratch = Scratch::default();
-    rewritten_read(body, &readable(body), rewrite, routed, &mut scratch).map(|applied| {
-        applied.map(|applied| match applied {
-            Rewrite::Unchanged => body.to_vec(),
-            Rewrite::Replaced => scratch.out.clone(),
-        })
-    })
-}
-
-/// [`refusal_body`], collected.
-fn refusal_body(status: u16, text: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    super::refusal_body(status, text, &mut |piece| out.extend_from_slice(piece));
-    out
-}
-
-/// [`served_claims`], collected.
-fn served_claims(dialects: &[u32]) -> Vec<(&'static str, &'static str, u32)> {
-    super::served_claims(dialects).collect()
-}
-
-/// [`spliced`], its request as bytes.
-fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    super::spliced(body, upstream, &mut out).then_some(out)
-}
-
-/// `text` as `serde_json` spells it, where it is a document.
-fn canon(text: &str) -> Option<String> {
-    if !valid(text.as_bytes()) {
-        return None;
-    }
-    let mut scratch = Scratch::default();
-    scratch
-        .respell(crate::doc::trimmed(text.as_bytes())?)
-        .then(|| String::from_utf8_lossy(&scratch.out).into_owned())
+    let named = match readable(body) {
+        Ok(Some(serde_json::Value::String(name))) => Some(name),
+        _ => None,
+    };
+    rewritten_read(body, named.as_deref(), rewrite, routed)
 }
 
 impl RelayedFields {

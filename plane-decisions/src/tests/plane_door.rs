@@ -400,3 +400,71 @@ fn the_wait_is_spelled_in_decimal() {
         assert_eq!(decimal(n, &mut digits), n.to_string().as_bytes());
     }
 }
+
+/// SINGLE-PATH SP-P11: a unit's body is walked whole once, at `arrive`. The rename check, the
+/// projection and the splice read what `arrive` kept (the body is valid, and where its `model`
+/// sits), and each caller field is judged once against the plane's own `NOT_RELAYED` list; the
+/// far end is still sent the routed `upstream_model`, every other byte as the caller sent it.
+#[test]
+fn body_walked_once() {
+    use crate::counts::{get, FIELD_JUDGEMENTS, MODEL_FINDS, VALIDITY_WALKS};
+    use crate::door_harness::{Bufs, Given};
+    let door = crate::door_harness::open(
+        r#"{"models":{"m":{"provider":"typesafe","upstream_model":"up"}}}"#,
+    );
+    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
+    let fields = [
+        ("X-Trace", "t-1"),
+        ("Host", "busbar.example"),
+        ("accept-language", "en"),
+    ];
+    let (walks, finds, judged) = (
+        get(&VALIDITY_WALKS),
+        get(&MODEL_FINDS),
+        get(&FIELD_JUDGEMENTS),
+    );
+    let arrived = door.arrive_on(1, "POST", ops::PATH_SYSTEMONE, body, &fields);
+    assert_eq!(
+        (arrived.outcome, arrived.entry.as_str()),
+        (Outcome::Ready, "m"),
+        "{arrived:?}"
+    );
+    let view = door.project(1, ops::PATH_SYSTEMONE, body, None);
+    assert_eq!(
+        (view.outcome, view.pool.as_str()),
+        (Some(Outcome::Ready), "m"),
+        "{view:?}"
+    );
+    let mut bufs = Bufs::new(1 << 16);
+    let attempt = door.piece(1, Given::attempt(1), &mut bufs);
+    assert_eq!(
+        attempt.fields,
+        [
+            ("content-type", "application/json"),
+            ("x-trace", "t-1"),
+            ("accept-language", "en"),
+        ]
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+    );
+    let sent = door.piece(1, Given::caller(body), &mut bufs);
+    assert!(sent.far, "{sent:?}");
+    assert_eq!(
+        sent.bytes,
+        br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
+    );
+    assert_eq!(
+        get(&VALIDITY_WALKS) - walks,
+        1,
+        "the body is walked whole once, at arrive"
+    );
+    assert_eq!(
+        get(&MODEL_FINDS) - finds,
+        0,
+        "the splice reads where arrive found the model"
+    );
+    assert_eq!(
+        get(&FIELD_JUDGEMENTS) - judged,
+        fields.len(),
+        "each caller field is judged once"
+    );
+}

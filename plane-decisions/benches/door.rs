@@ -11,6 +11,8 @@
 //! run of one path). The harness's own buffers are counted too, identically before and after a
 //! change: compare builds, not absolute counts.
 
+#![allow(unsafe_code)]
+
 #[path = "../tests/door_harness/mod.rs"]
 mod door_harness;
 
