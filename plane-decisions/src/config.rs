@@ -50,7 +50,6 @@ pub struct DecisionsSection {
     /// decisions unit beside the deployment's global hooks, over the view this plane's `project`
     /// answers. The door never reads it itself.
     #[serde(default)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub hooks: Vec<String>,
     /// The reserved upstream-credential override: `own` (this deployment's own credential, the
     /// default) or `passthrough` (relay the caller's). `None` means inherit whatever the
@@ -58,7 +57,6 @@ pub struct DecisionsSection {
     ///
     /// The kernel reads it off the folded section; the door never does.
     #[serde(default)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub upstream_credentials: Option<UpstreamCreds>,
 }
 
@@ -68,7 +66,7 @@ pub const PROTOCOL: &str = "jev";
 
 /// The second wire dialect, `nanojev`, whose request spine differs from `jev`'s; its decision call
 /// is `POST /api/evaluate`.
-pub const PROTOCOL_NANOJEV: &str = "nanojev";
+pub(crate) const PROTOCOL_NANOJEV: &str = "nanojev";
 
 /// Every dialect this plane speaks, in its dialect-index order.
 pub const PROTOCOLS: &[&str] = &[PROTOCOL, PROTOCOL_NANOJEV];

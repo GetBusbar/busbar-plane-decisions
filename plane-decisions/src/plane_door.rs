@@ -49,17 +49,17 @@ const MAX_INFLIGHT: u32 = 64;
 pub const MAX_UNITS: usize = 4096;
 
 /// [`ArriveOut::refusal`]: the request names no operation this plane claims.
-pub const UNCLAIMED: u32 = 1;
+pub(crate) const UNCLAIMED: u32 = 1;
 
 /// The status an unclaimed request is refused at.
 const STATUS_NOT_FOUND: u32 = 404;
 
 /// [`ArriveOut::refusal`]: the request routes over no configured model ([`driven::Unrouted`]).
-pub const UNROUTED: u32 = 2;
+pub(crate) const UNROUTED: u32 = 2;
 
 /// [`ArriveOut::refusal`]: the instance holds [`MAX_UNITS`] live units; the arrival is refused at
 /// [`STATUS_BUSY`], about the entry it routed over, before anything is charged.
-pub const BUSY: u32 = 3;
+pub(crate) const BUSY: u32 = 3;
 
 /// The status a [`BUSY`] arrival is refused at: an arrive refusal is the caller's to retry (4xx).
 const STATUS_BUSY: u32 = 429;
@@ -67,6 +67,14 @@ const STATUS_BUSY: u32 = 429;
 /// The words a [`BUSY`] arrival is refused with: the sibling planes' sentence for a full unit table.
 const BUSY_WORDS: &str =
     "busbar is holding as many decision calls as it admits at once; retry once one has ended";
+
+/// [`ArriveOut::refusal`]: the request names a model other than its route's `upstream_model` and
+/// its document does not parse, so the far end cannot be sent the routed model
+/// ([`driven::spliceable_named`]); refused at [`STATUS_INTERNAL`], about the entry it routed over.
+pub(crate) const UNSPLICEABLE: u32 = 4;
+
+/// The status an [`UNSPLICEABLE`] arrival is refused at.
+const STATUS_INTERNAL: u32 = 500;
 
 /// The human label.
 const LABEL: &str = "Decisions";
