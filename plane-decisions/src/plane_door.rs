@@ -19,22 +19,31 @@ use busbar_contract::abi::mechanism::ticket::Ticket;
 use busbar_contract::abi::plane::{
     ArriveIn, ArriveOut, BillableClass, DialectAuth, OnPieceIn, OnPieceOut, OpClass, OutField,
     PlaneOpenIn, PlaneSnapshot, PlaneTail, ProjectIn, ProjectOut, RefusalIn, RefusalOut, ServeIn,
-    ServeOut, UnitCount, ANSWER_LAYOUT, CLAIM_EXACT, EMIT_DONE, EMIT_TO_FAR_END, FROM_CALLER,
-    FROM_FAR_END, FROM_KERNEL, INGRESS_REQUEST_RESPONSE, PIECE_CUT, PIECE_FIELDS, PIECE_HAS_STATUS,
-    PIECE_LAST, PRINCIPAL_REQUIRED, ROUTE_DIRECT, SHAPE_WHOLE, SPAN_ABSENT, UNITS_ESTIMATED,
-    UNITS_FLOOR, UNITS_REPORTED, UNITS_REPORTED_MICROS, VERDICT_COUNT_REFUSED,
+    ServeOut, UnitCount, ANSWER_LAYOUT, EMIT_DONE, EMIT_TO_FAR_END, FROM_CALLER, FROM_FAR_END,
+    FROM_KERNEL, INGRESS_REQUEST_RESPONSE, PIECE_CUT, PIECE_FIELDS, PIECE_HAS_STATUS, PIECE_LAST,
+    PRINCIPAL_REQUIRED, ROUTE_DIRECT, SHAPE_WHOLE, SPAN_ABSENT, UNITS_ESTIMATED, UNITS_FLOOR,
+    UNITS_REPORTED, UNITS_REPORTED_MICROS, VERDICT_COUNT_REFUSED,
 };
 use busbar_contract::abi::plane::{PlaneCancelIn, PlaneCancelOut};
 use busbar_contract::abi::sdk::door::{abi_str, statement};
 use busbar_contract::abi::sdk::life::Refusal;
 use busbar_contract::abi::sdk::plane::{cancel_disposition, Ending, UnitCancel};
 use busbar_contract::abi::sdk::plane_life::{Opened, PlaneLife, Published};
-use busbar_contract::abi::sdk::publish::{ClaimSpec, SnapshotSpec};
+// The suite (`tests/plane_door.rs`, through `super::*`) builds the claims it expects.
+#[cfg(test)]
+use busbar_contract::abi::plane::CLAIM_EXACT;
+#[cfg(test)]
+use busbar_contract::abi::sdk::publish::ClaimSpec;
 use busbar_contract::abi::sdk::{Generations, Instance, Keyed, Lent, Out, Safe, SafeSlot};
 
+#[cfg(test)]
 use crate::claims;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, FIELD_RETRY_AFTER};
+#[cfg(test)]
 use crate::config::DecisionsSection;
+pub use crate::config::{
+    generation_spec, read_dealt, read_settings, routes, snapshot_spec, spoken_overrides, ModelRoute,
+};
 use crate::driven::{self, tail, CallerAnswer, FarEndReading, Source};
 use crate::meta::PLANE_KEY;
 
@@ -205,176 +214,6 @@ pub const STATEMENT: Statement = Statement {
         .with_kind_tail(TAIL)
 };
 
-/// The settings blob read as the `decisions:` section; an empty blob is the empty section.
-pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
-    if settings.is_empty() {
-        return Ok(DecisionsSection::default());
-    }
-    #[expect(
-        clippy::disallowed_types,
-        clippy::disallowed_methods,
-        reason = "config: the settings blob is read once per validate, open or refresh, and the section is cut out of its document"
-    )]
-    let mut value: serde_json::Value =
-        serde_json::from_slice(settings).map_err(|e| e.to_string())?;
-    let section = match value.as_object_mut() {
-        Some(blob)
-            if blob.contains_key(tail::SECTION_DECLARING)
-                && blob.keys().all(|k| {
-                    k == tail::SECTION_DECLARING || tail::SECTIONS_CONSUMED.contains(&k.as_str())
-                }) =>
-        {
-            blob.remove(tail::SECTION_DECLARING)
-                .unwrap_or(serde_json::Value::Null)
-        }
-        _ => value,
-    };
-    if section.is_null() {
-        return Ok(DecisionsSection::default());
-    }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "config: the section is typed once per validate, open or refresh"
-    )]
-    let section: DecisionsSection = serde_json::from_value(section).map_err(|e| e.to_string())?;
-    Ok(section)
-}
-
-/// `validate`'s blob (`{<verb>: <section>}`), read at the `decisions:` section. An empty blob, or one that writes no
-/// `decisions:`, is the empty section.
-pub fn read_dealt(settings: &[u8]) -> Result<DecisionsSection, String> {
-    let Some(section) =
-        busbar_contract::abi::sdk::plane::dealt_section(settings, tail::SECTION_DECLARING)?
-    else {
-        return Ok(DecisionsSection::default());
-    };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "config: the section is typed once per validate"
-    )]
-    let section: DecisionsSection = serde_json::from_value(section).map_err(|e| e.to_string())?;
-    Ok(section)
-}
-
-/// One generation's snapshot for a section whose models are of `dialects`: the claims
-/// [`driven::served_claims`] serves, each an exact target over the claim's transport, wearing its
-/// own dialect for a refusal before `arrive`.
-#[must_use]
-pub fn snapshot_spec(dialects: &[u32]) -> SnapshotSpec {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "boot: a generation's claim table is built once per open or refresh"
-    )]
-    let claims = driven::served_claims(dialects)
-        .map(|(verb, target, dialect)| ClaimSpec {
-            refusal_dialect: u16::try_from(dialect).unwrap_or(0),
-            ..ClaimSpec::new(verb, target, claims::TRANSPORT, CLAIM_EXACT)
-        })
-        .collect();
-    SnapshotSpec {
-        claims,
-        ..SnapshotSpec::default()
-    }
-}
-
-/// What a claimed arrival routes over: a model's dialect, and its `upstream_model`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelRoute {
-    /// Its index in [`tail::DIALECTS`].
-    pub dialect: u32,
-    /// Its `upstream_model`.
-    pub upstream: Option<String>,
-}
-
-/// Every model's route under `section`: its dialect, its own `protocol` override or else its
-/// provider's protocol (`protocols`, the provider facts the host handed at `open`).
-pub fn routes(
-    section: &DecisionsSection,
-    protocols: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, ModelRoute>, String> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "config: the routes are built once per open or refresh, and a refusal names the dialects the plane speaks"
-    )]
-    let routed = section
-        .models
-        .iter()
-        .map(|(name, model)| {
-            let protocol = model
-                .protocol
-                .as_deref()
-                .or_else(|| protocols.get(&model.provider).map(String::as_str))
-                .ok_or_else(|| {
-                    format!(
-                        "decisions.models.{name} names provider '{}', whose protocol the host did \
-                         not state when the plane opened, and states no `protocol` of its own; the \
-                         decisions plane speaks only: {}.",
-                        model.provider,
-                        tail::DIALECTS.join(", ")
-                    )
-                })?;
-            Ok((
-                name.clone(),
-                ModelRoute {
-                    dialect: dialect_named(name, protocol)?,
-                    upstream: model.upstream_model.clone(),
-                },
-            ))
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(routed)
-}
-
-/// Every model's own `protocol` override under `section` is a dialect this plane speaks
-/// (`validate`, handed no provider facts: a provider's protocol is judged by the kernel against
-/// the dialects the Statement states).
-pub fn spoken_overrides(section: &DecisionsSection) -> Result<(), String> {
-    section
-        .models
-        .iter()
-        .filter_map(|(name, model)| model.protocol.as_deref().map(|p| (name, p)))
-        .try_for_each(|(name, protocol)| dialect_named(name, protocol).map(drop))
-}
-
-/// The index of `protocol`, model `name`'s resolved one, in [`tail::DIALECTS`], or the refusal
-/// naming the dialects the plane speaks.
-fn dialect_named(name: &str, protocol: &str) -> Result<u32, String> {
-    if let Some(dialect) = driven::dialect_of(protocol) {
-        return Ok(dialect);
-    }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "error: a refused dialect names the dialects the plane speaks"
-    )]
-    let words = format!(
-        "decisions.models.{name} resolves to protocol '{protocol}', but the decisions plane \
-         speaks only: {}.",
-        tail::DIALECTS.join(", ")
-    );
-    Err(words)
-}
-
-/// One generation's snapshot for `section`'s `routes`: [`snapshot_spec`]'s claims for its models'
-/// dialects, and every model it configures listed (the kernel scope-filters them; `/v1/models`
-/// appends them), in ascending name order.
-#[must_use]
-pub fn generation_spec(routes: &BTreeMap<String, ModelRoute>) -> SnapshotSpec {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "boot: the generation's dialects are gathered once per open or refresh"
-    )]
-    let dialects: Vec<u32> = routes.values().map(|r| r.dialect).collect();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "boot: the generation's listed models are gathered once per open or refresh"
-    )]
-    let listed = routes.keys().cloned().collect();
-    SnapshotSpec {
-        listed,
-        ..snapshot_spec(&dialects)
-    }
-}
-
 /// One unit the instance keeps, from its arrival to its end (its last far-end piece, its refusal
 /// or its cancel).
 #[derive(Debug, Default)]
@@ -511,20 +350,7 @@ impl PlaneLife for DecisionsDoor {
         >,
     ) -> Result<Opened<Self>, Refusal> {
         let section = read_settings(input.open().settings().bytes()).map_err(Refusal::refused)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "boot: each provider's protocol is copied once, when the instance opens"
-        )]
-        let protocols: BTreeMap<String, String> = input
-            .providers()
-            .iter()
-            .filter_map(|p| {
-                Some((
-                    p.name().as_str().ok()?.to_string(),
-                    p.protocol().as_str().ok()?.to_string(),
-                ))
-            })
-            .collect();
+        let protocols = crate::config::provider_protocols(input);
         let routed = routes(&section, &protocols).map_err(Refusal::refused)?;
         Ok(Opened {
             plane: DecisionsDoor::new(protocols),

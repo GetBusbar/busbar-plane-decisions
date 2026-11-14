@@ -30,7 +30,13 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use busbar_contract::abi::plane::{PlaneOpenIn, CLAIM_EXACT};
+use busbar_contract::abi::sdk::publish::{ClaimSpec, SnapshotSpec};
+use busbar_contract::abi::sdk::Lent;
 use busbar_contract::config::{ModelCfg, UpstreamCreds};
+
+use crate::claims;
+use crate::driven::{self, tail};
 
 /// The `decisions:` section, typed.
 ///
@@ -75,6 +81,158 @@ pub const PROTOCOLS: &[&str] = &[PROTOCOL, PROTOCOL_NANOJEV];
 
 /// The top-level config key whose presence declares this plane.
 pub const SECTION: &str = "decisions";
+
+/// The settings blob read as the `decisions:` section; an empty blob is the empty section.
+pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
+    if settings.is_empty() {
+        return Ok(DecisionsSection::default());
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_slice(settings).map_err(|e| e.to_string())?;
+    let section = match value.as_object_mut() {
+        Some(blob)
+            if blob.contains_key(tail::SECTION_DECLARING)
+                && blob.keys().all(|k| {
+                    k == tail::SECTION_DECLARING || tail::SECTIONS_CONSUMED.contains(&k.as_str())
+                }) =>
+        {
+            blob.remove(tail::SECTION_DECLARING)
+                .unwrap_or(serde_json::Value::Null)
+        }
+        _ => value,
+    };
+    if section.is_null() {
+        return Ok(DecisionsSection::default());
+    }
+    let section: DecisionsSection = serde_json::from_value(section).map_err(|e| e.to_string())?;
+    Ok(section)
+}
+
+/// `validate`'s blob (`{<verb>: <section>}`), read at the `decisions:` section. An empty blob, or one that writes no
+/// `decisions:`, is the empty section.
+pub fn read_dealt(settings: &[u8]) -> Result<DecisionsSection, String> {
+    let Some(section) =
+        busbar_contract::abi::sdk::plane::dealt_section(settings, tail::SECTION_DECLARING)?
+    else {
+        return Ok(DecisionsSection::default());
+    };
+    let section: DecisionsSection = serde_json::from_value(section).map_err(|e| e.to_string())?;
+    Ok(section)
+}
+
+/// One generation's snapshot for a section whose models are of `dialects`: the claims
+/// [`driven::served_claims`] serves, each an exact target over the claim's transport, wearing its
+/// own dialect for a refusal before `arrive`.
+#[must_use]
+pub fn snapshot_spec(dialects: &[u32]) -> SnapshotSpec {
+    let claims = driven::served_claims(dialects)
+        .map(|(verb, target, dialect)| ClaimSpec {
+            refusal_dialect: u16::try_from(dialect).unwrap_or(0),
+            ..ClaimSpec::new(verb, target, claims::TRANSPORT, CLAIM_EXACT)
+        })
+        .collect();
+    SnapshotSpec {
+        claims,
+        ..SnapshotSpec::default()
+    }
+}
+
+/// What a claimed arrival routes over: a model's dialect, and its `upstream_model`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelRoute {
+    /// Its index in [`tail::DIALECTS`].
+    pub dialect: u32,
+    /// Its `upstream_model`.
+    pub upstream: Option<String>,
+}
+
+/// Every model's route under `section`: its dialect, its own `protocol` override or else its
+/// provider's protocol (`protocols`, the provider facts the host handed at `open`).
+pub fn routes(
+    section: &DecisionsSection,
+    protocols: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, ModelRoute>, String> {
+    let routed = section
+        .models
+        .iter()
+        .map(|(name, model)| {
+            let protocol = model
+                .protocol
+                .as_deref()
+                .or_else(|| protocols.get(&model.provider).map(String::as_str))
+                .ok_or_else(|| {
+                    format!(
+                        "decisions.models.{name} names provider '{}', whose protocol the host did \
+                         not state when the plane opened, and states no `protocol` of its own; the \
+                         decisions plane speaks only: {}.",
+                        model.provider,
+                        tail::DIALECTS.join(", ")
+                    )
+                })?;
+            Ok((
+                name.clone(),
+                ModelRoute {
+                    dialect: dialect_named(name, protocol)?,
+                    upstream: model.upstream_model.clone(),
+                },
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(routed)
+}
+
+/// Every model's own `protocol` override under `section` is a dialect this plane speaks
+/// (`validate`, handed no provider facts: a provider's protocol is judged by the kernel against
+/// the dialects the Statement states).
+pub fn spoken_overrides(section: &DecisionsSection) -> Result<(), String> {
+    section
+        .models
+        .iter()
+        .filter_map(|(name, model)| model.protocol.as_deref().map(|p| (name, p)))
+        .try_for_each(|(name, protocol)| dialect_named(name, protocol).map(drop))
+}
+
+/// The index of `protocol`, model `name`'s resolved one, in [`tail::DIALECTS`], or the refusal
+/// naming the dialects the plane speaks.
+fn dialect_named(name: &str, protocol: &str) -> Result<u32, String> {
+    if let Some(dialect) = driven::dialect_of(protocol) {
+        return Ok(dialect);
+    }
+    let words = format!(
+        "decisions.models.{name} resolves to protocol '{protocol}', but the decisions plane \
+         speaks only: {}.",
+        tail::DIALECTS.join(", ")
+    );
+    Err(words)
+}
+
+/// One generation's snapshot for `section`'s `routes`: [`snapshot_spec`]'s claims for its models'
+/// dialects, and every model it configures listed (the kernel scope-filters them; `/v1/models`
+/// appends them), in ascending name order.
+#[must_use]
+pub fn generation_spec(routes: &BTreeMap<String, ModelRoute>) -> SnapshotSpec {
+    let dialects: Vec<u32> = routes.values().map(|r| r.dialect).collect();
+    let listed = routes.keys().cloned().collect();
+    SnapshotSpec {
+        listed,
+        ..snapshot_spec(&dialects)
+    }
+}
+
+/// Each provider's protocol, as the host stated it at `open` (`PlaneOpenIn::providers`), copied
+/// once when the instance opens.
+pub fn provider_protocols(input: &Lent<'_, PlaneOpenIn>) -> BTreeMap<String, String> {
+    input
+        .providers()
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.name().as_str().ok()?.to_string(),
+                p.protocol().as_str().ok()?.to_string(),
+            ))
+        })
+        .collect()
+}
 
 #[cfg(test)]
 #[path = "tests/config.rs"]

@@ -178,14 +178,7 @@ impl Unrouted {
             ),
             Self::NoModel => Cow::Borrowed(NO_MODEL),
             Self::NotAName | Self::EmptyModel => Cow::Borrowed(MISSING_MODEL),
-            Self::Unknown(model) => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "error: the unknown-model refusal echoes the caller's model name, so its words are built once"
-                )]
-                let words = format!("{UNKNOWN_HEAD}{model}{UNKNOWN_TAIL}");
-                Cow::Owned(words)
-            }
+            Self::Unknown(model) => Cow::Owned(crate::words::unknown_model(model)),
             Self::Unparsable => Cow::Borrowed(UNPARSABLE),
         }
     }
@@ -205,10 +198,10 @@ pub const NO_MODEL: &str = "no decisions model is configured for this operation"
 pub const MAX_PARSE_DEPTH: usize = 128;
 
 /// The unknown-model refusal's words before the echoed name.
-const UNKNOWN_HEAD: &str = "The model '";
+pub(crate) const UNKNOWN_HEAD: &str = "The model '";
 
 /// The unknown-model refusal's words after the echoed name.
-const UNKNOWN_TAIL: &str = "' does not exist or you do not have access to it.";
+pub(crate) const UNKNOWN_TAIL: &str = "' does not exist or you do not have access to it.";
 
 /// The most bytes of a requested model's name an unknown-model refusal echoes: every byte the
 /// refusal's words may run (`busbar_contract::abi::plane::MAX_REFUSAL_TEXT`, past which the `arrive`
@@ -218,32 +211,10 @@ pub const MAX_ECHOED_MODEL: usize = busbar_contract::abi::plane::MAX_REFUSAL_TEX
     - UNKNOWN_TAIL.len();
 
 /// The mark a cut name ends in.
-const CUT_MARK: &str = "...";
+pub(crate) const CUT_MARK: &str = "...";
 
-/// What an unknown-model refusal echoes of `name`: the whole name up to [`MAX_ECHOED_MODEL`] bytes,
-/// else its first bytes to a character boundary, followed by `...`, within the same bound.
-#[must_use]
-pub fn echoed(name: &str) -> String {
-    if name.len() <= MAX_ECHOED_MODEL {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "error: the unknown-model refusal owns the name it echoes"
-        )]
-        let whole = name.to_string();
-        return whole;
-    }
-    let mut cut = MAX_ECHOED_MODEL - CUT_MARK.len();
-    while !name.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "error: the unknown-model refusal owns the cut name it echoes"
-    )]
-    let cut_name = format!("{}{CUT_MARK}", &name[..cut]);
-    debug_assert!(cut_name.len() <= MAX_ECHOED_MODEL);
-    cut_name
-}
+/// What an unknown-model refusal echoes of a requested model's name (built in [`crate::words`]).
+pub use crate::words::echoed;
 
 /// The request member a request names its model in, and routes by ([`codec::PTR_MODEL`]).
 const MODEL: &str = "model";

@@ -72,8 +72,9 @@ mod codec;
     )
 )]
 mod doc;
-// busbar:request-path
+// Settings and boot: read once per validate, open or refresh, never on a request.
 mod config;
+// busbar:request-path
 #[cfg_attr(
     not(test),
     deny(
@@ -91,6 +92,8 @@ mod config;
 )]
 mod driven;
 mod meta;
+// Refusal words that echo the caller (TODO(cold): not request-path marked until the cold module lands).
+mod words;
 // busbar:request-path
 #[cfg_attr(
     not(test),
