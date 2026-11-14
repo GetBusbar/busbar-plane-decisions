@@ -115,7 +115,6 @@ pub mod tail {
 
 /// The claims a generation's snapshot publishes, given the dialect of each model it configures:
 /// only the routes of a dialect some model uses.
-#[must_use]
 pub fn served_claims(
     dialects: &[u32],
 ) -> impl Iterator<Item = (&'static str, &'static str, u32)> + '_ {
