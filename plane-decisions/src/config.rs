@@ -1,6 +1,6 @@
 //! The typed shape of the `decisions:` config section.
 //!
-//! `DecisionsSection { models: Map<String, ModelCfg>, hooks, upstream_credentials }` reuses
+//! `DecisionsSection { models: Map<String, ModelCfg>, hooks, upstream_credentials, catalog }` reuses
 //! [`busbar_contract::config::ModelCfg`] rather than a second model type, as `pools` does. The
 //! section either parses or the whole document is refused, the same fail-closed posture
 //! `deny_unknown_fields` gives every other section.
@@ -25,6 +25,14 @@
 //! carries alongside its `models` map. `hooks` is a list of names into the top-level `hooks:`
 //! registry (this crate carries no `HookCfg` type of its own). `upstream_credentials` reuses
 //! [`busbar_contract::config::UpstreamCreds`].
+//!
+//! ## Catalogue and ingress
+//!
+//! `catalog` is the per-model catalogue entry (`description`, `release_date`) the plane is
+//! published with: each entry names a configured model, and neither of its words may be empty.
+//! `ingress` is the host-owned listener block of the plane's inbound need ([`INGRESS`]): the
+//! host validates it and binds it (absent, the plane is served on the data listener), so the
+//! plane sets it aside unread before the section is typed.
 
 use std::collections::BTreeMap;
 
@@ -60,7 +68,50 @@ pub struct DecisionsSection {
     #[serde(default)]
     #[cfg_attr(not(test), allow(dead_code))]
     pub upstream_credentials: Option<UpstreamCreds>,
+    /// The catalogue entry of each configured model, by its busbar-facing name. May be absent or
+    /// empty; an entry naming no model under `models` is refused ([`DecisionsSection::judged`]).
+    #[serde(default)]
+    pub catalog: BTreeMap<String, CatalogEntry>,
 }
+
+/// One model's catalogue entry under `decisions.catalog`.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogEntry {
+    /// What the model is, in the operator's words.
+    pub description: String,
+    /// When the model was released, as the operator states it.
+    pub release_date: String,
+}
+
+impl DecisionsSection {
+    /// The section, once its catalogue is judged: every entry names a configured model, and
+    /// states a non-empty `description` and `release_date`.
+    pub fn judged(self) -> Result<Self, String> {
+        for (name, entry) in &self.catalog {
+            if !self.models.contains_key(name) {
+                return Err(format!(
+                    "decisions.catalog.{name} names no model configured under decisions.models"
+                ));
+            }
+            for (field, word) in [
+                ("description", &entry.description),
+                ("release_date", &entry.release_date),
+            ] {
+                if word.is_empty() {
+                    return Err(format!(
+                        "decisions.catalog.{name}.{field} must not be empty"
+                    ));
+                }
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// The settings key of the plane's inbound need ([`crate::plane_door::NEEDS`]): the host-owned
+/// listener block the host reads `listen`, `tls` and `max_conns` from. The plane never reads it.
+pub const INGRESS: &str = "ingress";
 
 /// The first of the two wire dialects this plane speaks ([`PROTOCOLS`]): `jev`, the hosted
 /// provider's.

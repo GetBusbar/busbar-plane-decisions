@@ -691,12 +691,16 @@ fn incompatible_decisions_metadata_is_refused_by_both_loader_paths() {
     );
     let read =
         busbar_contract::abi::mechanism::rendering::read(&stated).expect("actual declarations");
-    assert_eq!(read.needs.len(), 1, "one actual HTTP bearer need");
+    assert_eq!(
+        read.needs.len(),
+        2,
+        "one actual HTTP bearer need out, one HTTP ingress need in"
+    );
     assert_eq!(read.needs[0].transport, "http");
     assert_eq!(read.needs[0].auth, "bearer");
     let expected = LoadError::NoConnectionTable {
         plugin: read.name.clone(),
-        needs: 1,
+        needs: 2,
     };
     let row = LinkedRow::of(busbar_plane_decisions::door).unwrap();
     let serving = || Bind {

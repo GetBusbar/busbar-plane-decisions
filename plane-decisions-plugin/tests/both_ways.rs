@@ -188,7 +188,7 @@ fn an_open_the_grammar_refuses_reads_the_same_both_ways() {
         words[0].starts_with("plugin '")
             && words[0].ends_with(
                 "' open failed: unknown field `modles`, expected one of `models`, `hooks`, \
-                 `upstream_credentials`"
+                 `upstream_credentials`, `catalog`"
             ),
         "{}",
         words[0]

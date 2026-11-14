@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use busbar_contract::abi::host::conn::connector::{
-    Need, DIRECTION_OUTBOUND, EGRESS_PROVIDER, KEEP_NAMED,
+    Need, DIRECTION_INBOUND, DIRECTION_OUTBOUND, EGRESS_PROVIDER, KEEP_NAMED,
 };
 use busbar_contract::abi::mechanism::call::{AbiStr, Blob, OutHead, Outcome, Span};
 use busbar_contract::abi::mechanism::door::{
@@ -34,7 +34,7 @@ use busbar_contract::abi::sdk::{Generations, Instance, Keyed, Lent, Out, Safe, S
 
 use crate::claims;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, FIELD_RETRY_AFTER};
-use crate::config::DecisionsSection;
+use crate::config::{DecisionsSection, INGRESS};
 use crate::driven::{self, tail, CallerAnswer, FarEndReading, Source};
 use crate::meta::PLANE_KEY;
 
@@ -149,18 +149,31 @@ const FEE_UNITS: &[AbiStr] = &[abi_str(tail::FEE_UNITS[0])];
 /// The far end's one response field the plane relays: the document type of the answer.
 const KEEP_RESPONSE_HEADERS: &[AbiStr] = &[abi_str(FIELD_CONTENT_TYPE)];
 
-/// The plane's one need ([`tail::NEEDS`]): outbound to a configured provider, over the claim's
-/// transport, decorated by the kernel in the outbound style it names ([`tail::OUTBOUND_STYLE`],
-/// the operator's credential as a bearer, which the plane never holds).
-pub const NEEDS: &[Need] = &[{
-    let mut n = Need::EMPTY.with_keep_response_headers(KEEP_RESPONSE_HEADERS);
-    n.direction = DIRECTION_OUTBOUND;
-    n.egress_class = EGRESS_PROVIDER;
-    n.transport = abi_str(tail::NEEDS[0].0);
-    n.auth = abi_str(tail::NEEDS[0].1);
-    n.keep_mode = KEEP_NAMED;
-    n
-}];
+/// The plane's two needs. First ([`tail::NEEDS`]): outbound to a configured provider, over the
+/// claim's transport, decorated by the kernel in the outbound style it names
+/// ([`tail::OUTBOUND_STYLE`], the operator's credential as a bearer, which the plane never holds).
+/// Second: inbound, the plane's claims reached over the same transport at the listener its
+/// `ingress` settings block names ([`INGRESS`]); absent, the host's data listener is inherited.
+/// It names no auth style of its own: callers are admitted by the host's data chain.
+pub const NEEDS: &[Need] = &[
+    {
+        let mut n = Need::EMPTY.with_keep_response_headers(KEEP_RESPONSE_HEADERS);
+        n.direction = DIRECTION_OUTBOUND;
+        n.egress_class = EGRESS_PROVIDER;
+        n.transport = abi_str(tail::NEEDS[0].0);
+        n.auth = abi_str(tail::NEEDS[0].1);
+        n.keep_mode = KEEP_NAMED;
+        n
+    },
+    {
+        let mut n = Need::EMPTY;
+        n.direction = DIRECTION_INBOUND;
+        n.transport = abi_str(claims::TRANSPORT);
+        n.target_from = abi_str(INGRESS);
+        n.keep_mode = KEEP_NAMED;
+        n
+    },
+];
 
 /// The Statement tail: the plane's static facts, every list [`crate::driven::tail`]'s.
 pub const TAIL: &PlaneTail = &{
@@ -227,7 +240,7 @@ pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
     if section.is_null() {
         return Ok(DecisionsSection::default());
     }
-    serde_json::from_value(section).map_err(|e| e.to_string())
+    typed(section)
 }
 
 /// `validate`'s blob (`{<verb>: <section>}`), read at the `decisions:` section. An empty blob, or one that writes no
@@ -235,8 +248,19 @@ pub fn read_settings(settings: &[u8]) -> Result<DecisionsSection, String> {
 pub fn read_dealt(settings: &[u8]) -> Result<DecisionsSection, String> {
     match busbar_contract::abi::sdk::plane::dealt_section(settings, tail::SECTION_DECLARING)? {
         None => Ok(DecisionsSection::default()),
-        Some(section) => serde_json::from_value(section).map_err(|e| e.to_string()),
+        Some(section) => typed(section),
     }
+}
+
+/// The `decisions:` section's value, typed and its catalogue judged. The host-owned [`INGRESS`]
+/// block is set aside unread first: the host validates and binds it.
+fn typed(mut section: serde_json::Value) -> Result<DecisionsSection, String> {
+    if let Some(blob) = section.as_object_mut() {
+        blob.remove(INGRESS);
+    }
+    serde_json::from_value::<DecisionsSection>(section)
+        .map_err(|e| e.to_string())
+        .and_then(DecisionsSection::judged)
 }
 
 /// One generation's snapshot for a section whose models are of `dialects`: the claims

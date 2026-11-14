@@ -38,13 +38,17 @@ section. Unknown keys are refused.
   the plane does not speak is refused, naming `jev, nanojev`.
 - `hooks`: hook names (from the top-level `hooks:`) bound to every decisions request.
 - `upstream_credentials`: `own` (the default) or `passthrough`.
+- `catalog`: each configured model's catalogue entry, `{ description, release_date }`, both
+  non-empty. An entry naming no model under `models` is refused.
+- `ingress`: the listener the plane's claims are served on, `{ listen, tls, max_conns }`. busbar
+  reads and validates it itself (absent, the plane is served on the data listener `listen`).
 - `rate_card` and `fees`: the prices of the plane's classes (`decision`, `input_tokens`,
   `output_tokens`) and of its `per_request` fee. busbar reads these two itself, before the section
   reaches the plane, so they are not refused as unknown.
 
 ## Diagnostics
 
-`declares.json` states the plane's need (`http`) and no diagnostic code of its own: a success whose
+`declares.json` states the plane's transport (`http`, outbound to providers and inbound at `ingress`) and no diagnostic code of its own: a success whose
 usage count cannot be read raises the core-owned 5029 (`usage-tap-decode-failed`). A count that is
 present but unreadable (not an exact non-negative decimal within the store's range, e.g. a
 string, `null`, a negative number, one finer than a micro-unit, or one spelled in more than 31
