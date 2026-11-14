@@ -298,7 +298,7 @@ async fn a_claimed_request_is_served_through_the_door_and_its_money_posted() {
 
     let key_file = std::env::temp_dir().join(format!("busbar-serve-door-{}", std::process::id()));
     std::fs::write(&key_file, CREDENTIAL).expect("the credential file");
-    let provider: busbar_kernel::config::ProviderCfg = serde_yaml::from_str(&format!(
+    let provider: busbar_kernel::config::ProviderCfg = busbar_contract::yaml::from_str(&format!(
         "{{protocol: {}, base_url: 'http://127.0.0.1:{port}', api_key: {{file: '{}'}}, error_map: {{}}}}",
         plane.served().dialects[0],
         key_file.display()
@@ -339,7 +339,7 @@ async fn a_claimed_request_is_served_through_the_door_and_its_money_posted() {
     let mut sections = BTreeMap::new();
     sections.insert(
         section_key,
-        serde_yaml::from_str("models: {m: {provider: typesafe}}\ncatalog: {m: {description: 'Busbar in-process Decisions test model (not a provider model)', release_date: '2026-11-09'}}").expect("a section"),
+        busbar_contract::yaml::from_str("models: {m: {provider: typesafe}}\ncatalog: {m: {description: 'Busbar in-process Decisions test model (not a provider model)', release_date: '2026-11-09'}}").expect("a section"),
     );
     let mut served = compose_planes(
         &[(instance.to_string(), plane)],
@@ -595,7 +595,7 @@ async fn the_data_router_built_with_the_door_serves_only_its_claims() {
 
     sections.insert(
         section,
-        serde_yaml::from_str(&format!(
+        busbar_contract::yaml::from_str(&format!(
             "models: {{m: {{provider: typesafe, protocol: {}}}}}\ncatalog: {{m: {{description: 'Busbar in-process Decisions test model (not a provider model)', release_date: '2026-11-09'}}}}",
             plane.served().dialects[0]
         ))
@@ -740,7 +740,7 @@ async fn a_door_claiming_one_path_over_two_carriers_mounts_it_once() {
 
     sections.insert(
         section,
-        serde_yaml::from_str(&format!(
+        busbar_contract::yaml::from_str(&format!(
             "models: {{m: {{provider: typesafe, protocol: {}}}}}\ncatalog: {{m: {{description: 'Busbar in-process Decisions test model (not a provider model)', release_date: '2026-11-09'}}}}",
             plane.served().dialects[0]
         ))
@@ -1065,7 +1065,7 @@ async fn serve_configured(
         ))
     };
 
-    let provider: busbar_kernel::config::ProviderCfg = serde_yaml::from_str(&format!(
+    let provider: busbar_kernel::config::ProviderCfg = busbar_contract::yaml::from_str(&format!(
         "{{protocol: {dialect}, base_url: 'http://127.0.0.1:{port}', api_key: {api_key}, error_map: {{}}}}",
     ))
     .expect("a provider entry");
@@ -1103,7 +1103,7 @@ async fn serve_configured(
     let mut sections = BTreeMap::new();
     sections.insert(
         section_key,
-        serde_yaml::from_str("models: {m: {provider: typesafe}}\ncatalog: {m: {description: 'Busbar in-process Decisions test model (not a provider model)', release_date: '2026-11-09'}}").expect("a section"),
+        busbar_contract::yaml::from_str("models: {m: {provider: typesafe}}\ncatalog: {m: {description: 'Busbar in-process Decisions test model (not a provider model)', release_date: '2026-11-09'}}").expect("a section"),
     );
     let mut served = compose_planes_over(
         linked,
