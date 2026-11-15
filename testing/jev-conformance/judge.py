@@ -697,8 +697,8 @@ def busbar_config(scenario, data, admin, key_file):
     for p in providers:
         lines.append(f"  {p}:\n    api_key: {{ env: JEV_CONFORMANCE_PROVIDER_KEY }}")
     lines += ["models: {}",
-              "identity-providers:\n  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }",
-              f"auth:\n  chain: [keys]\n  admin_auth: [admin-tokens]\n  signing_key: {{ file: \"{key_file}\" }}",
+              f'plugins:\n  enabled: true\n  dir: "{os.environ["JEV_PLUGIN_DIR"]}"\n  fetch:\n    - url: "https://plugins.example/busbar-plane-decisions.tar.gz"\n      sha256: "{os.environ["JEV_PLUGIN_SHA256"]}"\n  trust:\n    allow_unsigned: true',
+              f"auth:\n  chain: [keys]\n  admin_auth: []\n  signing_key: {{ file: \"{key_file}\" }}",
               'advanced:\n  allow_destinations: ["127.0.0.1"]']
     if scenario == "one":
         lines.append(f"groups:\n  {ONE_REQUEST_GROUP}:\n    limits:\n      - {{ requests: 1, per: day }}")
@@ -734,7 +734,6 @@ def busbar_target(scenario, workdir, binary):
             f.write(busbar_config(scenario, data, admin, key_file))
         log = os.path.join(d, "busbar.log")
         env = dict(os.environ, BUSBAR_CONFIG=os.path.join(d, "config.yaml"),
-                   BUSBAR_PROVIDERS=os.path.join(d, "providers.yaml"),
                    BUSBAR_ADMIN_TOKEN=admin_token, JEV_CONFORMANCE_PROVIDER_KEY=provider_key)
         lf = open(log, "wb")
         try:

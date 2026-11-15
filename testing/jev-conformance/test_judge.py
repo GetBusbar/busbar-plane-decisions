@@ -1,4 +1,4 @@
-"""Focused regressions for subject composition, failure isolation and resource ownership."""
+"""Focused regressions for failure isolation and the refusal checks."""
 import contextlib
 import importlib.util
 import io
@@ -15,80 +15,19 @@ judge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(judge)
 
 
-class ComposeTests(unittest.TestCase):
-    def test_staged_patch_is_shared_with_nested_locked_metadata(self):
-        # No compilation or network: a tiny local git dependency reproduces the subject graph.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            env = dict(os.environ, CARGO_HOME=str(root / "cargo-home"),
-                       CARGO_NET_OFFLINE="true", CARGO_NET_GIT_FETCH_WITH_CLI="true",
-                       GIT_ALLOW_PROTOCOL="file")
-
-            def run(*args, cwd=root):
-                result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                return result.stdout
-
-            package = '[package]\nname="busbar-plane-decisions"\nversion="1.0.0"\nedition="2021"\n'
-            for name in ("upstream", "plane"):
-                crate = root / name
-                (crate / "src").mkdir(parents=True)
-                (crate / "Cargo.toml").write_text(package)
-                (crate / "src/lib.rs").write_text('pub use plane_door::door;\n')
-            upstream = root / "upstream"
-            run("git", "init", "-q", str(upstream))
-            run("git", "-C", str(upstream), "add", ".")
-            run("git", "-C", str(upstream), "-c", "user.name=Fixture", "-c",
-                "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Fixture")
-            checkout = root / "checkout"
-            distribution = checkout / "dist/default"
-            (distribution / "src").mkdir(parents=True)
-            (distribution / "src/lib.rs").write_text("")
-            manifest = distribution / "Cargo.toml"
-            manifest.write_text(
-                '[package]\nname="subject"\nversion="1.0.0"\nedition="2021"\n'
-                '[package.metadata.busbar.linked-entry]\nplane-decisions="busbar_plane_decisions"\n'
-                '[workspace]\n[workspace.dependencies]\n'
-                f'busbar-plane-decisions={{git={json.dumps(upstream.as_uri())}}}\n'
-                '[dependencies]\nbusbar-plane-decisions={workspace=true}\n')
-            # Seed only this synthetic file:// repository; Git forbids every network protocol.
-            # Cargo's offline mode also forbids uncached local Git, so override it for seeding.
-            run("cargo", "metadata", "--config", "net.offline=false",
-                "--format-version=1", cwd=distribution)
-            original_manifest = manifest.read_bytes()
-            original_lock = (distribution / "Cargo.lock").read_bytes()
-            staged = Path(run("bash", str(Path(__file__).with_name("compose.sh")),
-                              str(checkout), str(root / "plane"), str(root / "staged")).strip())
-            # The outer build resolves its patch, then the build script uses --locked with no
-            # command-line overrides. Both must name the candidate, and the lock must stay fixed.
-            outer = json.loads(run("cargo", "metadata", "--offline", "--format-version=1",
-                                   "--manifest-path", str(staged)))
-            lock = staged.with_name("Cargo.lock").read_bytes()
-            nested = json.loads(run("cargo", "metadata", "--offline", "--locked",
-                                    "--all-features", "--format-version=1", cwd=staged.parent))
-            for metadata in (outer, nested):
-                plane = next(p for p in metadata["packages"] if p["name"] == "busbar-plane-decisions")
-                self.assertEqual(Path(plane["manifest_path"]), root / "plane/Cargo.toml")
-                self.assertIsNone(plane["source"])
-            self.assertEqual(staged.with_name("Cargo.lock").read_bytes(), lock)
-            self.assertEqual(manifest.read_bytes(), original_manifest)
-            self.assertEqual((distribution / "Cargo.lock").read_bytes(), original_lock)
-
-
 class JudgeTests(unittest.TestCase):
     def test_admission_quota_refusal_preserves_all_gating_checks(self):
         for code, hops, spend, requests, passes in (
-                ("rate_limit", 0, (1, 100), 1, True),
+                ("rate_limit_error", 0, (1, 100), 1, True),
                 ("unsupported_operation", 0, (1, 100), 1, False),
-                ("rate_limit", 1, (1, 100), 1, False),
-                ("rate_limit", 0, (2, 200), 1, False),
-                ("rate_limit", 0, (1, 100), 2, False)):
+                ("rate_limit_error", 1, (1, 100), 1, False),
+                ("rate_limit_error", 0, (2, 200), 1, False),
+                ("rate_limit_error", 0, (1, 100), 2, False)):
             with self.subTest(code=code, hops=hops, spend=spend, requests=requests):
                 target = Mock()
                 target.mint.return_value = ("Bearer fixture", "key")
                 target.call.side_effect = [judge.Call(200, judge.SUCCESS, 1),
-                    judge.Call(429, json.dumps({"error": {"code": code, "message": "quota"}}).encode(), hops)]
+                    judge.Call(429, json.dumps({"detail": {"error_type": code, "message": "quota"}}).encode(), hops)]
                 usage = iter((1, requests))
                 target.admin_get.side_effect = lambda path: (
                     json.dumps({"requests": next(usage)}).encode() if path.endswith("/usage") else b"{}")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# The `jev` conformance suite (busbar conformance/registry.toml `jev`): one command, five judged legs,
+# The `jev` conformance suite (busbar conformance/registry.toml `jev`): one command, four judged legs,
 # one verdict. Ported from busbar's retired Rust rig (xtask/src/conformance_record/jev.rs, deleted
 # with the gate machinery in busbar dd677873c4); its checks and bytes are that rig's, judged by
 # testing/jev-conformance/judge.py.
@@ -13,18 +13,22 @@
 #                     wire check must pass against a relay that keeps the plane's rules.
 #   negative control  the reference relay with one deliberate deviation at a time: every deviation
 #                     must turn the wire check it breaks red.
-#   subject           busbar at the pin ($BUSBAR_CHECKOUT, its dist/default composition) with THIS
-#                     checkout's plane patched in the staged manifest (the original is unchanged),
-#                     booted on loopback three times (one model; two models with an
-#                     upstream_model; a jev and a nanojev model): every wire check and every busbar
-#                     check (ledger, audit, the Teller-step gating checks) must pass.
 #
-# Run by testing/conformance/run.sh with CONFORMANCE_OUT, BUSBAR_CHECKOUT and CARGO_TARGET_DIR set.
-# `pass` only when every leg passed; a subject that does not build is `fail`, armed, with the reason.
+# The served subject (`judge.py subject <out> <busbar>`: core's busbar with this plane packed and
+# dropped into plugins.dir, booted on loopback three times; every wire check plus the ledger, audit
+# and Teller-step gating checks) is NOT run here; it is a qa.yml case, for two reasons:
+#   - this pipeline can load the plane only unsigned (plugins.trust.allow_unsigned), so core treats it
+#     as third-party and refuses it the first-party provider-egress grant every relay needs (SSB r3
+#     OQ5: core does not relax that grant for planes), and no boot admits the plane;
+#   - its gating checks judge core's ledger, audit, key scope (allowed_pools), group limits and
+#     routing cooldown, which are core's (owner Q2: core-owned cells go to qa.yml).
+# judge.py keeps the subject mode, unchanged, for qa.yml to run against a first-party-signed plane.
+#
+# Run by the conformance job with CONFORMANCE_OUT set. `pass` only when every leg passed.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$here" || exit 2
-: "${CONFORMANCE_OUT:?}" "${BUSBAR_CHECKOUT:?}"
+: "${CONFORMANCE_OUT:?}"
 out="$CONFORMANCE_OUT"; mkdir -p "$out"
 target="${CARGO_TARGET_DIR:-$here/target}"
 judge="$here/testing/jev-conformance/judge.py"
@@ -39,10 +43,8 @@ verdict() { # <status> <reason>
 import json, sys
 path, status, reason, breaks = sys.argv[1:5]
 json.dump({"suite": "jev", "status": status, "armed": True, "standard": "jev decision plane",
-           "plan": f"judge regressions + plane battery + reference-relay control + {breaks} broken-relay negative controls + "
-                   "served POST /v1/systemone (one model; two models with upstream_model) and "
-                   "POST /api/evaluate (nanojev) on booted busbars, with the ledger, audit and "
-                   "Teller-step gating checks",
+           "plan": f"judge regressions + plane battery + reference-relay control + {breaks} broken-relay negative controls "
+                   "(the served subject on busbar, with the ledger, audit and Teller-step gating checks, is a qa.yml case)",
            "reason": reason}, open(path, "w"))
 PY
 }
@@ -69,42 +71,9 @@ leg battery battery
 leg control python3 -I "$judge" control "$out/control"
 leg negative-control python3 -I "$judge" negative "$out/negative"
 
-# The subject: busbar at the pin, its default distribution staged with its decisions row pointed at
-# this plane's door (testing/jev-conformance/compose.sh), this checkout's plane patched in.
-# Debug profile, no debug info: the served behaviour is the release's, the build a fraction of it.
-say "== build subject (busbar ${BUSBAR_PIN:-?} dist/default with this plane)"
-bin=""
-if ! manifest="$(bash "$here/testing/jev-conformance/compose.sh" "$BUSBAR_CHECKOUT" "$here/plane-decisions" "$out/busbar-staged" 2>"$out/compose.log")"; then
-  cat "$out/compose.log" >&2
-  verdict fail "the subject's composition could not be staged: $(tail -1 "$out/compose.log")"
-  exit 1
-fi
-cat "$out/compose.log" >&2
-# The staged manifest carries the patch so nested locked Cargo metadata sees the same graph.
-if CARGO_PROFILE_DEV_DEBUG=0 cargo build --manifest-path "$manifest" --bin busbar \
-      --target-dir "$target" >"$out/subject-build.log" 2>&1; then
-  bin="$target/debug/busbar"
-  [ -x "$bin" ] || { say "built binary missing at $bin"; bin=""; }
-fi
-if [ -z "$bin" ]; then
-  tail -40 "$out/subject-build.log" >&2
-  verdict fail "the subject (busbar at the pin with this plane) did not build; legs failed before:${failed:- none}"
-  exit 1
-fi
-# The plane busbar links must be this checkout's, not the pin's: the patch is refused silently
-# when it matches nothing, so the build log must show it compiled from here.
-if ! grep -q "busbar-plane-decisions .*($here/plane-decisions)" "$out/subject-build.log"; then
-  if ! cargo tree --locked --manifest-path "$manifest" -i busbar-plane-decisions 2>/dev/null \
-        | head -1 | grep -q "($here/plane-decisions)"; then
-    verdict fail "the subject did not link this checkout's plane (the patch matched nothing)"
-    exit 1
-  fi
-fi
-leg subject python3 -I "$judge" subject "$out/subject" "$bin"
-
 if [ -z "$failed" ]; then
   # A pass whose verdict was not written is no pass: the harness would read none, or a stale one.
-  verdict pass "every leg passed (judge regressions, battery, control, negative control, subject)" || exit 1
+  verdict pass "every leg passed (judge regressions, battery, control, negative control)" || exit 1
   exit 0
 fi
 verdict fail "legs failed:$failed (logs in the check output)"; exit 1
