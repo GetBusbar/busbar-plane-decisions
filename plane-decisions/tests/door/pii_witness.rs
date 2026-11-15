@@ -4,12 +4,9 @@
 //! THE PII WITNESS, OVER THE SERVED DOOR. A decision request carries the caller's `state` and the
 //! provider's answer carries its `answers`: the decision content.
 
-#![allow(unsafe_code)]
-
-mod door_harness;
-
+use crate::checks::Answered;
+use crate::door_harness::{open, Bufs, Given};
 use busbar_contract::abi::mechanism::call::Outcome;
-use door_harness::{open, Answered, Bufs, Given};
 
 /// What the caller's `state` carries.
 const STATE_MARKER: &str = "CALLER-SECRET-STATE-9f3a";

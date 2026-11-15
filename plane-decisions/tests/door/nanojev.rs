@@ -3,13 +3,10 @@
 
 //! NanoJev behavior exercised through the plane door ABI.
 
-#![allow(unsafe_code)]
-
-mod door_harness;
-
+use crate::checks::{self, claims, validate};
+use crate::door_harness::{open, open_with, Bufs, Given};
 use busbar_contract::abi::mechanism::call::Outcome;
 use busbar_contract::abi::plane::{ROUTE_DIRECT, UNITS_FLOOR, UNITS_REPORTED};
-use door_harness::{claims, open, open_with, validate, Bufs, Given};
 
 const CLASSIFY: (&str, &str) = ("POST", "/busbar/decisions/v1/classify");
 const SYSTEMONE: (&str, &str) = ("POST", "/v1/systemone");
@@ -70,7 +67,7 @@ fn a_model_of_the_wrong_dialect_is_an_unknown_model() {
 }
 
 /// A `nanojev` unit served: its ATTEMPT, its body, and the far end's whole answer.
-fn served(answer: &[u8]) -> (door_harness::Answered, door_harness::Answered) {
+fn served(answer: &[u8]) -> (checks::Answered, checks::Answered) {
     let door = open(BOTH);
     let arrived = door.arrive_on(1, EVALUATE.0, EVALUATE.1, br#"{"input":{}}"#, &[]);
     assert_eq!(arrived.outcome, Outcome::Ready);

@@ -428,6 +428,14 @@ fn models(names: &[&str]) -> std::collections::BTreeMap<String, ()> {
     names.iter().map(|n| ((*n).to_string(), ())).collect()
 }
 
+/// Models by name, each with its dialect.
+fn dialects(pairs: &[(&str, u32)]) -> std::collections::BTreeMap<String, u32> {
+    pairs
+        .iter()
+        .map(|(name, dialect)| ((*name).to_string(), *dialect))
+        .collect()
+}
+
 #[test]
 fn a_request_routes_over_the_model_it_names() {
     let two = models(&["a", "b"]);
@@ -818,8 +826,7 @@ fn a_nanojev_200_with_error_bills_nothing() {
 
 #[test]
 fn a_model_of_the_other_dialect_is_this_dialects_unknown_model() {
-    let models: std::collections::BTreeMap<String, u32> =
-        [("j".to_string(), 0), ("n".to_string(), 1)].into();
+    let models = dialects(&[("j", 0), ("n", 1)]);
     let jev = |d: &u32| *d == tail::DIALECT_JEV;
     let nano = |d: &u32| *d == tail::DIALECT_NANOJEV;
     assert_eq!(
@@ -856,7 +863,7 @@ fn a_success_with_no_count_bills_the_planes_floor_not_a_far_end_count() {
 
 #[test]
 fn an_unknown_models_echoed_name_is_bounded() {
-    let models = std::collections::BTreeMap::from([("jev".to_string(), ())]);
+    let models = models(&["jev"]);
     let short = route_model(br#"{"model":"zz"}"#, &models, |_| true).expect_err("unknown");
     assert_eq!(
         short.text(),
@@ -1086,10 +1093,7 @@ fn a_rewrite_that_does_not_apply_leaves_the_request() {
 /// dialect's name and the document's characters.
 #[test]
 fn a_request_is_projected_over_its_dialects_models() {
-    let routes = std::collections::BTreeMap::from([
-        ("a".to_string(), tail::DIALECT_JEV),
-        ("n".to_string(), tail::DIALECT_NANOJEV),
-    ]);
+    let routes = dialects(&[("a", tail::DIALECT_JEV), ("n", tail::DIALECT_NANOJEV)]);
     let body = r#"{"model":"a","state":"é"}"#.as_bytes();
     let view = project_hook(body, tail::DIALECT_JEV, &routes, |d| *d);
     assert_eq!(
@@ -1528,7 +1532,7 @@ fn an_identity_rewrite_does_not_resurrect_an_earlier_duplicate_member() {
 /// model still sees).
 #[test]
 fn a_dialect_with_no_model_is_refused_as_none_not_several() {
-    let jev_only = std::collections::BTreeMap::from([("j".to_string(), tail::DIALECT_JEV)]);
+    let jev_only = dialects(&[("j", tail::DIALECT_JEV)]);
     let nano = |d: &u32| *d == tail::DIALECT_NANOJEV;
     let refused = route_model(br#"{"input":{}}"#, &jev_only, nano).expect_err("no nanojev model");
     assert_eq!(refused, Unrouted::NoModel);

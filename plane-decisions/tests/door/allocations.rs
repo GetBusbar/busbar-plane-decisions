@@ -3,10 +3,6 @@
 
 //! Allocation behavior when relaying an upstream answer.
 
-#![allow(unsafe_code)]
-
-mod door_harness;
-
 use busbar_contract::abi::mechanism::call::Outcome;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -97,7 +93,7 @@ fn allocations_of(f: impl FnOnce()) -> u64 {
     f();
     ALLOCATIONS.with(Cell::get) - before
 }
-use door_harness::{open, Bufs, Given};
+use crate::door_harness::{open, Bufs, Given};
 
 #[global_allocator]
 static A: Counting = Counting;

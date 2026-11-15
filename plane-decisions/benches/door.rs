@@ -127,6 +127,20 @@ const SECTION: &str = r#"{"models":{"jev":{"provider":"typesafe"}}}"#;
 const SECTION_UPSTREAM: &str =
     r#"{"models":{"jev":{"provider":"typesafe","upstream_model":"jev-1.13.0"}}}"#;
 
+/// The door opened over `section`, which claims the route every case drives (else the bench would
+/// measure refusals).
+fn serving(section: &str) -> Door {
+    let door = open(section);
+    assert!(
+        door.claims
+            .iter()
+            .any(|(verb, target)| verb == "POST" && target == "/v1/systemone"),
+        "the door claims POST /v1/systemone over {section}: {:?}",
+        door.claims
+    );
+    door
+}
+
 /// One whole unit: arrive, ATTEMPT, the caller's body, the far end's answer in one piece.
 fn unit(door: &Door, body: &[u8], answer: &[u8], bufs: &mut Bufs) -> usize {
     door.arrive(1, body);
@@ -156,7 +170,7 @@ fn main() {
         if !wanted(case) {
             continue;
         }
-        let door = open(section);
+        let door = serving(section);
         let body = request("jev", size);
         let mut meter = Meter::new(runs);
         for _ in 0..runs {
@@ -185,7 +199,7 @@ fn main() {
         if !wanted(case) {
             continue;
         }
-        let door = open(section);
+        let door = serving(section);
         let (body, answered) = (request("jev", size), answer(answered));
         let mut meter = Meter::new(runs);
         for _ in 0..runs {
@@ -201,7 +215,7 @@ fn main() {
         if !wanted(case) {
             continue;
         }
-        let door = open(SECTION);
+        let door = serving(SECTION);
         let body = request("jev", 256);
         door.arrive(1, &body);
         door.piece_bytes(1, Given::attempt(1), &mut bufs);
@@ -225,7 +239,7 @@ fn main() {
     }
 
     if wanted("refusal 429 with a wait") {
-        let door = open(SECTION);
+        let door = serving(SECTION);
         let mut meter = Meter::new(runs);
         for _ in 0..runs {
             meter.run(|| {
@@ -240,7 +254,7 @@ fn main() {
         if !wanted(case) {
             continue;
         }
-        let door = open(SECTION);
+        let door = serving(SECTION);
         let body = request("jev", size);
         let mut meter = Meter::new(runs);
         for _ in 0..runs {

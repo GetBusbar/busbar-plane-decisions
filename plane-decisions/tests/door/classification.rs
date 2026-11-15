@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The classification operation through the ordinary plane door, including incurred usage.
-#![allow(unsafe_code)]
-mod door_harness;
+use crate::door_harness::{open, Bufs, Given};
 use busbar_contract::abi::mechanism::call::Outcome;
 use busbar_contract::abi::plane::UNITS_REPORTED;
-use door_harness::{open, Bufs, Given};
 use serde_json::{json, Value};
 const SETTINGS: &str = r#"{"models":{"j":{"provider":"typesafe","upstream_model":"pinned-jev"},"n":{"provider":"np","protocol":"nanojev"}}}"#;
 fn request(model: &str) -> Vec<u8> {

@@ -16,9 +16,17 @@ fn classification_claim(dialect: u16) -> ClaimSpec {
     }
 }
 
+/// The host's provider facts, `(provider, protocol)` pairs.
+fn stated(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(provider, protocol)| ((*provider).to_string(), (*protocol).to_string()))
+        .collect()
+}
+
 /// `section`'s routes, the host stating provider `typesafe`'s protocol `jev`.
 fn routed(section: &DecisionsSection) -> BTreeMap<String, ModelRoute> {
-    let facts = BTreeMap::from([("typesafe".to_string(), "jev".to_string())]);
+    let facts = stated(&[("typesafe", "jev")]);
     routes(section, &facts).expect("every model's dialect is spoken")
 }
 
@@ -49,10 +57,7 @@ fn a_models_dialect_is_its_override_or_its_providers_protocol() {
         br#"{"models":{"o":{"provider":"p","protocol":"nanojev"},"f":{"provider":"nano"},"j":{"provider":"p"}}}"#,
     )
     .expect("the section reads");
-    let facts = BTreeMap::from([
-        ("nano".to_string(), "nanojev".to_string()),
-        ("p".to_string(), "jev".to_string()),
-    ]);
+    let facts = stated(&[("nano", "nanojev"), ("p", "jev")]);
     let r = routes(&section, &facts).expect("every dialect is spoken");
     assert_eq!(
         (r["o"].dialect, r["f"].dialect, r["j"].dialect),
@@ -73,7 +78,7 @@ fn a_models_dialect_is_its_override_or_its_providers_protocol() {
 
 #[test]
 fn a_model_of_an_unstated_provider_is_refused_by_name() {
-    let facts = BTreeMap::from([("p".to_string(), "nanojev".to_string())]);
+    let facts = stated(&[("p", "nanojev")]);
     let section = read_settings(br#"{"models":{"m":{"provider":"ghost"},"n":{"provider":"p"}}}"#)
         .expect("the section reads");
     let words = routes(&section, &facts).expect_err("an unstated provider resolves no dialect");
@@ -210,7 +215,7 @@ fn the_refusal_names_the_first_bad_model_in_name_order() {
     let json = r#"{"models":{
         "b":{"provider":"typesafe","protocol":"bar"},
         "a":{"provider":"typesafe","protocol":"foo"}}}"#;
-    let facts = BTreeMap::from([("typesafe".to_string(), "jev".to_string())]);
+    let facts = stated(&[("typesafe", "jev")]);
     let section: DecisionsSection = serde_json::from_str(json).expect("parses");
     let err = spoken_overrides(&section).expect_err("neither protocol is spoken");
     assert!(err.contains("decisions.models.a "), "{err}");

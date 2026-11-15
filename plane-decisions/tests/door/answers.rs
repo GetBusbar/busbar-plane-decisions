@@ -3,14 +3,12 @@
 
 //! THE DOOR'S ANSWERS, DRIVEN OVER ITS ABI as the kernel's plane driver drives them.
 
-#![allow(unsafe_code)]
-
-mod door_harness;
-
+use crate::checks::{self, claims};
+use crate::door_harness::{self, open, open_with, Bufs, Given};
 use busbar_contract::abi::mechanism::call::Outcome;
 use busbar_contract::abi::plane::{PRINCIPAL_REQUIRED, ROUTE_DIRECT};
-use door_harness::{claims, open, open_with, Bufs, Given};
 
+const CLASSIFY: (&str, &str) = ("POST", "/busbar/decisions/v1/classify");
 const SYSTEMONE: (&str, &str) = ("POST", "/v1/systemone");
 
 const TWO: &str = r#"{"models":{"a":{"provider":"typesafe"},"b":{"provider":"typesafe"}}}"#;
@@ -18,12 +16,20 @@ const ONE: &str = r#"{"models":{"jev":{"provider":"typesafe"}}}"#;
 
 #[test]
 fn every_generation_with_a_model_claims_systemone() {
-    assert_eq!(open(TWO).claims, claims(&[SYSTEMONE]), "two models");
-    assert_eq!(open(ONE).claims, claims(&[SYSTEMONE]), "one model");
+    assert_eq!(
+        open(TWO).claims,
+        claims(&[SYSTEMONE, CLASSIFY]),
+        "two models"
+    );
+    assert_eq!(
+        open(ONE).claims,
+        claims(&[SYSTEMONE, CLASSIFY]),
+        "one model"
+    );
     let none = open(r#"{"models":{}}"#);
     assert!(none.claims.is_empty(), "no model claims nothing");
 
-    assert_eq!(none.refresh(TWO, 2), claims(&[SYSTEMONE]));
+    assert_eq!(none.refresh(TWO, 2), claims(&[SYSTEMONE, CLASSIFY]));
     assert!(none.refresh("{}", 3).is_empty());
 }
 
@@ -163,7 +169,7 @@ fn upstream_model_is_spliced_into_the_top_level_model() {
 
 /// One unit served over [`ONE`]: its ATTEMPT, the caller's body, and the far end's whole answer,
 /// `status` with `answer`.
-fn answered(status: u32, answer: &[u8]) -> door_harness::Answered {
+fn answered(status: u32, answer: &[u8]) -> checks::Answered {
     let door = open(ONE);
     assert_eq!(door.arrive(1, br#"{"state":{}}"#).outcome, Outcome::Ready);
     let mut bufs = Bufs::new(1 << 16);
@@ -205,7 +211,7 @@ fn class(name: &str) -> u32 {
 }
 
 /// `(class, amount)` of every count an answer bills, each REPORTED or the plane's FLOOR.
-fn counts(a: &door_harness::Answered) -> Vec<(u32, u64)> {
+fn counts(a: &checks::Answered) -> Vec<(u32, u64)> {
     assert!(
         a.units.iter().all(|(_, source, _)| {
             *source == busbar_contract::abi::plane::UNITS_REPORTED
@@ -286,13 +292,7 @@ fn a_success_with_an_unreadable_count_refuses_it_and_says_so() {
 /// One unit served over `settings` on `target` in `dialect`: its far end answers 200 with `head`,
 /// then its connection fails and the kernel hands `rest` as the answer's last piece, flagged
 /// `PIECE_CUT`.
-fn cut(
-    settings: &str,
-    target: &str,
-    dialect: u32,
-    head: &[u8],
-    rest: &[u8],
-) -> door_harness::Answered {
+fn cut(settings: &str, target: &str, dialect: u32, head: &[u8], rest: &[u8]) -> checks::Answered {
     let door = open_with(settings, &[("typesafe", "jev"), ("np", "nanojev")]);
     let body = br#"{"state":{}}"#;
     let arrived = door.arrive_on(1, "POST", target, body, &[]);
@@ -1049,7 +1049,7 @@ fn opaque_root_numbers_keep_the_single_model_default() {
 #[test]
 fn an_open_the_door_refuses_is_refused_with_its_reason() {
     assert_eq!(
-        door_harness::open_refused(r#"{"modles":{}}"#, &[("typesafe", "jev")]),
+        checks::open_refused(r#"{"modles":{}}"#, &[("typesafe", "jev")]),
         (
             Outcome::Refused,
             false,
@@ -1059,7 +1059,7 @@ fn an_open_the_door_refuses_is_refused_with_its_reason() {
         )
     );
     assert_eq!(
-        door_harness::open_refused(r#"{"models":{"m":{"provider":"elsewhere"}}}"#, &[]),
+        checks::open_refused(r#"{"models":{"m":{"provider":"elsewhere"}}}"#, &[]),
         (
             Outcome::Refused,
             false,

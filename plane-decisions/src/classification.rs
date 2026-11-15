@@ -205,26 +205,7 @@ impl Request {
                 if map.first() != Some(&b'{') || doc::distinct_keys(map) != Some(self.tiers.len()) {
                     return Err("incomplete probabilities");
                 }
-                let mut sum = 0.0;
-                let mut highest = 0.0_f64;
-                let mut selected = None;
-                for (at, tier) in self.tiers.iter().enumerate() {
-                    let p = doc::member(map, &tier.label)
-                        .and_then(probability)
-                        .ok_or("invalid probabilities")?;
-                    sum += p;
-                    highest = highest.max(p);
-                    if at == chosen {
-                        selected = Some(p);
-                    }
-                }
-                if (sum - 1.0_f64).abs() > 1e-6 {
-                    return Err("unnormalized probabilities");
-                }
-                let selected = selected.ok_or("missing selected probability")?;
-                if highest > selected {
-                    return Err("choice contradicts probabilities");
-                }
+                agreeing(&self.tiers, chosen, map)?;
                 Some(map)
             }
         };
@@ -268,6 +249,33 @@ fn only_element(array: &[u8]) -> Option<&[u8]> {
     let mut elems = doc::Elems::new(array)?;
     let first = elems.next()?;
     elems.next().is_none().then_some(first)
+}
+
+/// Whether the answer's probabilities `map` (one key per tier, already counted) agree with the
+/// request's `tiers` and the `chosen` one: every tier has a probability, they sum to one, and none
+/// is above the chosen tier's. The walk is over this request's own tiers, never over state.
+fn agreeing(tiers: &[Tier], chosen: usize, map: &[u8]) -> Result<(), &'static str> {
+    let mut sum = 0.0;
+    let mut highest = 0.0_f64;
+    let mut selected = None;
+    for (at, tier) in tiers.iter().enumerate() {
+        let p = doc::member(map, &tier.label)
+            .and_then(probability)
+            .ok_or("invalid probabilities")?;
+        sum += p;
+        highest = highest.max(p);
+        if at == chosen {
+            selected = Some(p);
+        }
+    }
+    if (sum - 1.0_f64).abs() > 1e-6 {
+        return Err("unnormalized probabilities");
+    }
+    let selected = selected.ok_or("missing selected probability")?;
+    if highest > selected {
+        return Err("choice contradicts probabilities");
+    }
+    Ok(())
 }
 
 /// `value`, a number, as a probability: finite, from 0 to 1.

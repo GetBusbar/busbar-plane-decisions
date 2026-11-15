@@ -3,12 +3,8 @@
 
 //! Hook projection exercised through the plane door ABI.
 
-#![allow(unsafe_code)]
-
-mod door_harness;
-
+use crate::door_harness::{open, open_with, Bufs, Given};
 use busbar_contract::abi::mechanism::call::Outcome;
-use door_harness::{open, open_with, Bufs, Given};
 
 const SYSTEMONE: &str = "/v1/systemone";
 const TWO: &str = r#"{"models":{"a":{"provider":"typesafe"},"b":{"provider":"typesafe"}}}"#;
