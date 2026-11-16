@@ -310,6 +310,45 @@ mod tests {
         r.provider_body(dialect, upstream, &mut out);
         out
     }
+    /// `value` as the document writer spells it (`doc`: members in name order, the way
+    /// `serde_json::Value` spelled them). A sonic-rs object keeps no member order of its own, so
+    /// its `to_vec` cannot be the oracle.
+    fn spelled(value: &Value) -> Vec<u8> {
+        fn spell(value: &Value, out: &mut Vec<u8>) {
+            if let Some(object) = value.as_object() {
+                let mut members: Vec<(&str, &Value)> = object.iter().collect();
+                members.sort_by(|a, b| a.0.cmp(b.0));
+                out.push(b'{');
+                for (at, (name, member)) in members.into_iter().enumerate() {
+                    if at != 0 {
+                        out.push(b',');
+                    }
+                    sonic_rs::to_writer(&mut *out, name).unwrap();
+                    out.push(b':');
+                    spell(member, out);
+                }
+                out.push(b'}');
+            } else if let Some(array) = value.as_array() {
+                out.push(b'[');
+                for (at, element) in array.iter().enumerate() {
+                    if at != 0 {
+                        out.push(b',');
+                    }
+                    spell(element, out);
+                }
+                out.push(b']');
+            } else {
+                sonic_rs::to_writer(&mut *out, value).unwrap();
+            }
+        }
+        let mut out = Vec::new();
+        spell(value, &mut out);
+        out
+    }
+    /// [`spelled`], as the text a JSON string carries.
+    fn spelled_text(value: &Value) -> String {
+        String::from_utf8(spelled(value)).unwrap()
+    }
     #[test]
     fn classification_preserves_absent_confidence_and_validates_probabilities() {
         let r = request();
@@ -356,21 +395,21 @@ mod tests {
     fn classification_bytes_are_the_documents_serialization() {
         let r = request();
         let criteria = json!({
-            "easy": json!({"description":"simple","examples":[]}).to_string(),
-            "hard": json!({"description":"complex","examples":[]}).to_string(),
+            "easy": spelled_text(&json!({"description":"simple","examples":[]})),
+            "hard": spelled_text(&json!({"description":"complex","examples":[]})),
         });
         let questions =
             json!({"complexity":{"type":"choice","instructions":INSTRUCTIONS,"criteria":criteria}});
         let state = json!([{"role":"user","text":"hello"}]);
         assert_eq!(
             provider_body(&r, 0, Some("pinned")),
-            sonic_rs::to_vec(&json!({"model":"pinned","state":state,"questions":questions}))
-                .unwrap()
+            spelled(&json!({"model":"pinned","state":state,"questions":questions}))
         );
         assert_eq!(
             provider_body(&r, 1, None),
-            sonic_rs::to_vec(&json!({"states":[{"id":"complexity","state":state.to_string(),"questions":questions}]}))
-                .unwrap()
+            spelled(
+                &json!({"states":[{"id":"complexity","state":spelled_text(&state),"questions":questions}]})
+            )
         );
         let answer = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","confidence":1E0,"probabilities":{"hard":0.1e0,"easy":9E-1}}}}"#;
         assert_eq!(
