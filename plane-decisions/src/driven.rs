@@ -557,7 +557,6 @@ pub fn valid(body: &[u8]) -> bool {
 
 /// Whether `span`, one string with its quotes, decodes: every escape
 /// whole and every surrogate paired.
-#[cfg(test)]
 fn string_decodes(span: &[u8]) -> bool {
     sonic_rs::from_slice::<String>(span).is_ok()
 }
