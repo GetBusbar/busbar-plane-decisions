@@ -297,7 +297,7 @@ fn probability(value: &[u8]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonic_rs::{json, JsonValueTrait, Value};
+    use sonic_rs::{json, JsonContainerTrait, JsonValueTrait, Value};
     fn request() -> Request {
         Request::parse(br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#).unwrap()
     }

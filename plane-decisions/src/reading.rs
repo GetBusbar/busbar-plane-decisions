@@ -162,9 +162,9 @@ pub struct FarEndReading {
     scalar_len: usize,
     scalar_of: Option<Slot>,
     /// `/error`: absent (`None`), `null` (`Some(false)`), or there (`Some(true)`).
-    error: Option<bool>,
+    pub(crate) error: Option<bool>,
     /// The counts, in the dialect's [`Usage::counted`] order.
-    members: [Member; 3],
+    pub(crate) members: [Member; 3],
     /// The dialect the answer is in ([`USAGE`]'s index).
     dialect: u32,
     /// The answer's first significant byte was read, and it opened an object: an answer whose
@@ -240,7 +240,7 @@ impl FarEndReading {
     }
 
     /// The scalar being read, ended.
-    fn end_scalar(&mut self) {
+    pub(crate) fn end_scalar(&mut self) {
         let Some(slot) = self.scalar_of.take() else {
             return;
         };
@@ -334,7 +334,7 @@ impl FarEndReading {
     }
 
     /// One byte of the answer.
-    fn byte(&mut self, b: u8) {
+    pub(crate) fn byte(&mut self, b: u8) {
         if self.rooted && self.root_object && self.depth == 0 {
             return;
         }
@@ -412,7 +412,7 @@ impl FarEndReading {
     }
 
     /// The reading as the answer stands: a scalar the answer ended in is read as it is.
-    fn settled(&self) -> (Option<bool>, [Member; 3]) {
+    pub(crate) fn settled(&self) -> (Option<bool>, [Member; 3]) {
         // Only the scalar's ending is applied, to copies of the two fields it touches: the whole
         // reading is not cloned for each of the last piece's several asks.
         match self.scalar_of {
@@ -584,7 +584,7 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
 }
 
 /// Preserve the whole-unit ABI for integral quantities; fractional ones declare micro-units.
-fn reported(class: u32, count: Count) -> Units {
+pub(crate) fn reported(class: u32, count: Count) -> Units {
     let micros = count.micros();
     let (source, amount) = if micros % 1_000_000 == 0 {
         (Source::Reported, micros / 1_000_000)

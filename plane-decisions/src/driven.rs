@@ -10,7 +10,9 @@ use crate::doc::{self, Scratch, Unescaped};
 use crate::spans::exceeds_max_depth;
 use std::borrow::Cow;
 
-pub use crate::reading::{count, Count, Counts, FarEndReading, Source, Units, UnreadableUsage};
+#[cfg(test)]
+use crate::reading::{count, Units};
+pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 
 /// The plane's static facts, as data.
 pub mod tail {
