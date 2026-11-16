@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn route_ids_are_unique_and_nonzero() {
         let mut ids: Vec<u32> = tail::ROUTES.iter().map(|r| r.0).collect();
-        ids.sort_unstable();
+        ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), tail::ROUTES.len());
         assert!(!ids.contains(&0));
