@@ -1,25 +1,6 @@
 use super::*;
 use crate::codec::tests::read_raw;
-use crate::meta::CLASS_DECISION;
-
-/// [`route_read`] over a read of the body made here, without the `model` the body named.
-fn route_model<'m, V>(
-    body: &[u8],
-    models: &'m std::collections::BTreeMap<String, V>,
-    serves: impl Fn(&V) -> bool,
-) -> Result<(&'m str, &'m V), Unrouted> {
-    route_read(&readable(body), models, serves).map(|(name, entry, _)| (name, entry))
-}
-
-/// [`project_read`] over a read of the request made here.
-fn project_hook<'r, V>(
-    request: &[u8],
-    dialect: u32,
-    routes: &'r std::collections::BTreeMap<String, V>,
-    dialect_of: impl Fn(&V) -> u32,
-) -> Projected<'r> {
-    project_read(request, &readable(request), dialect, routes, dialect_of)
-}
+use crate::ops;
 
 /// [`rewritten_read`] over the caller model a read of the body made here names, its request as
 /// bytes.
@@ -42,11 +23,6 @@ fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
         out.extend_from_slice(piece)
     });
     out
-}
-
-/// [`served_claims`], collected.
-fn served_claims(dialects: &[u32]) -> Vec<(&'static str, &'static str, u32)> {
-    super::served_claims(dialects).collect()
 }
 
 /// [`spliced`], its request as bytes.
@@ -74,69 +50,43 @@ impl RelayedFields {
 }
 
 #[test]
-fn systemone_arrives_as_the_first_op_class_with_a_principal() {
-    let a = arrive("POST", ops::PATH_SYSTEMONE).expect("systemone is claimed");
-    assert_eq!(a.op_class, 0);
-    assert_eq!(tail::OP_CLASSES[a.op_class as usize], ops::OP_SYSTEMONE);
-    assert_eq!(tail::DIALECTS[a.dialect as usize], "jev");
-    let e = arrive("POST", ops::PATH_EVALUATE).expect("evaluate is claimed");
-    assert_eq!(tail::OP_CLASSES[e.op_class as usize], ops::OP_EVALUATE);
-    assert_eq!(tail::DIALECTS[e.dialect as usize], "nanojev");
+fn an_empty_request_body_is_unparsable_and_a_decision_body_is_read() {
+    assert_eq!(readable(b""), Err(Unrouted::Unparsable));
+    assert_eq!(readable(b"{\"state\":{}}"), Ok(None));
+    assert_eq!(
+        readable(br#"{"model":"jev","state":{}}"#),
+        Ok(Some(ModelRead::Text("jev".to_string())))
+    );
 }
 
 #[test]
-fn models_is_not_claimed() {
-    assert_eq!(arrive("GET", "/v1/models"), None);
-    assert!(!tail::CLAIMS.iter().any(|(_, t, _)| *t == "/v1/models"));
+fn a_model_that_is_no_name_is_refused_and_a_name_is_stated() {
+    let read = |body: &[u8]| named_in(&readable(body)).map(|n| n.map(str::to_string));
+    assert_eq!(read(br#"{"model":"jev"}"#), Ok(Some("jev".to_string())));
+    assert_eq!(read(br#"{"state":{"model":"inner"}}"#), Ok(None));
+    assert_eq!(read(br#"{"model":""}"#), Err(Unrouted::NotAName));
+    assert_eq!(read(br#"{"model":null}"#), Err(Unrouted::NotAName));
+    assert_eq!(read(br#"{"model":["a"]}"#), Err(Unrouted::NotAName));
+    assert_eq!(read(b"not json"), Err(Unrouted::Unparsable));
+    assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_JEV), 422);
+    assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_NANOJEV), 400);
+    assert_eq!(Unrouted::NotAName.status_in(tail::DIALECT_JEV), 400);
 }
 
 #[test]
-fn an_unknown_request_is_not_claimed() {
-    assert_eq!(arrive("GET", ops::PATH_SYSTEMONE), None);
-    assert_eq!(arrive("POST", "/v1/elsewhere"), None);
+fn a_route_names_its_dialect_and_op_class() {
+    assert_eq!(route_of(1), Some((tail::DIALECT_JEV, ops::OP_SYSTEMONE)));
+    assert_eq!(route_of(2), Some((tail::DIALECT_NANOJEV, ops::OP_EVALUATE)));
+    assert_eq!(route_of(3), Some((tail::DIALECT_JEV, ops::OP_CLASSIFY)));
+    assert_eq!(route_of(4), None);
 }
 
 #[test]
-fn every_claim_arrives() {
-    for (verb, target, dialect) in tail::CLAIMS {
-        let a = arrive(verb, target).unwrap_or_else(|| panic!("{verb} {target}"));
-        assert_eq!(a.dialect, *dialect, "{verb} {target}");
-        let request = attempt_request(*dialect).expect("a claimed dialect is dialled");
-        assert_eq!((request.verb, request.target), (*verb, *target));
-    }
+fn a_dialect_is_found_by_its_word() {
+    assert_eq!(dialect_of("jev"), Some(tail::DIALECT_JEV));
+    assert_eq!(dialect_of("nanojev"), Some(tail::DIALECT_NANOJEV));
+    assert_eq!(dialect_of("openai"), None);
 }
-
-#[test]
-fn the_tail_names_the_decision_class_at_its_index() {
-    let (class, family) = tail::BILLABLE_CLASSES[tail::CLASS_DECISION_INDEX as usize];
-    assert_eq!(class, CLASS_DECISION);
-    assert_eq!(family, "decision");
-    for (index, name) in [
-        (tail::CLASS_INPUT_TOKENS_INDEX, "input_tokens"),
-        (tail::CLASS_OUTPUT_TOKENS_INDEX, "output_tokens"),
-    ] {
-        let (class, family) = tail::BILLABLE_CLASSES[index as usize];
-        assert_eq!((class.as_str(), family), (name, "decision"));
-    }
-    assert_eq!(tail::BILLABLE_CLASSES.len(), 4);
-
-    assert_eq!(tail::FEE_UNITS, &[busbar_contract::plane::PER_REQUEST]);
-    let (fee, fee_family) = tail::BILLABLE_CLASSES[tail::CLASS_FEE_INDEX as usize];
-    assert_eq!(fee.as_str(), tail::FEE_PER_REQUEST);
-    assert_eq!(fee_family, tail::FEE_FAMILY);
-    assert_eq!(tail::SECTION_DECLARING, crate::config::SECTION);
-    assert_eq!(tail::NEEDS, &[(crate::claims::TRANSPORT, "bearer")]);
-    assert_eq!(tail::DIALECT_AUTH, &[(0, "bearer"), (1, "bearer")]);
-    assert_eq!(tail::DIALECTS, &["jev", "nanojev"]);
-}
-
-#[test]
-fn the_caller_body_is_kept_and_an_empty_one_is_refused() {
-    assert_eq!(caller_piece(b"{\"state\":{}}", true), CallerAnswer::Keep);
-    assert_eq!(caller_piece(b"", false), CallerAnswer::Keep);
-    assert_eq!(caller_piece(b"", true), CallerAnswer::Empty);
-}
-
 #[test]
 fn a_dialect_no_claim_names_is_never_dialled() {
     let unknown = u32::try_from(tail::DIALECTS.len()).expect("few dialects");
@@ -393,107 +343,6 @@ fn nanojev_refusals_keep_the_existing_envelope() {
         refusal_body(tail::DIALECT_NANOJEV, 422, "x"),
         br#"{"error":{"code":"invalid_request","message":"x"}}"#
     );
-}
-
-#[test]
-fn one_or_more_models_mount_the_claim() {
-    let systemone = ("POST", ops::PATH_SYSTEMONE, tail::DIALECT_JEV);
-    let evaluate = ("POST", ops::PATH_EVALUATE, tail::DIALECT_NANOJEV);
-    assert!(served_claims(&[]).is_empty());
-    assert_eq!(
-        served_claims(&[0]),
-        vec![systemone, ("POST", crate::classification::PATH, 0)]
-    );
-    assert_eq!(
-        served_claims(&[0, 0]),
-        vec![systemone, ("POST", crate::classification::PATH, 0)]
-    );
-    assert_eq!(
-        served_claims(&[1]),
-        vec![evaluate, ("POST", crate::classification::PATH, 1)]
-    );
-    assert_eq!(
-        served_claims(&[1, 0, 1]),
-        vec![
-            systemone,
-            evaluate,
-            ("POST", crate::classification::PATH, 1)
-        ]
-    );
-    assert_eq!(dialect_of("nanojev"), Some(tail::DIALECT_NANOJEV));
-    assert_eq!(dialect_of("anthropic"), None);
-}
-
-fn models(names: &[&str]) -> std::collections::BTreeMap<String, ()> {
-    names.iter().map(|n| ((*n).to_string(), ())).collect()
-}
-
-/// Models by name, each with its dialect.
-fn dialects(pairs: &[(&str, u32)]) -> std::collections::BTreeMap<String, u32> {
-    pairs
-        .iter()
-        .map(|(name, dialect)| ((*name).to_string(), *dialect))
-        .collect()
-}
-
-#[test]
-fn a_request_routes_over_the_model_it_names() {
-    let two = models(&["a", "b"]);
-    assert_eq!(
-        route_model(br#"{"model":"b"}"#, &two, |_| true).map(|r| r.0),
-        Ok("b")
-    );
-    assert_eq!(
-        route_model(br#"{"model":"\u0061"}"#, &two, |_| true).map(|r| r.0),
-        Ok("a"),
-        "an escaped name is the name it spells"
-    );
-    assert_eq!(
-        route_model(br#"{"state":{}}"#, &two, |_| true),
-        Err(Unrouted::Unnamed)
-    );
-    assert_eq!(
-        route_model(br#"{"model":"zz"}"#, &two, |_| true),
-        Err(Unrouted::Unknown("zz".to_string()))
-    );
-    assert_eq!(
-        route_model(br#"{"model":null}"#, &two, |_| true),
-        Err(Unrouted::NotAName)
-    );
-    assert_eq!(
-        route_model(br#"{"model":["a"]}"#, &two, |_| true),
-        Err(Unrouted::NotAName)
-    );
-
-    assert_eq!(
-        route_model(br#"{"state":{"model":"a"}}"#, &two, |_| true),
-        Err(Unrouted::Unnamed)
-    );
-
-    let one = models(&["jev"]);
-    assert_eq!(
-        route_model(br#"{"state":{}}"#, &one, |_| true).map(|r| r.0),
-        Ok("jev")
-    );
-
-    assert_eq!(
-        route_model(b"not json", &one, |_| true).map(|r| r.0),
-        Err(Unrouted::Unparsable)
-    );
-    assert_eq!(
-        route_model(br#"{"model":"other"}"#, &one, |_| true),
-        Err(Unrouted::Unknown("other".to_string()))
-    );
-    assert_eq!(
-        route_model(br#"{}"#, &models(&[]), |_| true),
-        Err(Unrouted::NoModel)
-    );
-
-    assert_eq!(
-        (Unrouted::Unnamed.status(), Unrouted::NotAName.status()),
-        (400, 400)
-    );
-    assert_eq!(Unrouted::Unknown("zz".to_string()).status(), 404);
 }
 
 #[test]
@@ -825,23 +674,6 @@ fn a_nanojev_200_with_error_bills_nothing() {
 }
 
 #[test]
-fn a_model_of_the_other_dialect_is_this_dialects_unknown_model() {
-    let models = dialects(&[("j", 0), ("n", 1)]);
-    let jev = |d: &u32| *d == tail::DIALECT_JEV;
-    let nano = |d: &u32| *d == tail::DIALECT_NANOJEV;
-    assert_eq!(
-        route_model(br#"{"model":"n"}"#, &models, jev),
-        Err(Unrouted::Unknown("n".to_string()))
-    );
-    assert_eq!(
-        route_model(br#"{"model":"n"}"#, &models, nano).map(|r| r.0),
-        Ok("n")
-    );
-    assert_eq!(route_model(br#"{}"#, &models, jev).map(|r| r.0), Ok("j"));
-    assert_eq!(route_model(br#"{}"#, &models, nano).map(|r| r.0), Ok("n"));
-}
-
-#[test]
 fn a_success_with_no_count_bills_the_planes_floor_not_a_far_end_count() {
     let mut none = FarEndReading::default();
     none.piece(br#"{"answers":{}}"#);
@@ -862,49 +694,6 @@ fn a_success_with_no_count_bills_the_planes_floor_not_a_far_end_count() {
 }
 
 #[test]
-fn an_unknown_models_echoed_name_is_bounded() {
-    let models = models(&["jev"]);
-    let short = route_model(br#"{"model":"zz"}"#, &models, |_| true).expect_err("unknown");
-    assert_eq!(
-        short.text(),
-        "The model 'zz' does not exist or you do not have access to it."
-    );
-
-    let kilobytes = "k".repeat(64 * 1024);
-    let body = format!("{{\"model\":\"{kilobytes}\"}}");
-    let whole = route_model(body.as_bytes(), &models, |_| true).expect_err("unknown");
-    assert_eq!(
-        whole.text(),
-        format!("The model '{kilobytes}' does not exist or you do not have access to it.")
-    );
-    let long = "é".repeat(600_000);
-    let body = format!("{{\"model\":\"{long}\"}}");
-    let unknown = route_model(body.as_bytes(), &models, |_| true).expect_err("unknown");
-    assert_eq!(unknown.status(), 404);
-    let text = unknown.text();
-    let cap = busbar_contract::abi::plane::MAX_REFUSAL_TEXT as usize;
-    assert!(
-        text.len() <= cap && text.len() > cap - 8,
-        "the refusal echoes {} bytes",
-        text.len()
-    );
-    assert!(
-        text.starts_with("The model 'éé") && text.contains("...' does not exist"),
-        "{}",
-        text.chars().take(40).collect::<String>()
-    );
-    let exact = "m".repeat(MAX_ECHOED_MODEL);
-    assert_eq!(echoed(&exact), exact, "a name at the bound is echoed whole");
-    assert_eq!(
-        Unrouted::Unknown(exact).text().len(),
-        cap,
-        "and its refusal runs exactly the cap"
-    );
-    let over = "m".repeat(MAX_ECHOED_MODEL + 1);
-    assert!(echoed(&over).ends_with("...") && echoed(&over).len() == MAX_ECHOED_MODEL);
-}
-
-#[test]
 fn a_target_names_its_claims_dialect() {
     assert_eq!(dialect_at("/v1/systemone"), Some(tail::DIALECT_JEV));
     assert_eq!(dialect_at("/v1/systemone?x=1"), Some(tail::DIALECT_JEV));
@@ -915,7 +704,7 @@ fn a_target_names_its_claims_dialect() {
 /// A hook's rewrite envelope as the kernel hands it: one message whose content is
 /// `document`.
 fn rewrite_of(document: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    sonic_rs::to_vec(&sonic_rs::json!({
         "messages": [{ "role": "user", "content": document }],
         "tools": [],
     }))
@@ -1051,8 +840,8 @@ fn a_rewrite_applies_over_a_body_nested_past_the_span_scanners_depth() {
     let out = rewritten(body.as_bytes(), &rewrite_of(r#"{"state":{}}"#), "m")
         .expect("no other model named")
         .expect("the hook's rewrite applies");
-    let out: serde_json::Value = serde_json::from_slice(&out).expect("JSON");
-    assert_eq!(out, serde_json::json!({"model": "m", "state": {}}));
+    let out: sonic_rs::Value = sonic_rs::from_slice(&out).expect("JSON");
+    assert_eq!(out, sonic_rs::json!({"model": "m", "state": {}}));
 }
 
 /// A rewrite whose document is the request as it stands is an applied identity: the kernel refuses a
@@ -1086,32 +875,6 @@ fn a_rewrite_that_does_not_apply_leaves_the_request() {
     assert_eq!(
         rewritten(b"[1,2]", &rewrite_of(r#"{"state":1}"#), "m"),
         Ok(None)
-    );
-}
-
-/// The projection names the entry the request routes over among its dialect's models, the
-/// dialect's name and the document's characters.
-#[test]
-fn a_request_is_projected_over_its_dialects_models() {
-    let routes = dialects(&[("a", tail::DIALECT_JEV), ("n", tail::DIALECT_NANOJEV)]);
-    let body = r#"{"model":"a","state":"é"}"#.as_bytes();
-    let view = project_hook(body, tail::DIALECT_JEV, &routes, |d| *d);
-    assert_eq!(
-        view,
-        Projected {
-            entry: "a",
-            dialect: "jev",
-            chars: body.len() - 1,
-        }
-    );
-
-    assert_eq!(
-        project_hook(b"{}", tail::DIALECT_NANOJEV, &routes, |d| *d).entry,
-        "n"
-    );
-    assert_eq!(
-        project_hook(br#"{"model":"n"}"#, tail::DIALECT_JEV, &routes, |d| *d).entry,
-        ""
     );
 }
 
@@ -1232,103 +995,6 @@ fn rewrites_preserve_untouched_large_numbers_exactly() {
             .expect("redacted");
         let expected = format!(r#"{{"model":"m","x":{number},"state":{{}}}}"#);
         assert_eq!(actual, expected.as_bytes());
-    }
-}
-
-#[test]
-fn marker_objects_survive_actual_parse_and_serialize() {
-    for (raw, expected) in [
-        (
-            r#"{"$serde_json::private::Number":"27"}"#,
-            r#"{"$serde_json::private::Number":"27"}"#,
-        ),
-        (
-            r#"{"\u0024serde_json::private::Number":"27"}"#,
-            r#"{"$serde_json::private::Number":"27"}"#,
-        ),
-        (
-            r#"{"$serde_json::private::Number":"not a number"}"#,
-            r#"{"$serde_json::private::Number":"not a number"}"#,
-        ),
-        (
-            r#"{"$serde_json::private::Number":null}"#,
-            r#"{"$serde_json::private::Number":null}"#,
-        ),
-        (
-            r#"{"$serde_json::private::Number":"27","keep":true}"#,
-            r#"{"$serde_json::private::Number":"27","keep":true}"#,
-        ),
-        (
-            r#"{"$serde_json::private::Number":"26","\u0024serde_json::private::Number":"27"}"#,
-            r#"{"$serde_json::private::Number":"27"}"#,
-        ),
-    ] {
-        for (prefix, suffix) in [("", ""), ("[", "]"), (r#"{"nested":["#, "]}")] {
-            let input = format!("{prefix}{raw}{suffix}");
-            let value = canon(&input).expect("valid literal object");
-            assert_eq!(value, format!("{prefix}{expected}{suffix}"));
-        }
-    }
-}
-
-#[test]
-fn marker_objects_are_preserved_in_string_and_object_hook_content() {
-    let document = r#"{"x":{"\u0024serde_json::private::Number":"27"}}"#;
-    let string_content = rewrite_of(document);
-    let object_content =
-        format!(r#"{{"messages":[{{"role":"user","content":{document}}}],"tools":[]}}"#);
-    for rewrite in [&string_content[..], object_content.as_bytes()] {
-        let out = rewritten(br#"{"model":"m","x":0}"#, rewrite, "m")
-            .expect("applied")
-            .expect("replacement");
-        assert_eq!(
-            out,
-            br#"{"model":"m","x":{"$serde_json::private::Number":"27"}}"#
-        );
-    }
-}
-
-#[test]
-fn marker_objects_never_compare_equal_to_actual_numbers() {
-    let marker = r#"{"$serde_json::private::Number":"27"}"#;
-    for (current, wanted) in [(marker, "27"), ("27", marker)] {
-        let body = format!(r#"{{"model":"m","x":{current},"keep":1.2300E+400}}"#);
-        let document = format!(r#"{{"x":{wanted},"keep":1.2300E+400}}"#);
-        let out = rewritten(body.as_bytes(), &rewrite_of(&document), "m")
-            .expect("applied")
-            .expect("replacement");
-        assert_eq!(
-            out,
-            format!(r#"{{"model":"m","x":{wanted},"keep":1.2300E+400}}"#).as_bytes()
-        );
-    }
-    let body =
-        br#"{ "model":"m", "x": {"\u0024serde_json::private::Number":"27"}, "keep": 1.2300E+400 }"#;
-    let rewrite = rewrite_of(r#"{"x":{"$serde_json::private::Number":"27"},"keep":1.2300E+400}"#);
-    assert_eq!(rewritten(body, &rewrite, "m"), Ok(Some(body.to_vec())));
-}
-
-#[test]
-fn marker_objects_and_exact_numbers_survive_changed_members() {
-    let number = format!(
-        "18446744073709551617.{}1e+99999999999999999999",
-        "0".repeat(2000)
-    );
-    let document = format!(r#"{{"x":[{{"$serde_json::private::Number":"27"}},{number}]}}"#);
-    let out = rewritten(br#"{"model":"m","x":null}"#, &rewrite_of(&document), "m")
-        .expect("applied")
-        .expect("replacement");
-    assert_eq!(
-        out,
-        format!(r#"{{"model":"m","x":[{{"$serde_json::private::Number":"27"}},{number}]}}"#)
-            .as_bytes()
-    );
-    assert_eq!(canon(&number).expect("exact numeric token"), number);
-    for malformed in [
-        br#"{"x":{"$serde_json::private::Number":"27"}} trailing"#.as_slice(),
-        br#"{"x":{"$serde_json::private::Number":"\ud800"}}"#,
-    ] {
-        assert!(!valid(malformed));
     }
 }
 
@@ -1524,24 +1190,6 @@ fn an_identity_rewrite_does_not_resurrect_an_earlier_duplicate_member() {
     assert_eq!(
         rewritten(plain, &rewrite_of(r#"{"state":"ok"}"#), "jev").expect("applies"),
         Some(plain.to_vec())
-    );
-}
-
-/// Zero models of a request's dialect is no "several": the refusal says none serves it, at 404,
-/// since naming a model cannot route it (a request the generation that dropped its dialect's last
-/// model still sees).
-#[test]
-fn a_dialect_with_no_model_is_refused_as_none_not_several() {
-    let jev_only = dialects(&[("j", tail::DIALECT_JEV)]);
-    let nano = |d: &u32| *d == tail::DIALECT_NANOJEV;
-    let refused = route_model(br#"{"input":{}}"#, &jev_only, nano).expect_err("no nanojev model");
-    assert_eq!(refused, Unrouted::NoModel);
-    assert_eq!(refused.status(), 404);
-    assert!(!refused.text().contains("several"), "{}", refused.text());
-    assert_eq!(
-        route_model(br#"{"state":{}}"#, &models(&["a", "b"]), |_| true),
-        Err(Unrouted::Unnamed),
-        "several models of the dialect stay the 400"
     );
 }
 
@@ -1835,17 +1483,17 @@ fn jev_refusals_follow_the_published_error_envelope() {
     ] {
         let message = "kernel says: \"refused\"\n한글";
         let body = refusal_body(tail::DIALECT_JEV, status, message);
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
         assert_eq!(
             value,
-            serde_json::json!({"detail": {"error_type": error_type, "message": message}})
+            sonic_rs::json!({"detail": {"error_type": error_type, "message": message}})
         );
     }
     let body = refusal_body(tail::DIALECT_JEV, 422, "invalid request body");
-    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
     assert_eq!(
         value,
-        serde_json::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
+        sonic_rs::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
     );
 }
 

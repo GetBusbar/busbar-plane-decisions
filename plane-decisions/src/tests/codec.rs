@@ -1,12 +1,13 @@
 use super::*;
 
-/// The raw bytes at one declared pointer of a body: the crate's tests' reference reader (the door
+/// The raw bytes at one declared pointer of a body: the crate's tests' reference reader (the plane
 /// reads the far end's answer in one pass instead).
 pub(crate) fn read_raw<'u>(body: &'u [u8], pointer: &str) -> Option<&'u [u8]> {
-    match busbar_contract::spans::resolve_pointer(body, pointer) {
-        busbar_contract::spans::Resolved::Found(span) => body.get(span.start..span.end),
-        _ => None,
+    let mut at = crate::doc::trimmed(body)?;
+    for key in pointer.split('/').skip(1) {
+        at = crate::doc::member(at, key)?;
     }
+    Some(at)
 }
 
 const SUCCESS: &[u8] =
