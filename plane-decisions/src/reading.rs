@@ -65,7 +65,7 @@ pub type Counts = [Option<Units>; 4];
 
 /// A usage member as the answer states it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Member {
+pub(crate) enum Member {
     /// The answer has no such member.
     #[default]
     Absent,
