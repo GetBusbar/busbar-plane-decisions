@@ -56,8 +56,9 @@ fn the_error_body_is_the_dialects_shape() {
     );
     let message = "a\\b\nline\u{1}ctl \"q\"";
     let body = error_body("not_found", message);
-    let parsed: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
-    assert_eq!(parsed["detail"]["message"], message);
+    use sonic_rs::JsonValueTrait;
+    let parsed: sonic_rs::Value = sonic_rs::from_slice(&body).expect("valid JSON");
+    assert_eq!(parsed["detail"]["message"].as_str(), Some(message));
 }
 
 /// [`put_error_body`], collected.

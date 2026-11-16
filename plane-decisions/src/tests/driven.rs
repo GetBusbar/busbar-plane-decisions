@@ -1,6 +1,7 @@
 use super::*;
 use crate::codec::tests::read_raw;
 use crate::ops;
+use crate::reading::reported;
 
 /// [`rewritten_read`] over the caller model a read of the body made here names, its request as
 /// bytes.
