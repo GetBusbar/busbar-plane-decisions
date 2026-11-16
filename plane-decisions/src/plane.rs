@@ -584,13 +584,16 @@ fn respond_local(out: &mut Out<'_>, dialect: u32, status: u16, text: &str) -> Re
         },
     )?;
     out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-    let mut full = false;
+    // The envelope goes out as ONE BODY record: `render`'s answer is RESPOND PAIR* BODY? (TRAILERS PAIR*)?
+    // END (busbar-plugin-abi kinds/plane.rs `render`; core's plane adapter faults a second BODY), so it is
+    // built whole in this thread's scratch first.
+    let mut scratch = doc::hold();
+    let body = &mut scratch.out;
+    body.clear();
     driven::refusal_body(dialect, status, text, &mut |piece: &[u8]| {
-        if !full && out.put(tag::BODY, piece).is_err() {
-            full = true;
-        }
+        body.extend_from_slice(piece);
     });
-    if full {
+    if out.put(tag::BODY, body).is_err() {
         return Err(Fail::failed(failed::F_LIMIT));
     }
     out.put(tag::END, &[])?;
