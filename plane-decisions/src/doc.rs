@@ -3,7 +3,7 @@
 //! spells it (members in name order, the last of a repeated name, strings re-escaped, an exponent
 //! as `e`, a sign and digits). No document tree is built.
 
-use busbar_contract::spans::{scan, value_end};
+use crate::spans::{scan, value_end};
 use std::cell::RefCell;
 
 /// Where a writer sends its bytes, a piece at a time.

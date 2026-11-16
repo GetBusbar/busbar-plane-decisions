@@ -6,28 +6,30 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "First-party signed kind:plane plugin cdylib: the decisions plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
+description = "First-party signed kind:plane plugin cdylib: the decisions plane (`module: decisions`), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
 
 [lints]
 workspace = true
 
 [lib]
-# cdylib: the DROPPED-IN door (a signed tarball in `plugins/`), exporting `busbar_plugin_door`.
-# rlib: what `cargo test` links, and what makes `cargo test` emit the cdylib the conformance test
-# loads (a cdylib-only package builds a trivial test harness and never produces the library).
+# cdylib: the DROPPED-IN image (a signed tarball in `plugins/`). rlib: required so the test run emits the
+# cdylib artifact the suites open through admit (`BUSBAR_PLUGIN_CDYLIB`).
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# THE DROPPED-IN ENTRY: `export!` emits the one C symbol `busbar_plugin`, and ONLY the dropped-in cdylib may
+# export it (a busbar build that links this crate as a row must carry no entry symbol). OFF by default; CI's
+# release step builds the artifact with `--features dropped-in`.
+dropped-in = []
+
 [dependencies]
-# THE LOGIC, same repo: its `door`, the crate's one public item, is the door this image exports.
-# A busbar build that LINKS the plane names the logic crate, which exports no symbol.
+# THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-plane-decisions = { path = "../plane-decisions" }
-busbar-contract = { workspace = true }
+# `export!`, the macro that emits the image's one symbol. Same pin as the logic crate's.
+busbar-plugin-abi = { workspace = true }
 
 [dev-dependencies]
-busbar-contract = { workspace = true, features = ["test-seal"] }
-# The conformance test loads the linked door and dlopens the built cdylib over busbar's REAL loader:
-# dev-only, never in the shipped artifact. Ordinary tests assert this product's behavior.
-busbar-plugin-loader = { workspace = true, features = ["test-support"] }
-
-[package.metadata.busbar.test-artifacts]
-cdylib = ["BUSBAR_TEST_DECISIONS_CDYLIB"]
+# The suites open this crate's own cdylib WITH the entry on.
+busbar-plane-decisions-plugin = { path = ".", features = ["dropped-in"] }
+# The safe test host and the conformance suites; the only busbar dev-dependency (IF §15.1b).
+busbar-plugin-test = { workspace = true }

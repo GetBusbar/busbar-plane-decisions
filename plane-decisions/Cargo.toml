@@ -1,5 +1,4 @@
-# busbar-plane-decisions: the decisions plane. Its door (`plane_door::door`) over the jev and
-# nanojev dialects; the cdylib twin `busbar-plane-decisions-plugin` exports the same door.
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "busbar-plane-decisions"
 version = "1.6.0"
@@ -7,48 +6,35 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The decisions plane for busbar: the plugin contract's plane kind over the jev and nanojev dialects (byte-identity passthrough of the caller's body)."
-# THE ROOT CELLS' ADDRESS: `build.rs` states `cells=<this crate>/tests/root/mod.rs` under this
-# `links` name, and the composition root's `build.rs` reads it as `DEP_BUSBAR_DOOR_CELLS_<CRATE>_CELLS`
-# (the same for a path dependency and a pinned one), so the root compiles this plane's own root cells
-# without naming this crate or resolving its checkout. Links no native library.
-links = "busbar-door-cells-busbar-plane-decisions"
-
-[package.metadata.busbar]
-build-script = "publishes the cells and black-box case directory to the composition root through the links metadata"
+description = "The decisions plane for busbar (`module: decisions`): the plugin interface's plane kind over the jev and nanojev dialects (byte-identity passthrough of the caller's body)."
 
 [lints]
 workspace = true
 
 [lib]
+# rlib: THE LOGIC and its `PLUGIN` header. A build that LINKS this crate registers `PLUGIN` as its compiled-in
+# row (no symbol is exported from here); the sibling `busbar-plane-decisions-plugin` cdylib exports the same
+# header as `busbar_plugin`. One source, both doors.
 name = "busbar_plane_decisions"
 path = "src/lib.rs"
+crate-type = ["rlib"]
 
 # NO FEATURES, ON PURPOSE. A plane compiled two ways is two planes, and the kernel would have no way
-# to tell which one it registered. The contract crate holds itself to the same rule and asserts it.
+# to tell which one it registered.
 
 [dependencies]
-# THE CONTRACT, AND THE ONLY BUSBAR CRATE THIS MANIFEST NAMES. Both reserved model-serving config
-# shapes live there: `ModelCfg` (the `decisions.models.<name>` value, uniform with
-# `pools.models.<name>`) at `busbar_contract::config::ModelCfg` since DECISIONS #40/#38, and
-# `UpstreamCreds` (the reserved `upstream_credentials` value) at `busbar_contract::config::UpstreamCreds`.
-busbar-contract = { workspace = true }
-# The object notation the jev dialect speaks. Byte-identity passthrough of the body is the norm;
-# this crate reads ONLY the handful of declared pointers (never `state`/`answers`) to build facts.
-# Only a hook rewrite materializes the document, after its syntax and depth are checked. Keep opaque numbers exact;
-# routing and model-only splicing never convert numeric content.
-serde_json = { workspace = true, features = ["unbounded_depth"] }
+# The ONE busbar crate a plugin names (IF §15.1); default features only (the host side is core's).
+busbar-plugin-abi = { workspace = true }
+# The object notation the jev dialect speaks, on the fleet's JSON seam (SERDE-JSON-EXIT: no serde_json in
+# plugin code). Byte-identity passthrough of the body is the norm; this crate reads ONLY the handful of
+# declared members (never `state`/`answers`) to build facts. Only a hook rewrite materializes the document,
+# after its syntax and depth are checked. Opaque numbers stay exact.
+sonic-rs = { workspace = true }
+# The classification request's typed shape.
 serde = { workspace = true }
 # The far-end reading skips the inside of an answer's strings to the next quote or escape.
 memchr = { workspace = true }
-# The plane's log lines (the unreadable-usage 5029 diagnostic and the refused hook rewrite): the
-# door's call capture carries them to the plugin's host log, compiled in or dropped in.
-tracing = { workspace = true }
 
 [dev-dependencies]
-jsonschema = { workspace = true }
-
-# Per-op allocations and time of the door over its own ABI (`benches/door.rs`, its own `main`).
-[[bench]]
-name = "door"
-harness = false
+# The one test dependency on the busbar tree (IF §15.1b): the safe test host and the conformance suites.
+busbar-plugin-test = { workspace = true }

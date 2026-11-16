@@ -7,8 +7,6 @@
 use std::cell::Cell;
 
 thread_local! {
-    /// [`crate::driven::route_read`] calls: a unit's request routed over a generation's models.
-    pub(crate) static ROUTE_READS: Cell<usize> = const { Cell::new(0) };
     /// [`crate::driven::dialect_at`] calls: a claim's dialect looked up from a target.
     pub(crate) static DIALECT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
     /// Whole-document validity walks of a request body: [`crate::driven::read_model`] (which

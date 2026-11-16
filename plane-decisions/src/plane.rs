@@ -1,0 +1,737 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The decisions plane's `Open` and `Plane` impls (IF §8.6): routes, dialects and classes in `describe`,
+//! the request read for its model, the one upstream decision call, the far end's answer relayed and its
+//! usage stated, a hook's rewrite and the sessionless refusal.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::sync::Mutex;
+
+use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
+use busbar_plugin_abi::host::{level, Host, HostExt};
+use busbar_plugin_abi::need::ChainBytes;
+use busbar_plugin_abi::plane::{
+    self, tag, AttemptRec, AuditRec, Forward, PlaneReq, RefusalRec, Respond, Target, UsageRec,
+};
+use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_abi::records::{tag as rtag, Out, Records, U32Rec, Writer};
+use busbar_plugin_abi::types::Bytes;
+use busbar_plugin_abi::Plane;
+
+use crate::classification;
+use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
+use crate::doc;
+use crate::driven::{self, tail, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage};
+use crate::ops;
+use crate::settings;
+
+/// `RouteRec.methods`: the POST bit. IF gap: the MIN-3 abi names no method bits; this is the kept encoding
+/// of the old route table (`METHOD_GET` = 1, `METHOD_POST` = 1 << 2), as the loader's plane adapter decodes.
+const METHOD_POST: u32 = 1 << 2;
+
+/// The methods this plane implements: the four every plane has, a hook's rewrite and the refusal render.
+const METHODS: u64 = plane::M_REQUEST
+    | plane::M_UPSTREAM
+    | plane::M_PIECE
+    | plane::M_END
+    | plane::M_REWRITE
+    | plane::M_RENDER;
+
+/// The words an attempt is declined in when the member speaks a dialect this plane does not.
+const FOREIGN_DIALECT: &str = "the member speaks a dialect the decisions plane does not";
+
+/// One opened instance. It holds no data; the only state is which unreadable counts it has warned of.
+#[derive(Debug, Default)]
+pub struct Decisions {
+    /// Each `(dialect, member)` whose unreadable count this instance has warned of: unreadable usage is
+    /// benign-recurring, warned once per instance and member, and logged at debug after that.
+    unreadable: Mutex<BTreeSet<(u32, &'static str)>>,
+}
+
+impl Decisions {
+    /// Whether an unreadable count at `member` in `dialect` is the first this instance has met.
+    fn first_unreadable(&self, dialect: u32, member: &'static str) -> bool {
+        self.unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((dialect, member))
+    }
+}
+
+/// One request's state, from `request` to `end`.
+#[derive(Debug, Default)]
+pub struct Session {
+    /// The route's dialect ([`tail::DIALECTS`] index): the envelope of this plane's own refusals.
+    dialect: u32,
+    /// The classification request, on the classification route.
+    classification: Option<classification::Request>,
+    /// The request body, as the caller sent it (or as a hook's rewrite left it).
+    body: Vec<u8>,
+    /// The top-level `model` the caller named, as the one read of the body found it.
+    named: Option<ModelRead>,
+    /// The caller's fields the far end receives, kept from `request` for every attempt.
+    caller: RelayedFields,
+    /// The dialect of the member this attempt goes to.
+    far_dialect: u32,
+    /// The far end's answer, read as it is relayed (a new one per attempt).
+    reading: FarEndReading,
+    /// The far end's status, read off its head; the request fee is judged on it.
+    status: Option<u32>,
+    /// A classification's far-end answer, kept to normalize it at the end.
+    classified: Vec<u8>,
+    /// The classification answer outgrew [`classification::MAX_BYTES`].
+    overflow: bool,
+}
+
+impl Open for Decisions {
+    async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+        config.with(settings::judge)?;
+        Ok(Self::default())
+    }
+
+    /// DRY_RUN: the bag is one JSON object. No endpoint: the dial is core's.
+    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        settings::judge(config)
+    }
+
+    fn describe(d: &mut Describe<'_>) {
+        d.methods(METHODS).schema(settings::SCHEMA);
+        for (id, path, ..) in tail::ROUTES {
+            d.item(tag::D_ROUTE, &route_body(*id, path));
+        }
+        for dialect in tail::DIALECTS {
+            d.item_text(tag::D_DIALECT, dialect);
+        }
+        // P r17 (b): both dialects present the operator's key in the default `Header{}` form (a bearer).
+        for dialect in tail::DIALECTS {
+            d.item_nested(tag::D_DIALECT_AUTH, |n| {
+                n.put_text(rtag::TEXT, dialect)?;
+                n.put_text(rtag::TEXT, tail::PRESENT_HEADER)
+            });
+        }
+        for (class, unit, expected) in tail::BILLABLE_CLASSES {
+            d.item(tag::D_USAGE_CLASS, &class_body(class, *unit, *expected));
+        }
+    }
+}
+
+/// One D_ROUTE item: `RouteRec` (route, methods, flags, auth) then the path pattern. The call needs a
+/// verified principal: a decision is billed to someone.
+fn route_body(id: u32, path: &str) -> Vec<u8> {
+    let mut body = Vec::with_capacity(16 + path.len());
+    for word in [id, METHOD_POST, 0, plane::AUTH_PRINCIPAL] {
+        body.extend_from_slice(&word.to_le_bytes());
+    }
+    body.extend_from_slice(path.as_bytes());
+    body
+}
+
+/// One D_USAGE_CLASS item: `UsageClassRec` (unit, reserved, expected units) then the class text.
+fn class_body(class: &str, unit: u32, expected: f64) -> Vec<u8> {
+    let mut body = Vec::with_capacity(16 + class.len());
+    body.extend_from_slice(&unit.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&expected.to_le_bytes());
+    body.extend_from_slice(class.as_bytes());
+    body
+}
+
+impl Plane for Decisions {
+    type Session = Session;
+
+    fn request(
+        &self,
+        _h: &Host,
+        req: &PlaneReq<'_>,
+        body: Bytes<'_>,
+        out: &mut Out<'_>,
+    ) -> Result<Session, Fail> {
+        let Some((dialect, op)) = driven::route_of(req.route) else {
+            return Err(Fail::refused_because(
+                refused::R_NOT_FOUND,
+                "the request names no route this plane declares",
+            ));
+        };
+        let body = body.get();
+        let mut session = Session {
+            dialect,
+            ..Session::default()
+        };
+        if op == ops::OP_CLASSIFY {
+            match classification::Request::parse(body) {
+                Ok(request) => session.classification = Some(request),
+                Err(why) => {
+                    respond_local(out, dialect, 400, why)?;
+                    return Ok(session);
+                }
+            }
+        }
+        // The body is read whole once, here: it is valid, and what model it names.
+        let read = driven::read_model(body).map(|model| model.map(|(model, _)| model));
+        let model = match driven::named_in(&read) {
+            Ok(model) => model.map(String::from),
+            Err(unrouted) => {
+                respond_local(out, dialect, unrouted.status_in(dialect), unrouted.text())?;
+                return Ok(session);
+            }
+        };
+        out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
+        if let Some(model) = &model {
+            out.put_fact_text(plane::W_MODEL, model)?;
+        }
+        // The admission estimate: the least a success bills, one decision and its request fee.
+        for class in [tail::CLASS_DECISION, tail::CLASS_REQUEST] {
+            let estimate = UsageRec {
+                amount: 1,
+                scale: 0,
+                source: plane::SRC_ESTIMATED,
+            };
+            out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
+        }
+        if req.flags & plane::RQ_PROJECT != 0 {
+            project(out, model.as_deref(), body)?;
+        }
+        session.caller = driven::relayed_fields(
+            req.headers
+                .get()
+                .iter()
+                .map(|pair| (pair.name.get().as_bytes(), pair.value.get())),
+        );
+        session.named = read.ok().flatten();
+        session.body.extend_from_slice(body);
+        Ok(session)
+    }
+
+    fn upstream(
+        &self,
+        _h: &Host,
+        s: &mut Session,
+        target: &Target<'_>,
+        out: &mut Out<'_>,
+    ) -> Result<(), Fail> {
+        // A dialect no claim of this plane names is declined, never dialled at another dialect's path.
+        let Some((dialect, request)) = driven::dialect_of(target.dialect.get())
+            .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
+        else {
+            return decline(out);
+        };
+        // A new attempt starts a new far-end answer.
+        s.far_dialect = dialect;
+        s.reading = FarEndReading::for_dialect(dialect);
+        s.status = None;
+        s.classified.clear();
+        s.overflow = false;
+
+        let mut path = String::with_capacity(target.base_path.len() + request.target.len());
+        path.push_str(target.base_path.get().trim_end_matches('/'));
+        path.push_str(request.target);
+        out.put_text(rtag::H_METHOD, request.verb)?;
+        out.put_text(rtag::H_PATH, &path)?;
+        for (name, value) in request.fields {
+            out.put_pair(rtag::PAIR, name, value)?;
+        }
+        for (name, value) in s.caller.iter() {
+            if let Ok(name) = core::str::from_utf8(name) {
+                out.put_pair(rtag::PAIR, name, value)?;
+            }
+        }
+        let upstream = target.model.get();
+        let upstream = (!upstream.is_empty()).then_some(upstream);
+        let mut built = Vec::new();
+        let sent: &[u8] = match (&s.classification, upstream) {
+            (Some(request), _) => {
+                request.provider_body(dialect, upstream, &mut built);
+                &built
+            }
+            (None, Some(upstream)) if driven::spliced(&s.body, upstream, &mut built) => &built,
+            (None, _) => &s.body,
+        };
+        out.put(tag::UP_BODY, sent)?;
+        Ok(())
+    }
+
+    fn piece(
+        &self,
+        h: &Host,
+        s: &mut Session,
+        from: u32,
+        exchange: u32,
+        flags: u32,
+        bytes: Bytes<'_>,
+        out: &mut Out<'_>,
+    ) -> Result<(), Fail> {
+        let bytes = bytes.get();
+        match from {
+            plane::FROM_UPSTREAM if exchange == 0 => self.far_end(h, s, flags, bytes, out),
+            // Core exhausted its candidates: its refusal, in this dialect's envelope.
+            plane::FROM_CORE if flags & plane::P_EXHAUSTED != 0 => {
+                let (status, text) = refusal_of(bytes)?;
+                respond_local(out, s.dialect, status, text)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The request is over. Usage was stated with the answer's last piece; nothing is owed.
+    fn end(&self, _h: &Host, _s: Session, _out: &mut Out<'_>) -> Result<(), Fail> {
+        Ok(())
+    }
+
+    /// A hook's REWRITE: the request-stage hook's document replaces the request wholesale
+    /// ([`driven::rewritten_read`]). A rewrite naming another model is never a switch of provider.
+    fn rewrite(
+        &self,
+        h: &Host,
+        s: &mut Session,
+        conversation: Bytes<'_>,
+        _out: &mut Out<'_>,
+    ) -> Result<(), Fail> {
+        let routed = match &s.named {
+            Some(ModelRead::Text(name)) => name.as_str(),
+            _ => "",
+        };
+        let mut scratch = doc::hold();
+        match driven::rewritten_read(
+            &s.body,
+            s.named.as_ref(),
+            conversation.get(),
+            routed,
+            &mut scratch,
+        ) {
+            Ok(Some(driven::Rewrite::Replaced)) => {
+                s.body.clear();
+                s.body.extend_from_slice(&scratch.out);
+                Ok(())
+            }
+            Ok(Some(driven::Rewrite::Unchanged)) => Ok(()),
+            Ok(None) => Err(Fail::refused_because(
+                refused::R_INVALID,
+                "the rewrite names no document this plane can apply",
+            )),
+            Err(driven::NotApplied::Model(other)) => {
+                let cut = other
+                    .named
+                    .char_indices()
+                    .nth(64)
+                    .map_or(other.named.len(), |(at, _)| at);
+                let mut words = String::new();
+                let _ = write!(
+                    words,
+                    "a request-stage hook's rewrite names another model, `{}`, than the request's; the \
+                     plane refuses the rewrite, never switching the provider",
+                    other.named[..cut].escape_debug()
+                );
+                h.log(level::WARN, &words);
+                Err(Fail::refused_because(
+                    refused::R_INVALID,
+                    "a rewrite may not name another model than the request's",
+                ))
+            }
+            Err(driven::NotApplied::Fault) => Err(Fail::refused_because(
+                refused::R_INVALID,
+                "request rewrite could not be applied",
+            )),
+        }
+    }
+
+    /// RENDER_REFUSAL: a core decision in the client's dialect, derived from the route's path.
+    fn render(
+        &self,
+        _h: &Host,
+        req: &PlaneReq<'_>,
+        what: u32,
+        arg: Bytes<'_>,
+        out: &mut Out<'_>,
+    ) -> Result<(), Fail> {
+        if what != plane::RENDER_REFUSAL {
+            return Err(Fail::unsupported());
+        }
+        let dialect = driven::dialect_at(req.path.get()).unwrap_or(tail::DIALECT_JEV);
+        let (status, text) = refusal_of(arg.get())?;
+        respond_local(out, dialect, status, text)
+    }
+}
+
+impl Decisions {
+    /// One FROM_UPSTREAM piece of exchange 0: its head, a body piece, its end or its failure.
+    fn far_end(
+        &self,
+        h: &Host,
+        s: &mut Session,
+        flags: u32,
+        bytes: &[u8],
+        out: &mut Out<'_>,
+    ) -> Result<(), Fail> {
+        if flags & plane::P_HEAD != 0 {
+            let head = Head::of(bytes)?;
+            s.status = Some(head.status);
+            // A non-success is the far end's own answer, relayed whole: no retry, no failover.
+            if let Some(class) = failure_class(head.status) {
+                let attempt = AttemptRec {
+                    verdict: plane::ATT_RELAY,
+                    class,
+                    retry_after_s: head.retry_after_s,
+                };
+                out.put_pod_tail(tag::ATTEMPT, &attempt, b"")?;
+            }
+            if s.classification.is_none() {
+                out.put_pod(
+                    tag::RESPOND,
+                    &Respond {
+                        status: head.status,
+                        flags: 0,
+                    },
+                )?;
+                if let Some(content_type) = head.content_type {
+                    out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, content_type)?;
+                }
+            }
+            return Ok(());
+        }
+        if flags & plane::P_BODY != 0 {
+            s.reading.piece(bytes);
+            if s.classification.is_some() {
+                if !s.overflow {
+                    if s.classified.len().saturating_add(bytes.len()) > classification::MAX_BYTES {
+                        s.overflow = true;
+                        s.classified.clear();
+                    } else {
+                        s.classified.extend_from_slice(bytes);
+                    }
+                }
+            } else if !bytes.is_empty() {
+                out.put(tag::BODY, bytes)?;
+            }
+        }
+        let cut = flags & plane::P_ERROR != 0;
+        if flags & plane::P_END != 0 || cut {
+            self.finish(h, s, cut, out)?;
+        }
+        Ok(())
+    }
+
+    /// The far end's answer is over (or cut): the client's last record and the usage it bills.
+    fn finish(&self, h: &Host, s: &mut Session, cut: bool, out: &mut Out<'_>) -> Result<(), Fail> {
+        let mut unreadable = None;
+        let counts = if cut {
+            s.reading.cut(s.status)
+        } else {
+            match s.reading.counts(s.status) {
+                Ok(counts) => counts,
+                Err(UnreadableUsage(pointer)) => {
+                    unreadable = Some(pointer);
+                    s.reading.floored(s.status)
+                }
+            }
+        };
+        if !cut {
+            if let Some(request) = &s.classification {
+                let mut reply = Vec::new();
+                let normalized = if !s.overflow && s.reading.success(s.status) {
+                    request.normalize(&s.classified, s.far_dialect, &mut reply)
+                } else {
+                    Err("classifier unavailable")
+                };
+                let status = if normalized.is_ok() {
+                    200
+                } else {
+                    reply.clear();
+                    reply.extend_from_slice(crate::codec::CLASSIFICATION_UNAVAILABLE);
+                    502
+                };
+                out.put_pod(tag::RESPOND, &Respond { status, flags: 0 })?;
+                out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+                out.put(tag::BODY, &reply)?;
+            }
+            out.put(tag::END, &[])?;
+        }
+        for units in counts.into_iter().flatten() {
+            let (class, ..) = tail::BILLABLE_CLASSES[units.class as usize];
+            let (amount, scale, source) = match units.source {
+                Source::Reported => (units.amount, 0, plane::SRC_REPORTED),
+                Source::ReportedMicros => (units.amount, 6, plane::SRC_REPORTED),
+                Source::Floor => (units.amount, 0, plane::SRC_FLOOR),
+            };
+            let usage = UsageRec {
+                amount,
+                scale,
+                source,
+            };
+            out.put_pod_tail(tag::USAGE, &usage, class.as_bytes())?;
+        }
+        if let Some(pointer) = unreadable {
+            self.unreadable_count(h, s, pointer, out)?;
+        }
+        Ok(())
+    }
+
+    /// A present unreadable count: warned once per instance and member, and the audit row that says the
+    /// count was refused (never replaced by a floor) or absent (the floor of one decision bills).
+    fn unreadable_count(
+        &self,
+        h: &Host,
+        s: &Session,
+        pointer: &'static str,
+        out: &mut Out<'_>,
+    ) -> Result<(), Fail> {
+        let refused = s.reading.success(s.status) && s.reading.refused_count();
+        let consequence = if refused {
+            "a present unreadable count is refused, never replaced by a floor"
+        } else {
+            "no count is present, so the success bills the plane's floor of one decision"
+        };
+        let first = self.first_unreadable(s.far_dialect, pointer);
+        let at = if first { level::WARN } else { level::DEBUG };
+        let mut words = String::new();
+        let _ = write!(
+            words,
+            "the far end's answer has no representable count at `{pointer}`: usage is unreadable; \
+             {consequence}"
+        );
+        h.log(at, &words);
+        if refused {
+            const ACTION: &str = "usage.count_refused";
+            let audit = AuditRec {
+                verdict: plane::AUDIT_REJECTED,
+                action_len: ACTION.len() as u32,
+            };
+            let mut tail = Vec::with_capacity(ACTION.len() + pointer.len());
+            tail.extend_from_slice(ACTION.as_bytes());
+            tail.extend_from_slice(pointer.as_bytes());
+            out.put_pod_tail(tag::AUDIT, &audit, &tail)?;
+        }
+        Ok(())
+    }
+}
+
+/// The far end's head: its status, its document type and the wait it asked for.
+struct Head<'a> {
+    status: u32,
+    content_type: Option<&'a [u8]>,
+    retry_after_s: u64,
+}
+
+impl<'a> Head<'a> {
+    /// Read a FROM_UPSTREAM P_HEAD: H_STATUS, then PAIR* (and core's generic facts, skipped).
+    fn of(bytes: &'a [u8]) -> Result<Self, Fail> {
+        let mut head = Head {
+            status: 0,
+            content_type: None,
+            retry_after_s: 0,
+        };
+        for record in Records::new(bytes) {
+            let record = record?;
+            match record.tag {
+                rtag::H_STATUS => head.status = record.pod::<U32Rec>()?.value,
+                rtag::PAIR => {
+                    let (name, value) = record.pair()?;
+                    if name.eq_ignore_ascii_case(FIELD_CONTENT_TYPE) {
+                        head.content_type = Some(value);
+                    } else if name.eq_ignore_ascii_case(crate::codec::FIELD_RETRY_AFTER) {
+                        head.retry_after_s = core::str::from_utf8(value)
+                            .ok()
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if head.status == 0 {
+            return Err(Fail::failed_because(
+                failed::F_PROTOCOL,
+                "the far end's head states no status",
+            ));
+        }
+        Ok(head)
+    }
+}
+
+/// The failure class (`FC_*`) of a non-success status, where it is one.
+fn failure_class(status: u32) -> Option<u32> {
+    match status {
+        0..=399 => None,
+        401 | 403 => Some(plane::FC_AUTH),
+        402 => Some(plane::FC_BILLING),
+        429 => Some(plane::FC_RATE_LIMIT),
+        400..=499 => Some(plane::FC_CLIENT),
+        503 => Some(plane::FC_OVERLOADED),
+        504 => Some(plane::FC_TIMEOUT),
+        _ => Some(plane::FC_SERVER),
+    }
+}
+
+/// ATTEMPT(ATT_DECLINE) alone: this member speaks a dialect the plane does not, so core's walk moves on.
+fn decline(out: &mut Out<'_>) -> Result<(), Fail> {
+    let attempt = AttemptRec {
+        verdict: plane::ATT_DECLINE,
+        class: plane::FC_PROTOCOL,
+        retry_after_s: 0,
+    };
+    out.put_pod_tail(tag::ATTEMPT, &attempt, FOREIGN_DIALECT.as_bytes())?;
+    Ok(())
+}
+
+/// RESPOND, the document type, the dialect's error envelope and END: this plane's own answer.
+fn respond_local(out: &mut Out<'_>, dialect: u32, status: u16, text: &str) -> Result<(), Fail> {
+    out.put_pod(
+        tag::RESPOND,
+        &Respond {
+            status: u32::from(status),
+            flags: 0,
+        },
+    )?;
+    out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+    let mut full = false;
+    driven::refusal_body(dialect, status, text, &mut |piece: &[u8]| {
+        if !full && out.put(tag::BODY, piece).is_err() {
+            full = true;
+        }
+    });
+    if full {
+        return Err(Fail::failed(failed::F_LIMIT));
+    }
+    out.put(tag::END, &[])?;
+    Ok(())
+}
+
+/// The status and text of the one REFUSAL record core handed over (render's arg, or P_EXHAUSTED's).
+fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
+    for record in Records::new(bytes) {
+        let record = record?;
+        if record.tag == tag::REFUSAL {
+            let (head, text) = record.pod_tail::<RefusalRec>()?;
+            let text = core::str::from_utf8(text).map_err(|_| {
+                Fail::refused_because(refused::R_INVALID, "a refusal's text is not UTF-8")
+            })?;
+            return Ok((u16::try_from(head.status).unwrap_or(500), text));
+        }
+    }
+    Err(Fail::refused_because(
+        refused::R_INVALID,
+        "no REFUSAL record to render",
+    ))
+}
+
+/// RQ_PROJECT: the PJ_* facts and the one CONVERSATION turn, the request document as the caller's text.
+/// The plane reads nothing of the content for itself: no fact is minted from it.
+fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8]) -> Result<(), Fail> {
+    if let Some(model) = model {
+        out.put_fact_text(fact::PJ_MODEL, model)?;
+    }
+    out.put_fact(fact::PJ_TOTAL_CHARS, driven::chars_of(body) as u64)?;
+    out.put_fact(fact::PJ_MESSAGE_COUNT, 1)?;
+    out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
+    out.put_fact(fact::PJ_STREAM, 0)?;
+    out.put_fact(fact::PJ_TEXT_COMPLETE, 1)?;
+    let text = String::from_utf8_lossy(body);
+    let mut turn = Vec::with_capacity(body.len() + 48);
+    turn.extend_from_slice(br#"{"messages":[{"role":""#);
+    turn.extend_from_slice(driven::PROJECTED_ROLE.as_bytes());
+    turn.extend_from_slice(br#"","content":"#);
+    doc::push_string(&mut turn, text.bytes());
+    turn.extend_from_slice(b"}]}");
+    out.put(rtag::CONVERSATION, &turn)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use busbar_plugin_abi::records::Reply;
+
+    fn word(body: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(body[at * 4..at * 4 + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn a_route_is_its_record_then_its_path() {
+        let body = route_body(2, "/api/evaluate");
+        assert_eq!(word(&body, 0), 2);
+        assert_eq!(word(&body, 1), METHOD_POST);
+        assert_eq!(word(&body, 2), 0);
+        assert_eq!(word(&body, 3), plane::AUTH_PRINCIPAL);
+        assert_eq!(&body[16..], b"/api/evaluate");
+    }
+
+    #[test]
+    fn a_class_is_its_unit_its_default_and_its_text() {
+        let body = class_body("decision", plane::UNIT_COUNT, 1.0);
+        assert_eq!(word(&body, 0), plane::UNIT_COUNT);
+        assert_eq!(f64::from_le_bytes(body[8..16].try_into().unwrap()), 1.0);
+        assert_eq!(&body[16..], b"decision");
+        let tokens = class_body("input_tokens", plane::UNIT_TOKENS, f64::NAN);
+        assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
+    }
+
+    #[test]
+    fn every_route_names_a_dialect_and_an_op_class_it_serves() {
+        for (id, path, dialect, op) in tail::ROUTES {
+            assert_eq!(driven::route_of(*id), Some((*dialect, *op)));
+            assert!(path.starts_with('/'));
+            assert!((*dialect as usize) < tail::DIALECTS.len());
+        }
+        assert_eq!(driven::route_of(0), None);
+    }
+
+    #[test]
+    fn route_ids_are_unique_and_nonzero() {
+        let mut ids: Vec<u32> = tail::ROUTES.iter().map(|r| r.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), tail::ROUTES.len());
+        assert!(!ids.contains(&0));
+    }
+
+    #[test]
+    fn the_far_ends_head_is_read_for_status_type_and_wait() {
+        let mut head = Reply::new();
+        head.put_pod(rtag::H_STATUS, &U32Rec { value: 429, _r: 0 })
+            .unwrap();
+        head.put_pair(rtag::PAIR, "Content-Type", b"application/json")
+            .unwrap();
+        head.put_pair(rtag::PAIR, "retry-after", b"7").unwrap();
+        let read = Head::of(head.as_bytes()).unwrap();
+        assert_eq!(read.status, 429);
+        assert_eq!(read.content_type, Some(&b"application/json"[..]));
+        assert_eq!(read.retry_after_s, 7);
+    }
+
+    #[test]
+    fn a_head_without_a_status_is_a_protocol_failure() {
+        let mut head = Reply::new();
+        head.put_pair(rtag::PAIR, "content-type", b"x").unwrap();
+        assert!(Head::of(head.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn only_a_non_success_has_a_failure_class() {
+        assert_eq!(failure_class(200), None);
+        assert_eq!(failure_class(302), None);
+        assert_eq!(failure_class(401), Some(plane::FC_AUTH));
+        assert_eq!(failure_class(402), Some(plane::FC_BILLING));
+        assert_eq!(failure_class(422), Some(plane::FC_CLIENT));
+        assert_eq!(failure_class(429), Some(plane::FC_RATE_LIMIT));
+        assert_eq!(failure_class(500), Some(plane::FC_SERVER));
+        assert_eq!(failure_class(503), Some(plane::FC_OVERLOADED));
+        assert_eq!(failure_class(504), Some(plane::FC_TIMEOUT));
+    }
+
+    #[test]
+    fn a_refusal_record_is_read_for_its_status_and_words() {
+        let mut arg = Reply::new();
+        arg.put_pod_tail(
+            tag::REFUSAL,
+            &RefusalRec {
+                status: 429,
+                code: refused::R_RATE_LIMITED,
+            },
+            b"slow down",
+        )
+        .unwrap();
+        assert_eq!(refusal_of(arg.as_bytes()).unwrap(), (429, "slow down"));
+        assert!(refusal_of(&[]).is_err());
+    }
+}

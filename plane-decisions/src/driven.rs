@@ -1,30 +1,24 @@
-//! This plane's answers to the kernel plane driver, in this plane's own vocabulary.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::ids::{MeterClassId, OpClassId};
-use busbar_contract::Count;
+//! This plane's own vocabulary and document handling: its dialects, routes and billable classes, the
+//! request body read for its model, the `upstream_model` splice, a hook's rewrite, the caller's relayed
+//! fields and the refusal envelopes. The far end's answer is read in [`crate::reading`].
 
-use crate::codec::{
-    self, CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, PTR_EXECUTION_STATES, PTR_USAGE_INPUT_TOKENS,
-    PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS,
-};
+use crate::codec::{self, CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::doc::{self, Scratch, Unescaped};
-use crate::ops;
+use crate::spans::exceeds_max_depth;
 use std::borrow::Cow;
 
-/// The plane's Statement tail, as data.
+pub use crate::reading::{count, Count, Counts, FarEndReading, Source, Units, UnreadableUsage};
+
+/// The plane's static facts, as data.
 pub mod tail {
-    use super::{MeterClassId, OpClassId};
-    use crate::{claims, config, meta, ops};
-
-    /// The top-level config section whose presence declares this plane.
-    pub const SECTION_DECLARING: &str = config::SECTION;
-
-    /// The sections this plane reads and does not own: every model names its provider there.
-    pub const SECTIONS_CONSUMED: &[&str] = &["providers"];
+    use crate::{classification, ops};
 
     /// The dialects this plane speaks, in index order: `jev` ([`DIALECT_JEV`]) and `nanojev`
-    /// ([`DIALECT_NANOJEV`]).
-    pub const DIALECTS: &[&str] = config::PROTOCOLS;
+    /// ([`DIALECT_NANOJEV`]). They are the words a member's `Target.dialect` carries.
+    pub const DIALECTS: &[&str] = &["jev", "nanojev"];
 
     /// The index of `jev` in [`DIALECTS`].
     pub const DIALECT_JEV: u32 = 0;
@@ -32,55 +26,48 @@ pub mod tail {
     /// The index of `nanojev` in [`DIALECTS`].
     pub const DIALECT_NANOJEV: u32 = 1;
 
-    /// The outbound auth style both dialects default to ([`DIALECT_AUTH`]) and the plane's one
-    /// Need names ([`NEEDS`]): the operator's credential as a bearer, returned as a locator the
-    /// plane never resolves.
-    pub const OUTBOUND_STYLE: &str = "bearer";
+    /// The presentation both dialects state for their outbound credential (`PRESENT_HEADER` with no
+    /// field: the operator's key travels as `Authorization: Bearer`). Core alone reads it (IF §12.18).
+    pub const PRESENT_HEADER: &str = "header";
 
-    /// Each dialect's default outbound auth style, `(dialect index, style)`: a provider entry's
-    /// `auth:` wins, else this.
-    pub const DIALECT_AUTH: &[(u32, &str)] = &[
-        (DIALECT_JEV, OUTBOUND_STYLE),
-        (DIALECT_NANOJEV, OUTBOUND_STYLE),
+    /// The billable classes, in index order, each with its unit (`UNIT_*`) and the amount one
+    /// request is expected to use when none is stated (`NaN`: none): the decision count, the
+    /// request fee (a count of 0 or 1), and the far end's input and output tokens.
+    pub const BILLABLE_CLASSES: &[(&str, u32, f64)] = &[
+        (CLASS_DECISION, busbar_plugin_abi::plane::UNIT_COUNT, 1.0),
+        (CLASS_REQUEST, busbar_plugin_abi::plane::UNIT_COUNT, 1.0),
+        (
+            CLASS_INPUT_TOKENS,
+            busbar_plugin_abi::plane::UNIT_TOKENS,
+            f64::NAN,
+        ),
+        (
+            CLASS_OUTPUT_TOKENS,
+            busbar_plugin_abi::plane::UNIT_TOKENS,
+            f64::NAN,
+        ),
     ];
 
-    /// The resource granularity a grant names: a configured decision provider.
-    pub const SCOPE_KINDS: &[&str] = &["decision_provider"];
+    /// The class a success's decision count is billed in: the hosted provider's `/usage/units`, the
+    /// upstream's own `/execution/states` for `nanojev`, or the plane's floor of one. It is the
+    /// durable string 1.5.x ledgers carry.
+    pub const CLASS_DECISION: &str = "decision";
 
-    /// What one registration on this plane is called.
-    pub const SUBJECT_NOUN: &str = "decision provider";
-
-    /// The singular noun for one registration in admin responses.
-    pub const ADMIN_NOUN: &str = "decision-provider";
-
-    /// The record resource kind a registration is audited under: the scope kind.
-    pub const AUDIT_KIND: &str = SCOPE_KINDS[0];
-
-    /// The op classes this plane serves, in index order: each dialect's decision call (see
-    /// [`crate::ops`]).
-    pub const OP_CLASSES: &[OpClassId] = &[ops::OP_SYSTEMONE, ops::OP_EVALUATE, ops::OP_CLASSIFY];
-
-    /// The billable classes, in index order, each with its family: the decision count, the fee
-    /// unit (also a class: the tail check holds `fee_units ⊆ billable_classes`), and the far end's
-    /// input and output tokens.
-    pub const BILLABLE_CLASSES: &[(MeterClassId, &str)] = &[
-        (meta::CLASS_DECISION, DECISION_FAMILY),
-        (MeterClassId::new(FEE_PER_REQUEST), FEE_FAMILY),
-        (CLASS_INPUT_TOKENS, DECISION_FAMILY),
-        (CLASS_OUTPUT_TOKENS, DECISION_FAMILY),
-    ];
-
-    /// The family every priced class of this plane is in.
-    pub(crate) const DECISION_FAMILY: &str = "decision";
+    /// The request fee class: counted `1` on a unit whose far end answered a success, so a refused
+    /// or failed unit owes none.
+    pub const CLASS_REQUEST: &str = "request";
 
     /// The far end's input tokens, where its answer reports them (`/usage/input_tokens`).
-    pub(crate) const CLASS_INPUT_TOKENS: MeterClassId = MeterClassId::new("input_tokens");
+    pub const CLASS_INPUT_TOKENS: &str = "input_tokens";
 
     /// The far end's output tokens, where its answer reports them (`/usage/output_tokens`).
-    pub(crate) const CLASS_OUTPUT_TOKENS: MeterClassId = MeterClassId::new("output_tokens");
+    pub const CLASS_OUTPUT_TOKENS: &str = "output_tokens";
 
-    /// The index of [`meta::CLASS_DECISION`] in [`BILLABLE_CLASSES`].
+    /// The index of [`CLASS_DECISION`] in [`BILLABLE_CLASSES`].
     pub const CLASS_DECISION_INDEX: u32 = 0;
+
+    /// The index of [`CLASS_REQUEST`] in [`BILLABLE_CLASSES`].
+    pub const CLASS_FEE_INDEX: u32 = 1;
 
     /// The index of [`CLASS_INPUT_TOKENS`] in [`BILLABLE_CLASSES`].
     pub const CLASS_INPUT_TOKENS_INDEX: u32 = 2;
@@ -88,45 +75,20 @@ pub mod tail {
     /// The index of [`CLASS_OUTPUT_TOKENS`] in [`BILLABLE_CLASSES`].
     pub const CLASS_OUTPUT_TOKENS_INDEX: u32 = 3;
 
-    /// The fee unit: the request fee (`decisions.fees.per_request`), counted `1` on a unit whose
-    /// far end answered a success, so a refused or failed unit owes none.
-    pub const FEE_PER_REQUEST: &str = busbar_contract::plane::PER_REQUEST;
+    /// The routes this plane declares, `(route id, path, dialect index, op class)`. The id is
+    /// what core hands back in `PlaneReq.route`; the classification route is jev's.
+    pub const ROUTES: &[(u32, &str, u32, &str)] = &[
+        (1, ops::PATH_SYSTEMONE, DIALECT_JEV, ops::OP_SYSTEMONE),
+        (2, ops::PATH_EVALUATE, DIALECT_NANOJEV, ops::OP_EVALUATE),
+        (3, classification::PATH, DIALECT_JEV, ops::OP_CLASSIFY),
+    ];
 
-    /// The family of the fee unit's class: a count of 0 or 1.
-    pub const FEE_FAMILY: &str = "count";
-
-    /// The index of the fee unit's class in [`BILLABLE_CLASSES`].
-    pub const CLASS_FEE_INDEX: u32 = 1;
-
-    /// The fee units this plane counts.
-    pub const FEE_UNITS: &[&str] = &[FEE_PER_REQUEST];
-
-    /// The connection needs, `(transport, auth)`, for the far-end direction: its dialect's style, the
-    /// one a member resolves to by default (a member is bound on the need its resolved style names).
-    pub const NEEDS: &[(&str, &str)] = &[(claims::TRANSPORT, OUTBOUND_STYLE)];
-
-    /// The claims a generation snapshot may publish, `(verb, target, dialect)`: each dialect's one
-    /// exact claim.
+    /// The claims a member's dialect is sent at, `(verb, target, dialect)`: each dialect's one decision
+    /// call.
     pub const CLAIMS: &[(&str, &str, u32)] = &[
         ("POST", ops::PATH_SYSTEMONE, DIALECT_JEV),
         ("POST", ops::PATH_EVALUATE, DIALECT_NANOJEV),
     ];
-}
-
-/// The claims a generation's snapshot publishes, given the dialect of each model it configures:
-/// only the routes of a dialect some model uses.
-pub fn served_claims(
-    dialects: &[u32],
-) -> impl Iterator<Item = (&'static str, &'static str, u32)> + '_ {
-    tail::CLAIMS
-        .iter()
-        .filter(|(_, _, dialect)| dialects.contains(dialect))
-        .copied()
-        .chain(
-            dialects
-                .first()
-                .map(|dialect| ("POST", crate::classification::PATH, *dialect)),
-        )
 }
 
 /// A protocol's index in [`tail::DIALECTS`], where this plane speaks it.
@@ -138,21 +100,22 @@ pub fn dialect_of(protocol: &str) -> Option<u32> {
         .and_then(|i| u32::try_from(i).ok())
 }
 
-/// Why a claimed request routes over no configured model.
+/// Which route core matched: its dialect and op class, where it is one of [`tail::ROUTES`].
+#[must_use]
+pub fn route_of(route: u32) -> Option<(u32, &'static str)> {
+    tail::ROUTES
+        .iter()
+        .find(|(id, ..)| *id == route)
+        .map(|(_, _, dialect, op)| (*dialect, *op))
+}
+
+/// Why a request body is refused before it is forwarded. Which model serves it is core's: this plane
+/// only refuses a body it cannot read or whose `model` names nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unrouted {
-    /// The request names no model and the generation configures several of its dialect.
-    Unnamed,
-    /// The request names no model and the generation configures none of its dialect (a named one
-    /// it does not configure is [`Unrouted::Unknown`]).
-    NoModel,
-    /// The request's `model` is not a string.
+    /// The request's `model` is not a string, or is the empty string: a model that is empty is none.
     NotAName,
-    /// The request names a model the generation does not configure.
-    Unknown(String),
-    /// The request's `model` is the empty string: a model that is empty is none.
-    EmptyModel,
-    /// The body is no JSON document busbar reads: malformed, or nested past the parse depth
+    /// The body is no JSON document this plane reads: malformed, or nested past the parse depth
     /// ([`MAX_PARSE_DEPTH`]).
     Unparsable,
 }
@@ -165,31 +128,16 @@ impl Unrouted {
         if dialect == tail::DIALECT_JEV && *self == Self::Unparsable {
             422
         } else {
-            self.status()
-        }
-    }
-
-    /// The status the refusal wears.
-    #[must_use]
-    pub const fn status(&self) -> u16 {
-        match self {
-            Self::Unnamed | Self::NotAName | Self::EmptyModel | Self::Unparsable => 400,
-            Self::Unknown(_) | Self::NoModel => 404,
+            400
         }
     }
 
     /// The words the caller reads, in the dialect's error shape ([`refusal_body`]).
     #[must_use]
-    pub fn text(&self) -> Cow<'static, str> {
+    pub const fn text(&self) -> &'static str {
         match self {
-            Self::Unnamed => Cow::Borrowed(
-                "the request names no model, and several decisions models are \
-                 configured: name one in `model`",
-            ),
-            Self::NoModel => Cow::Borrowed(NO_MODEL),
-            Self::NotAName | Self::EmptyModel => Cow::Borrowed(MISSING_MODEL),
-            Self::Unknown(model) => Cow::Owned(crate::words::unknown_model(model)),
-            Self::Unparsable => Cow::Borrowed(UNPARSABLE),
+            Self::NotAName => MISSING_MODEL,
+            Self::Unparsable => UNPARSABLE,
         }
     }
 }
@@ -200,33 +148,11 @@ pub(crate) const UNPARSABLE: &str = "We could not parse the JSON body of your re
 /// The words a request with an empty `model` is refused in, at 400.
 pub(crate) const MISSING_MODEL: &str = "Missing required parameter: 'model'.";
 
-/// The words a request is refused in, at 404, when no configured model speaks its dialect.
-pub(crate) const NO_MODEL: &str = "no decisions model is configured for this operation";
-
 /// The parse depth a body is read to: a body nested deeper is refused before any document is
 /// built, as one that does not parse.
 pub const MAX_PARSE_DEPTH: usize = 128;
 
-/// The unknown-model refusal's words before the echoed name.
-pub(crate) const UNKNOWN_HEAD: &str = "The model '";
-
-/// The unknown-model refusal's words after the echoed name.
-pub(crate) const UNKNOWN_TAIL: &str = "' does not exist or you do not have access to it.";
-
-/// The most bytes of a requested model's name an unknown-model refusal echoes: every byte the
-/// refusal's words may run (`busbar_contract::abi::plane::MAX_REFUSAL_TEXT`, past which the `arrive`
-/// is a FAULT) but the sentence's own.
-pub const MAX_ECHOED_MODEL: usize = busbar_contract::abi::plane::MAX_REFUSAL_TEXT as usize
-    - UNKNOWN_HEAD.len()
-    - UNKNOWN_TAIL.len();
-
-/// The mark a cut name ends in.
-pub(crate) const CUT_MARK: &str = "...";
-
-/// What an unknown-model refusal echoes of a requested model's name (built in [`crate::words`]).
-pub use crate::words::echoed;
-
-/// The request member a request names its model in, and routes by ([`codec::PTR_MODEL`]).
+/// The request member a request names its model in ([`codec::PTR_MODEL`]).
 const MODEL: &str = "model";
 
 /// What a request's top-level `model` is, where it has one.
@@ -238,8 +164,21 @@ pub enum ModelRead {
     NotText,
 }
 
+/// What a read of the body names as its model, as a name core can route by: the named text, none
+/// when the body names no model, or the refusal for a `model` that is no name.
+pub fn named_in(read: &Result<Option<ModelRead>, Unrouted>) -> Result<Option<&str>, Unrouted> {
+    match read {
+        Err(unrouted) => Err(unrouted.clone()),
+        Ok(None) => Ok(None),
+        Ok(Some(ModelRead::Text(name))) if name.is_empty() => Err(Unrouted::NotAName),
+        Ok(Some(ModelRead::Text(name))) => Ok(Some(name.as_str())),
+        Ok(Some(ModelRead::NotText)) => Err(Unrouted::NotAName),
+    }
+}
+
 /// Validate the bounded UTF-8 JSON document and read only its top-level `model`. Decision
 /// content has uniform syntax rules, regardless of field names; numeric values remain opaque.
+#[cfg(test)]
 pub fn readable(body: &[u8]) -> Result<Option<ModelRead>, Unrouted> {
     read_model(body).map(|model| model.map(|(model, _)| model))
 }
@@ -254,12 +193,12 @@ pub struct At {
 }
 
 /// [`readable`], with where the top-level `model`'s value sits in `body` (its last spelling, as
-/// [`spliced`] finds it): the one walk of the whole document a unit's `arrive` makes, whose place
-/// the unit keeps for its splice ([`spliced_at`]).
+/// [`spliced`] finds it): the one walk of the whole document a request makes, whose place the
+/// session keeps for its splice ([`spliced_at`]).
 pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
-    if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH) {
+    if exceeds_max_depth(body, MAX_PARSE_DEPTH) {
         return Err(Unrouted::Unparsable);
     }
     core::str::from_utf8(body).map_err(|_| Unrouted::Unparsable)?;
@@ -281,7 +220,7 @@ fn decodes(span: &[u8]) -> bool {
 /// they are `NotText` and refused as `NotAName` by the routing check.
 fn decoded(span: &[u8]) -> Result<ModelRead, ()> {
     if span.first() == Some(&b'"') {
-        serde_json::from_slice::<String>(span)
+        sonic_rs::from_slice::<String>(span)
             .map(ModelRead::Text)
             .map_err(|_| ())
     } else {
@@ -565,91 +504,20 @@ impl<'b> Skip<'b> {
     }
 }
 
-/// What a read of the body ([`readable`], once) names as its model: the model of a
-/// read already made.
-pub(crate) fn named_in(
-    read: &Result<Option<ModelRead>, Unrouted>,
-) -> Result<Option<String>, Unrouted> {
-    match read {
-        Err(unrouted) => Err(unrouted.clone()),
-        Ok(None) => Ok(None),
-        Ok(Some(ModelRead::Text(name))) if name.is_empty() => Err(Unrouted::EmptyModel),
-        Ok(Some(ModelRead::Text(name))) => Ok(Some(name.clone())),
-        Ok(Some(ModelRead::NotText)) => Err(Unrouted::NotAName),
-    }
-}
-
-/// A routed request: the configured model's name and entry, and the `model` the body named.
-pub type Routed<'m, V> = (&'m str, &'m V, Option<String>);
-
-/// The model a claimed request routes over among the `models` its claim's dialect `serves` (the
-/// generation's configured names, each with what this plane keeps of it), over a read of the body
-/// already made ([`readable`], once): the one it names, else the only one of that dialect
-/// configured.
-pub(crate) fn route_read<'m, V>(
-    read: &Result<Option<ModelRead>, Unrouted>,
-    models: &'m std::collections::BTreeMap<String, V>,
-    serves: impl Fn(&V) -> bool,
-) -> Result<Routed<'m, V>, Unrouted> {
-    #[cfg(test)]
-    crate::counts::bump(&crate::counts::ROUTE_READS);
-    let requested = named_in(read)?;
-    match &requested {
-        Some(name) => models
-            .get_key_value(name.as_str())
-            .filter(|(_, v)| serves(v))
-            .map(|(k, v)| (k.as_str(), v))
-            .ok_or_else(|| Unrouted::Unknown(echoed(name))),
-        None => {
-            let mut all = models.iter().filter(|(_, v)| serves(v));
-            match (all.next(), all.next()) {
-                (Some((k, v)), None) => Ok((k.as_str(), v)),
-                (None, _) => Err(Unrouted::NoModel),
-                (Some(_), Some(_)) => Err(Unrouted::Unnamed),
-            }
-        }
-    }
-    .map(|(name, entry)| (name, entry, requested))
-}
-
 /// The `upstream_model` splice: `body` with its top-level `model` value replaced by `upstream`, when
 /// the body names a model and it differs from `upstream`, appended to `out`; whether it was (`false`
 /// when the body passes through unchanged, and `out` is then no more than it was).
 #[must_use]
 pub fn spliced(body: &[u8], upstream: &str, out: &mut Vec<u8>) -> bool {
-    let kept = out.len();
-    if splice_into(body, upstream, out).is_none() {
-        out.truncate(kept);
-        return false;
-    }
-    true
-}
-
-/// [`spliced`]'s work, `None` where the body passes through.
-fn splice_into(body: &[u8], upstream: &str, out: &mut Vec<u8>) -> Option<()> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::MODEL_FINDS);
-    let span = match busbar_contract::spans::resolve_pointer(body, codec::PTR_MODEL) {
-        busbar_contract::spans::Resolved::Found(span) => span,
-        busbar_contract::spans::Resolved::Missing => return None,
-        busbar_contract::spans::Resolved::Malformed
-        | busbar_contract::spans::Resolved::NeedMore => {
-            // Ingress already validated the bounded document. Locate its model without
-            // converting numbers or reserializing any other value.
-            busbar_contract::spans::members(body, 0)?
-                .last(MODEL)?
-                .value()
-        }
+    let Ok(Some((ModelRead::Text(named), at))) = read_model(body) else {
+        return false;
     };
-    let named = body.get(span.start..span.end)?;
-    if !string_decodes(named) || Unescaped::of(named).eq(upstream.bytes()) {
-        return None;
+    if named == upstream {
+        return false;
     }
-    let at = At {
-        start: span.start,
-        end: span.end,
-    };
-    splice_at_into(body, at, upstream, out)
+    spliced_at(body, at, upstream, out)
 }
 
 /// The `upstream_model` splice at a known place: `body` with the value at `at` (its top-level
@@ -681,9 +549,7 @@ fn splice_at_into(body: &[u8], at: At, upstream: &str, out: &mut Vec<u8>) -> Opt
 pub fn valid(body: &[u8]) -> bool {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
-    if busbar_contract::spans::exceeds_max_depth(body, MAX_PARSE_DEPTH)
-        || core::str::from_utf8(body).is_err()
-    {
+    if exceeds_max_depth(body, MAX_PARSE_DEPTH) || core::str::from_utf8(body).is_err() {
         return false;
     }
     decodes(body)
@@ -691,45 +557,21 @@ pub fn valid(body: &[u8]) -> bool {
 
 /// Whether `span`, one string with its quotes, decodes: every escape
 /// whole and every surrogate paired.
+#[cfg(test)]
 fn string_decodes(span: &[u8]) -> bool {
-    let mut de = serde_json::Deserializer::from_slice(span);
-    <Valid as serde::Deserialize>::deserialize(&mut de).is_ok() && de.end().is_ok()
+    sonic_rs::from_slice::<String>(span).is_ok()
 }
 
-/// [`string_decodes`]'s visit: the one string read, nothing kept. Any other value is refused
-/// (only a string span is ever handed to it).
-struct Valid;
-
-impl<'de> serde::Deserialize<'de> for Valid {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(ValidVisitor)
-    }
-}
-
-struct ValidVisitor;
-
-impl<'de> serde::de::Visitor<'de> for ValidVisitor {
-    type Value = Valid;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a JSON string")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Valid, E> {
-        Ok(Valid)
-    }
-}
-
-/// The dialect whose claim `target` names (its path; a query is not the path), where one does.
+/// The dialect whose route `path` names (a query is not the path), where one does.
 #[must_use]
-pub fn dialect_at(target: &str) -> Option<u32> {
+pub fn dialect_at(path: &str) -> Option<u32> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::DIALECT_LOOKUPS);
-    let path = path_of(target);
-    tail::CLAIMS
+    let path = path_of(path);
+    tail::ROUTES
         .iter()
-        .find(|(_, t, _)| *t == path)
-        .map(|(_, _, dialect)| *dialect)
+        .find(|(_, p, ..)| *p == path)
+        .map(|(_, _, dialect, _)| *dialect)
 }
 
 /// A request target's path: the target up to its query, if it has one.
@@ -740,48 +582,6 @@ fn path_of(target: &str) -> &str {
 /// The role the one turn of a projected request is shown under: the caller's.
 pub const PROJECTED_ROLE: &str = "user";
 
-/// What a hook is shown of one request ([`projected`]): the entry it routes over, its dialect's
-/// name and the characters of the request document, which is the view's one turn and its body.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Projected<'r> {
-    /// The configured model the request routes over; empty when it routes over none.
-    pub entry: &'r str,
-    /// The dialect's name ([`tail::DIALECTS`]).
-    pub dialect: &'static str,
-    /// The request document's characters.
-    pub chars: usize,
-}
-
-/// Project one request of `dialect` for the hooks, over the `entry` it was routed over at arrival:
-/// the entry, the dialect's name and the size of the document.
-#[must_use]
-pub fn projected<'r>(request: &[u8], entry: &'r str, dialect: u32) -> Projected<'r> {
-    Projected {
-        entry,
-        dialect: tail::DIALECTS
-            .get(dialect as usize)
-            .copied()
-            .unwrap_or_default(),
-        chars: chars_of(request),
-    }
-}
-
-/// Project one request of `dialect` no arrival routed (the plane keeps no state for its unit):
-/// [`projected`] over the model it routes over among the `routes` of that dialect
-/// ([`route_read`]; `dialect_of` reads a route's dialect).
-#[must_use]
-pub fn project_read<'r, V>(
-    request: &[u8],
-    read: &Result<Option<ModelRead>, Unrouted>,
-    dialect: u32,
-    routes: &'r std::collections::BTreeMap<String, V>,
-    dialect_of: impl Fn(&V) -> u32,
-) -> Projected<'r> {
-    let entry =
-        route_read(read, routes, |r| dialect_of(r) == dialect).map_or("", |(name, _, _)| name);
-    projected(request, entry, dialect)
-}
-
 /// The characters of a request document, as the hook view counts them.
 #[must_use]
 pub fn chars_of(request: &[u8]) -> usize {
@@ -790,7 +590,6 @@ pub fn chars_of(request: &[u8]) -> usize {
         Err(_) => String::from_utf8_lossy(request).chars().count(),
     }
 }
-
 /// The document a request-stage hook's rewrite names (the rewrite JSON, `{"messages": [...],
 /// "tools": [...]}`, as the kernel hands it): the last message whose `content` is a JSON object,
 /// or a string holding one, or a message with no `role` that is itself an object.
@@ -825,7 +624,7 @@ fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
 fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
     let inner = quoted.get(1..quoted.len().checked_sub(1)?)?;
     let text = if inner.contains(&b'\\') {
-        Cow::Owned(serde_json::from_slice::<String>(quoted).ok()?.into_bytes())
+        Cow::Owned(sonic_rs::from_slice::<String>(quoted).ok()?.into_bytes())
     } else {
         Cow::Borrowed(inner)
     };
@@ -835,7 +634,7 @@ fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// A rewrite the plane will not apply: its document names a top-level `model` other than the model
 /// the request is routed over. The model is no rewritable member (a rewrite never switches the
 /// provider a request goes to); the plane REFUSES it, and the kernel refuses the unit, never
-/// forwarding the body un-rewritten (`busbar_contract::abi::plane::project_faults`).
+/// forwarding the body un-rewritten (IF section 8.6, `rewrite`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRewritten {
     /// The model the document names.
@@ -867,7 +666,7 @@ pub enum Rewrite {
 /// kept, anything else by its kind (its value may carry decision content).
 fn describe(named: &[u8], scratch: &mut Scratch) -> Cow<'static, str> {
     match named.first() {
-        Some(b'"') => Cow::Owned(serde_json::from_slice::<String>(named).unwrap_or_default()),
+        Some(b'"') => Cow::Owned(sonic_rs::from_slice::<String>(named).unwrap_or_default()),
         Some(b'{') => Cow::Borrowed("<an object>"),
         Some(b'[') => Cow::Borrowed("<an array>"),
         Some(b'n') => Cow::Borrowed("null"),
@@ -944,7 +743,7 @@ fn unchanged(current: &[u8], document: &[u8]) -> bool {
         return false;
     }
     let mut all = true;
-    let walked = busbar_contract::spans::scan(document, 0, |m| {
+    let walked = crate::spans::scan(document, 0, |m| {
         if !all || doc::names(Some(m.raw_key), MODEL) {
             return;
         }
@@ -962,60 +761,39 @@ fn unchanged(current: &[u8], document: &[u8]) -> bool {
 /// Whether no object in the JSON value `bytes` repeats a member name (compared decoded, so an
 /// escaped spelling is the same name). Unreadable bytes count as repeating.
 fn unique_names(bytes: &[u8]) -> bool {
-    use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-    use std::collections::BTreeSet;
-
-    struct Unique;
-    impl<'de> DeserializeSeed<'de> for Unique {
-        type Value = ();
-        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-            d.deserialize_any(self)
+    /// The most nested containers walked: the same bound every body is read to.
+    fn walk(value: &[u8], depth: usize) -> bool {
+        if depth > MAX_PARSE_DEPTH {
+            return false;
         }
-    }
-    impl<'de> Visitor<'de> for Unique {
-        type Value = ();
-        fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            f.write_str("a JSON value")
-        }
-        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-            Ok(())
-        }
-        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-            Ok(())
-        }
-        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-            Ok(())
-        }
-        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
-            Ok(())
-        }
-        fn visit_str<E>(self, _: &str) -> Result<(), E> {
-            Ok(())
-        }
-        fn visit_unit<E>(self) -> Result<(), E> {
-            Ok(())
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-            while seq.next_element_seed(Unique)?.is_some() {}
-            Ok(())
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-            let mut seen = BTreeSet::new();
-            while let Some(name) = map.next_key::<String>()? {
-                if !seen.insert(name) {
-                    return Err(serde::de::Error::custom("a member name repeats"));
-                }
-                map.next_value_seed(Unique)?;
+        match doc::trimmed(value).and_then(|v| v.first().copied()) {
+            Some(b'{') => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut sound = true;
+                let walked = crate::spans::scan(value, 0, |m| {
+                    if !sound {
+                        return;
+                    }
+                    let mut name = Vec::new();
+                    name.extend(Unescaped::of(m.raw_key));
+                    if !seen.insert(name) {
+                        sound = false;
+                        return;
+                    }
+                    sound = value
+                        .get(m.value_start..m.value_end)
+                        .is_some_and(|inner| walk(inner, depth + 1));
+                });
+                walked.is_some() && sound
             }
-            Ok(())
+            Some(b'[') => doc::Elems::new(value)
+                .is_some_and(|mut elems| elems.all(|element| walk(element, depth + 1))),
+            Some(_) => true,
+            None => false,
         }
     }
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    // Only ever called on a body `parsed` accepted, whose depth is already bounded.
-    de.disable_recursion_limit();
-    Unique.deserialize(&mut de).and_then(|()| de.end()).is_ok()
+    walk(bytes, 0)
 }
-
 /// [`rewritten_read`]'s request, built in `scratch`: the caller's members `document` keeps (the
 /// `model` always), in the caller's order, each the caller's own bytes where its value is unchanged,
 /// then the members the caller did not send, in name order. Whether it could be built.
@@ -1033,7 +811,7 @@ fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
     out.push(b'{');
     let mut first = true;
     let mut sound = true;
-    let walked = busbar_contract::spans::scan(current, 0, |m| {
+    let walked = crate::spans::scan(current, 0, |m| {
         if !sound {
             return;
         }
@@ -1091,58 +869,6 @@ fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
     done
 }
 
-/// A claimed request, classified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Arrived {
-    /// Its operation's index in [`tail::OP_CLASSES`].
-    pub op_class: u32,
-    /// Its index in [`tail::DIALECTS`].
-    pub dialect: u32,
-}
-
-/// Classify an arriving request by its verb and target: its operation, and the dialect its claim
-/// is.
-#[must_use]
-pub fn arrive(verb: &str, target: &str) -> Option<Arrived> {
-    let target = path_of(target);
-    if target == crate::classification::PATH && verb.eq_ignore_ascii_case("POST") {
-        return Some(Arrived {
-            op_class: 2,
-            dialect: 0,
-        });
-    }
-    let row = ops::row_for(verb, target)?;
-    let op_class = tail::OP_CLASSES.iter().position(|op| *op == row.op)?;
-    let dialect = tail::CLAIMS
-        .iter()
-        .find(|(v, t, _)| *t == target && v.eq_ignore_ascii_case(verb))?
-        .2;
-    Some(Arrived {
-        op_class: u32::try_from(op_class).ok()?,
-        dialect,
-    })
-}
-
-/// What the plane says to a piece of the caller's body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallerAnswer {
-    /// Nothing to emit. The kernel keeps the body and re-pushes it on every attempt.
-    Keep,
-    /// The body ended empty: a decision request carries the caller's state, so there is nothing
-    /// to forward. The kernel refuses the unit.
-    Empty,
-}
-
-/// Answer a caller piece. The kernel gathers the whole body and pushes it as one piece.
-#[must_use]
-pub fn caller_piece(bytes: &[u8], last: bool) -> CallerAnswer {
-    if last && bytes.is_empty() {
-        CallerAnswer::Empty
-    } else {
-        CallerAnswer::Keep
-    }
-}
-
 /// The request bound for the far end, answered to an ATTEMPT piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FarEndRequest {
@@ -1171,532 +897,9 @@ pub fn attempt_request(dialect: u32) -> Option<FarEndRequest> {
     })
 }
 
-/// Where a count the plane reports comes from: the far end's own counts are kept apart from the
-/// plane's floor; both bill.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// The far end's answer states it (`UNITS_REPORTED`); the request fee is reported so too, as
-    /// the contract reports a fee unit incurred (0 or 1 on its class).
-    Reported,
-    /// The far end reports a fractional count; `amount` carries exact micro-units.
-    ReportedMicros,
-    /// The plane's own floor for a success whose answer states no count (`UNITS_FLOOR`): one
-    /// decision.
-    Floor,
-}
-
-/// One unit count, as the plane reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Units {
-    /// Index into [`tail::BILLABLE_CLASSES`].
-    pub class: u32,
-    /// Where the count comes from.
-    pub source: Source,
-    /// The cumulative count: whole units except for [`Source::ReportedMicros`].
-    pub amount: u64,
-}
-
-/// A usage member the far end's success answer carries but that is not an exact representable
-/// count (or a required count it does not carry): located, never a silent 0.
-/// Present unreadable counts are refused; readable siblings still bill.
-/// Names the member's pointer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnreadableUsage(pub &'static str);
-
-/// What one answer bills: the decision count, the input and output tokens, and the request fee,
-/// each [`Units`] naming its own [`tail::BILLABLE_CLASSES`] class. `None` = nothing in that class.
-pub type Counts = [Option<Units>; 4];
-
-/// A usage member as the answer states it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Member {
-    /// The answer has no such member.
-    #[default]
-    Absent,
-    /// An exact non-negative count within the declared store range.
-    Exact(Count),
-    /// Present, and not a representable count.
-    Unreadable,
-}
-
-/// What a member of the answer is to the reading: `/error`, the dialect's usage parent (`/usage`
-/// for `jev`, `/execution` for `nanojev`), one of the three usage
-/// counts (by its index in its dialect's [`Usage::counted`]), or none of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Slot {
-    #[default]
-    Other,
-    Error,
-    Usage,
-    Count(usize),
-}
-
-/// Where a dialect's answer states its counts: the top-level member holding them, and the members
-/// under it, `(name, pointer)`, in [`Counts`]' order (decision, input tokens, output tokens).
-struct Usage {
-    parent: &'static [u8],
-    counted: &'static [(&'static [u8], &'static str)],
-    /// The decision count is required: a success with none bills the plane's floor and raises
-    /// 5029 ([`UnreadableUsage`]).
-    required: bool,
-}
-
-/// Each dialect's [`Usage`], in [`tail::DIALECTS`]' order: `jev` reads `/usage/units` (one decision
-/// when absent) and its tokens; `nanojev` reads the upstream's own billing unit,
-/// `/execution/states`, and a success with no count bills the plane's floor and raises 5029.
-const USAGE: [Usage; 2] = [
-    Usage {
-        parent: b"usage",
-        counted: &[
-            (b"units", PTR_USAGE_UNITS),
-            (b"input_tokens", PTR_USAGE_INPUT_TOKENS),
-            (b"output_tokens", PTR_USAGE_OUTPUT_TOKENS),
-        ],
-        required: false,
-    },
-    Usage {
-        parent: b"execution",
-        counted: &[(b"states", PTR_EXECUTION_STATES)],
-        required: true,
-    },
-];
-
-// Every dialect has its usage row: a dialect added without one fails to build.
-const _: () = assert!(USAGE.len() == tail::DIALECTS.len());
-
-/// The longest member name compared ("output_tokens"), with room.
-const KEY_CAP: usize = 16;
-/// What a member name's escape that names no ASCII character decodes to in the name read: a byte
-/// no UTF-8 text holds, so no name compared matches it.
-const NOT_ASCII: u8 = 0xFF;
-/// Bounded decimal spelling, including fractions and exponent notation: a count spelled in fewer
-/// bytes is read; one that fills the buffer (32 bytes or more, kept truncated) is unreadable.
-const SCALAR_CAP: usize = 32;
-
-/// The far end's answer, read as it is relayed.
-///
-/// Every piece is relayed to the caller unchanged, as it arrives, and read as it passes: a scan of
-/// the JSON structure that keeps only what the money rule reads (whether `/error` is there and not
-/// `null`, and the dialect's counts: `/usage/*`, or `/execution/states`), in fixed space. No byte of the answer is kept, so an
-/// answer of any size is read in the same few bytes, with no allocation and no blocking on the hot
-/// path, and the pieces may split the answer anywhere.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FarEndReading {
-    /// The nesting depth: `1` inside the top-level value.
-    depth: u32,
-    /// Whether the container at depth 1 and at depth 2 is an object.
-    object: [bool; 3],
-    /// In an object at depth 1 or 2: the next string is a member name.
-    want_key: bool,
-    /// Inside a string; the string is a member name; the last byte was its escape.
-    in_str: bool,
-    str_key: bool,
-    escaped: bool,
-    /// The member name being read, its escapes decoded (cut at [`KEY_CAP`]: a longer one is none
-    /// compared).
-    key: [u8; KEY_CAP],
-    key_len: usize,
-    /// In a member name: the hex digits of a `\u` escape still to read, and their value so far.
-    hex_left: u8,
-    hex: u32,
-    /// The member a value at depth 1, and at depth 2, belongs to.
-    at: [Slot; 3],
-    /// The scalar being read for `scalar_of` (cut at [`SCALAR_CAP`]: a longer one is no count).
-    scalar: [u8; SCALAR_CAP],
-    scalar_len: usize,
-    scalar_of: Option<Slot>,
-    /// `/error`: absent (`None`), `null` (`Some(false)`), or there (`Some(true)`).
-    error: Option<bool>,
-    /// The counts, in the dialect's [`Usage::counted`] order.
-    members: [Member; 3],
-    /// The dialect the answer is in ([`USAGE`]'s index).
-    dialect: u32,
-    /// The answer's first significant byte was read, and it opened an object: an answer whose
-    /// top-level value is no object states no usage a reading can find.
-    rooted: bool,
-    root_object: bool,
-}
-
-impl FarEndReading {
-    /// A reading of an answer in `dialect` ([`tail::DIALECTS`]' index), nothing received.
-    #[must_use]
-    pub fn for_dialect(dialect: u32) -> Self {
-        Self {
-            dialect,
-            ..Self::default()
-        }
-    }
-
-    /// The dialect's [`Usage`].
-    fn usage(&self) -> &'static Usage {
-        USAGE.get(self.dialect as usize).unwrap_or(&USAGE[0])
-    }
-
-    /// Read one far-end piece (relayed to the caller as it is, by the door), as far as the reading
-    /// depends on: inside a string that is no member name read, only its closing quote or an
-    /// escape changes the reading, so the scan jumps to the next of either (an answer is mostly
-    /// such string bytes); and once the root object is read whole, nothing after it is read.
-    pub fn piece(&mut self, bytes: &[u8]) {
-        let mut i = 0;
-        while i < bytes.len() {
-            if self.rooted && self.root_object && self.depth == 0 {
-                return;
-            }
-            if self.in_str && !self.str_key && !self.escaped {
-                match memchr::memchr2(b'"', b'\\', &bytes[i..]) {
-                    Some(skipped) => i += skipped,
-                    None => return,
-                }
-            }
-            self.byte(bytes[i]);
-            i += 1;
-        }
-    }
-
-    /// The member at the current depth a value starting now belongs to.
-    fn slot(&self) -> Slot {
-        match self.depth {
-            1 if self.object[1] => self.at[1],
-            2 if self.object[2] && self.at[1] == Slot::Usage => self.at[2],
-            _ => Slot::Other,
-        }
-    }
-
-    /// Whether the container the reading is in is an object it reads member names of.
-    fn in_object(&self) -> bool {
-        matches!(self.depth, 1 | 2) && self.object[self.depth as usize]
-    }
-
-    /// A value starts: `scalar` = it is a bare scalar (a number, `true`, `false`, `null`).
-    fn value(&mut self, scalar: Option<u8>) {
-        let slot = self.slot();
-        match (slot, scalar) {
-            (Slot::Usage, _) => self.members = [Member::Absent; 3],
-            (Slot::Error, None) => self.error = Some(true),
-            (Slot::Count(i), None) => self.members[i] = Member::Unreadable,
-            (Slot::Error | Slot::Count(_), Some(b)) => {
-                self.scalar[0] = b;
-                self.scalar_len = 1;
-                self.scalar_of = Some(slot);
-            }
-            _ => {}
-        }
-    }
-
-    /// The scalar being read, ended.
-    fn end_scalar(&mut self) {
-        let Some(slot) = self.scalar_of.take() else {
-            return;
-        };
-        (self.error, self.members) = self.with_scalar(slot);
-    }
-
-    /// `/error` and the counts as they stand once the scalar being read for `slot` ends.
-    fn with_scalar(&self, slot: Slot) -> (Option<bool>, [Member; 3]) {
-        let (mut error, mut members) = (self.error, self.members);
-        let raw = &self.scalar[..self.scalar_len];
-        match slot {
-            Slot::Error => error = Some(raw != b"null"),
-            Slot::Count(i) => {
-                members[i] = if raw == b"null" {
-                    Member::Absent
-                } else if self.scalar_len > SCALAR_CAP - 1 {
-                    Member::Unreadable
-                } else {
-                    count(raw).map_or(Member::Unreadable, Member::Exact)
-                };
-            }
-            _ => {}
-        }
-        (error, members)
-    }
-
-    /// A member name, read whole.
-    fn end_key(&mut self) {
-        let key = &self.key[..self.key_len.min(KEY_CAP)];
-        let named = if self.key_len > KEY_CAP {
-            Slot::Other
-        } else if self.depth == 1 {
-            match key {
-                b"error" => Slot::Error,
-                k if k == self.usage().parent => Slot::Usage,
-                _ => Slot::Other,
-            }
-        } else {
-            self.usage()
-                .counted
-                .iter()
-                .position(|(name, _)| *name == key)
-                .map_or(Slot::Other, Slot::Count)
-        };
-        // A repeated usage parent, or a repeated count inside it, supersedes what was read before
-        // it from the key on: an answer cut before the new value is read whole bills none of it.
-        match (self.depth, named) {
-            (1, Slot::Usage) => self.members = [Member::Absent; 3],
-            (2, Slot::Count(i)) if self.object[2] && self.at[1] == Slot::Usage => {
-                self.members[i] = Member::Absent;
-            }
-            _ => {}
-        }
-        if let 1 | 2 = self.depth {
-            self.at[self.depth as usize] = named;
-        }
-    }
-
-    /// One decoded byte of the member name being read.
-    fn key_byte(&mut self, b: u8) {
-        if self.key_len < KEY_CAP {
-            self.key[self.key_len] = b;
-        }
-        self.key_len = self.key_len.saturating_add(1);
-    }
-
-    /// One byte of a member name, read as JSON reads it (RFC 8259 section 7): an escape decoded,
-    /// `\u0075` and `u` being one name.
-    fn key_char(&mut self, b: u8, escaped: bool) {
-        if escaped {
-            match b {
-                b'u' => (self.hex_left, self.hex) = (4, 0),
-                b'b' => self.key_byte(0x08),
-                b'f' => self.key_byte(0x0c),
-                b'n' => self.key_byte(b'\n'),
-                b'r' => self.key_byte(b'\r'),
-                b't' => self.key_byte(b'\t'),
-                other => self.key_byte(other),
-            }
-        } else if self.hex_left > 0 {
-            let digit = char::from(b).to_digit(16).unwrap_or(0x1_0000);
-            self.hex = self.hex.saturating_mul(16).saturating_add(digit);
-            self.hex_left -= 1;
-            if self.hex_left == 0 {
-                let decoded = u8::try_from(self.hex).ok().filter(u8::is_ascii);
-                self.key_byte(decoded.unwrap_or(NOT_ASCII));
-            }
-        } else {
-            self.key_byte(b);
-        }
-    }
-
-    /// One byte of the answer.
-    fn byte(&mut self, b: u8) {
-        if self.rooted && self.root_object && self.depth == 0 {
-            return;
-        }
-        if self.in_str {
-            if self.escaped {
-                self.escaped = false;
-                if self.str_key {
-                    self.key_char(b, true);
-                }
-                return;
-            }
-            if self.str_key && self.hex_left > 0 && matches!(b, b'"' | b'\\') {
-                self.hex_left = 0;
-                self.key_byte(NOT_ASCII);
-            }
-            if b == b'"' {
-                self.in_str = false;
-                if self.str_key {
-                    self.end_key();
-                }
-            } else if b == b'\\' {
-                self.escaped = true;
-            } else if self.str_key {
-                self.key_char(b, false);
-            }
-            return;
-        }
-        if self.scalar_of.is_some() {
-            if !matches!(
-                b,
-                b' ' | b'\t' | b'\n' | b'\r' | b',' | b'}' | b']' | b':' | b'"' | b'{' | b'['
-            ) {
-                if self.scalar_len < SCALAR_CAP {
-                    self.scalar[self.scalar_len] = b;
-                    self.scalar_len += 1;
-                }
-                return;
-            }
-            self.end_scalar();
-        }
-
-        if !self.rooted && !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0xEF | 0xBB | 0xBF) {
-            self.rooted = true;
-            self.root_object = b == b'{';
-        }
-        match b {
-            b' ' | b'\t' | b'\n' | b'\r' | b':' => {}
-            b'"' => {
-                self.in_str = true;
-                self.escaped = false;
-                self.str_key = self.in_object() && self.want_key;
-                if self.str_key {
-                    self.key_len = 0;
-                    self.want_key = false;
-                } else {
-                    self.value(None);
-                }
-            }
-            b'{' | b'[' => {
-                self.value(None);
-                self.depth = self.depth.saturating_add(1);
-                if let 1 | 2 = self.depth {
-                    self.object[self.depth as usize] = b == b'{';
-                    self.at[self.depth as usize] = Slot::Other;
-                }
-                self.want_key = b == b'{';
-            }
-            b'}' | b']' => {
-                self.depth = self.depth.saturating_sub(1);
-                self.want_key = false;
-            }
-            b',' => self.want_key = self.in_object(),
-            _ => self.value(Some(b)),
-        }
-    }
-
-    /// The reading as the answer stands: a scalar the answer ended in is read as it is.
-    fn settled(&self) -> (Option<bool>, [Member; 3]) {
-        // Only the scalar's ending is applied, to copies of the two fields it touches: the whole
-        // reading is not cloned for each of the last piece's several asks.
-        match self.scalar_of {
-            Some(slot) => self.with_scalar(slot),
-            None => (self.error, self.members),
-        }
-    }
-
-    /// Whether the answer, with the far end's `status`, is a SUCCESS: a `2xx` status and no
-    /// `/error` member (a `null` one is none).
-    #[must_use]
-    pub fn success(&self, status: Option<u32>) -> bool {
-        status.is_some_and(|s| (200..300).contains(&s)) && self.settled().0 != Some(true)
-    }
-
-    /// Whether a completed provider measurement was explicitly refused.
-    #[must_use]
-    pub fn refused_count(&self) -> bool {
-        self.settled()
-            .1
-            .iter()
-            .any(|member| matches!(member, Member::Unreadable))
-    }
-
-    /// What the answer bills, read at the last piece: a non-success bills nothing; a success bills one `decision` (the plane's floor,
-    /// [`Source::Floor`]), or the whole count its
-    /// `/usage/units` reports (the hosted provider's count), its `/usage/input_tokens`
-    /// and `/usage/output_tokens` where it reports them, and the request fee (`1` of
-    /// [`tail::FEE_PER_REQUEST`]: a refused or failed unit owes none).
-    pub fn counts(&self, status: Option<u32>) -> Result<Counts, UnreadableUsage> {
-        if !self.success(status) {
-            return Ok([None; 4]);
-        }
-        let (_, members) = self.settled();
-        let usage = self.usage();
-        if !self.root_object {
-            return Err(UnreadableUsage(usage.counted[0].1));
-        }
-        let mut whole = [None; 3];
-        for (i, (_, pointer)) in usage.counted.iter().enumerate() {
-            whole[i] = match members[i] {
-                Member::Absent if i == 0 && usage.required => return Err(UnreadableUsage(pointer)),
-                Member::Absent => None,
-                Member::Exact(n) => Some(n),
-                Member::Unreadable => return Err(UnreadableUsage(pointer)),
-            };
-        }
-        Ok(Self::billed(whole))
-    }
-
-    /// Readable sibling counts after [`Self::counts`] reports [`UnreadableUsage`].
-    /// A present unreadable decision count is refused, never replaced by a floor.
-    /// Only an absent count retains the plane's one-decision floor.
-    #[must_use]
-    pub fn floored(&self, status: Option<u32>) -> Counts {
-        if !self.success(status) {
-            return [None; 4];
-        }
-        let (_, members) = self.settled();
-        let mut whole = [None; 3];
-        for (i, _) in self.usage().counted.iter().enumerate() {
-            whole[i] = match members[i] {
-                Member::Exact(n) => Some(n),
-                Member::Absent | Member::Unreadable => None,
-            };
-        }
-        let mut billed = Self::billed(whole);
-        if matches!(members[0], Member::Unreadable) {
-            billed[0] = None;
-        }
-        billed
-    }
-
-    /// What an answer the far end did not finish bills (its last piece flagged `PIECE_CUT`: its
-    /// connection failed, or the send's deadline passed, after its head): only each count the far
-    /// end reported whole before the cut and did not supersede by repeating its member or its
-    /// usage parent, and nothing for a non-success.
-    #[must_use]
-    pub fn cut(&self, status: Option<u32>) -> Counts {
-        if !self.success(status) {
-            return [None; 4];
-        }
-
-        let reported = |class: u32, member: Member| match member {
-            Member::Exact(amount) => Some(reported(class, amount)),
-            Member::Absent | Member::Unreadable => None,
-        };
-        [
-            reported(tail::CLASS_DECISION_INDEX, self.members[0]),
-            reported(tail::CLASS_INPUT_TOKENS_INDEX, self.members[1]),
-            reported(tail::CLASS_OUTPUT_TOKENS_INDEX, self.members[2]),
-            None,
-        ]
-    }
-
-    /// The counts of a success whose whole counts are `whole` (decision, input and output tokens).
-    fn billed(whole: [Option<Count>; 3]) -> Counts {
-        let decisions = whole[0].map_or(
-            Units {
-                class: tail::CLASS_DECISION_INDEX,
-                source: Source::Floor,
-                amount: 1,
-            },
-            |n| reported(tail::CLASS_DECISION_INDEX, n),
-        );
-        [
-            Some(decisions),
-            whole[1].map(|n| reported(tail::CLASS_INPUT_TOKENS_INDEX, n)),
-            whole[2].map(|n| reported(tail::CLASS_OUTPUT_TOKENS_INDEX, n)),
-            Some(reported(tail::CLASS_FEE_INDEX, Count::ONE)),
-        ]
-    }
-}
-
-/// Read a reported decimal exactly, refusing negative, inexact, or out-of-store-range counts.
-#[must_use]
-pub fn count(raw: &[u8]) -> Option<Count> {
-    Count::parse_bytes(raw)
-        .ok()
-        .filter(|n| !n.is_negative() && n.fits_a_64_bit_column())
-}
-
-/// Preserve the whole-unit ABI for integral quantities; fractional ones declare micro-units.
-fn reported(class: u32, count: Count) -> Units {
-    let micros = u64::try_from(count.micros()).expect("validated non-negative store count");
-    let (source, amount) = if micros % 1_000_000 == 0 {
-        (Source::Reported, micros / 1_000_000)
-    } else {
-        (Source::ReportedMicros, micros)
-    };
-    Units {
-        class,
-        source,
-        amount,
-    }
-}
-
 /// THE CALLER FIELDS THE FAR END NEVER RECEIVES: the ones the plane writes itself (the document
 /// type) and the ones naming the hop (`host`). The credential carriers and hop-by-hop fields
-/// (`busbar_contract::abi::host::conn::connector::NEVER_KEPT`) never reach the plane: busbar keeps
+/// (core's never-kept set) never reach the plane: busbar keeps
 /// them off every arrival.
 pub(crate) const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
 

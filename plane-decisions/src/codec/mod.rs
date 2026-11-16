@@ -16,6 +16,7 @@ pub const PTR_EXECUTION_STATES: &str = "/execution/states";
 
 /// The pointer a request names the model it is routed over at: its top-level `model`. Routing
 /// metadata, never decision content.
+#[cfg(test)]
 pub const PTR_MODEL: &str = "/model";
 
 /// The envelope member naming the document type of an outbound body.
