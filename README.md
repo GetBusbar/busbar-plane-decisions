@@ -19,7 +19,7 @@ route's `upstream_model`; a bound request-stage hook's rewrite replaces the docu
 - `jev`: `POST /v1/systemone`;
 - `nanojev`: `POST /api/evaluate`.
 
-A dialect's route is served only while some configured model uses it. It bills in the classes
+It bills in the classes
 `decision`, `input_tokens` and `output_tokens`: `jev` reads `usage.units` (one decision when absent)
 and the usage's tokens; `nanojev` reads `execution.states`. A count is an exact non-negative
 decimal: a whole one bills whole units, a fractional one (`2.5`) bills exact micro-units. A
@@ -29,34 +29,21 @@ a usage warning; an absent `jev` count does not.
 
 ## Config
 
-Off unless the deployment writes a `decisions:` section. The plane declares `decisions:` and reads
-the `providers:` section beside it (each model's provider and its `protocol`); it owns no other
-section. Unknown keys are refused.
-
-- `models`: the model names callers target, each `{ provider, upstream_model, protocol, ... }`
-  (the shared model entry). A model's dialect is its own `protocol`, else its provider's; a dialect
-  the plane does not speak is refused, naming `jev, nanojev`.
-- `hooks`: hook names (from the top-level `hooks:`) bound to every decisions request.
-- `upstream_credentials`: `own` (the default) or `passthrough`.
-- `catalog`: each configured model's catalogue entry, `{ description, release_date }`, both
-  non-empty. An entry naming no model under `models` is refused.
-- `ingress`: the listener the plane's claims are served on, `{ listen, tls, max_conns }`. busbar
-  reads and validates it itself (absent, the plane is served on the data listener `listen`).
-- `rate_card` and `fees`: the prices of the plane's classes (`decision`, `input_tokens`,
-  `output_tokens`) and of its `per_request` fee. busbar reads these two itself, before the section
-  reaches the plane, so they are not refused as unknown.
+Off unless the deployment writes a `decisions:` section. The plane has no settings of its own: the `decisions:`
+section's members (`models`, `hooks`, `upstream_credentials`, `catalog`, `ingress`, `rate_card` and `fees`) are
+core's, read and validated by core, which picks the provider for the model the plane states, prices the
+plane's classes and relays the credential. A model's dialect is its own `protocol`, else its provider's; the
+plane speaks `jev` and `nanojev`, and core refuses a model naming another. The plane opens on any older
+bag that is one JSON object and writes nothing back: it holds no data, so there is nothing to convert.
 
 ## Diagnostics
 
-`declares.json` states the plane's transport (`http`, outbound to providers and inbound at `ingress`) and no diagnostic code of its own: a success whose
-usage count cannot be read raises the core-owned 5029 (`usage-tap-decode-failed`). A count that is
-present but unreadable (not an exact non-negative decimal within the store's range, e.g. a
-string, `null`, a negative number, one finer than a micro-unit, or one spelled in more than 31
-bytes) is refused, never
-replaced by the floor: the plane marks the answer `count refused`, so busbar refuses the unit rather
-than bill it. A missing count (see above) is not refused; it bills the floor. 5029 is
-benign-recurring: each plane instance warns once per dialect and member, and logs later occurrences
-at debug.
+The plane declares no error number of its own. A success whose usage count cannot be read is logged by the
+plane (benign-recurring: each instance warns once per dialect and member, and logs later occurrences at
+debug). A count that is present but unreadable (not an exact non-negative decimal within the store's range,
+e.g. a string, `null`, a negative number, one finer than a micro-unit, or one spelled in more than 31
+bytes) is refused, never replaced by the floor: the plane states an audit row `usage.count_refused` and
+bills only the readable counts. A missing count bills the floor of one decision.
 
 ## Build
 

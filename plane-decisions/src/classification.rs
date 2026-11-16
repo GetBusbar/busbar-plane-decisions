@@ -59,7 +59,7 @@ impl Request {
             return Err("classification input exceeds byte limit");
         }
         let mut request: Self =
-            serde_json::from_slice(bytes).map_err(|_| "invalid classification request")?;
+            sonic_rs::from_slice(bytes).map_err(|_| "invalid classification request")?;
         // Ordered at insert (stable: equal labels stay adjacent for the duplicate check). A tier
         // list over the cap is refused below, so it is not worth ordering.
         if request.tiers.len() <= 32 {
@@ -160,7 +160,7 @@ impl Request {
         if bytes.len() > MAX_BYTES {
             return Err("classification response exceeds byte limit");
         }
-        serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
+        sonic_rs::from_slice::<serde::de::IgnoredAny>(bytes)
             .map_err(|_| "invalid classifier JSON")?;
         let value = doc::trimmed(bytes).ok_or("invalid classifier JSON")?;
         let answers = if dialect == 1 {
@@ -212,8 +212,9 @@ impl Request {
         // No score-to-confidence formula is inferred. NanoJev calibration is not asserted.
         out.extend_from_slice(br#"{"confidence":"#);
         match confidence {
-            Some(c) => serde_json::to_writer(&mut *out, &c)
-                .map_err(|_| "classification encoding failed")?,
+            Some(c) => {
+                sonic_rs::to_writer(&mut *out, &c).map_err(|_| "classification encoding failed")?
+            }
             None => out.extend_from_slice(NULL),
         }
         out.extend_from_slice(br#","label":"#);
@@ -296,7 +297,7 @@ fn probability(value: &[u8]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use sonic_rs::{json, JsonValueTrait, Value};
     fn request() -> Request {
         Request::parse(br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#).unwrap()
     }
@@ -313,7 +314,7 @@ mod tests {
     fn classification_preserves_absent_confidence_and_validates_probabilities() {
         let r = request();
         let out=normalized(&r,br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#,0).unwrap();
-        assert!(serde_json::from_slice::<Value>(&out).unwrap()["confidence"].is_null());
+        assert!(sonic_rs::from_slice::<Value>(&out).unwrap()["confidence"].is_null());
         for body in [
             json!({"choice":"arbitrary","confidence":1.0}),
             json!({"choice":"easy","confidence":1.1}),
@@ -325,7 +326,7 @@ mod tests {
             body["type"] = json!("choice");
             assert!(normalized(
                 &r,
-                &serde_json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
+                &sonic_rs::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
                 0
             )
             .is_err());
@@ -334,10 +335,10 @@ mod tests {
     #[test]
     fn classification_dialect_requests_and_nano_answer() {
         let r = request();
-        let j: Value = serde_json::from_slice(&provider_body(&r, 0, Some("pinned"))).unwrap();
+        let j: Value = sonic_rs::from_slice(&provider_body(&r, 0, Some("pinned"))).unwrap();
         assert_eq!(j["model"], "pinned");
         assert_eq!(j["questions"]["complexity"]["type"], "choice");
-        let n: Value = serde_json::from_slice(&provider_body(&r, 1, None)).unwrap();
+        let n: Value = sonic_rs::from_slice(&provider_body(&r, 1, None)).unwrap();
         assert_eq!(n["states"][0]["id"], "complexity");
         assert_eq!(
             n.as_object().unwrap().len(),
@@ -346,7 +347,7 @@ mod tests {
         );
         let result=normalized(&r,br#"{"states":[{"id":"complexity","answers":{"complexity":{"type":"choice","choice":"hard","confidence":0.99}}}]}"#,1).unwrap();
         assert!(
-            serde_json::from_slice::<Value>(&result).unwrap()["confidence"].is_null(),
+            sonic_rs::from_slice::<Value>(&result).unwrap()["confidence"].is_null(),
             "unrecognized NanoJev confidence is not assigned Jev semantics"
         );
     }
@@ -363,12 +364,12 @@ mod tests {
         let state = json!([{"role":"user","text":"hello"}]);
         assert_eq!(
             provider_body(&r, 0, Some("pinned")),
-            serde_json::to_vec(&json!({"model":"pinned","state":state,"questions":questions}))
+            sonic_rs::to_vec(&json!({"model":"pinned","state":state,"questions":questions}))
                 .unwrap()
         );
         assert_eq!(
             provider_body(&r, 1, None),
-            serde_json::to_vec(&json!({"states":[{"id":"complexity","state":state.to_string(),"questions":questions}]}))
+            sonic_rs::to_vec(&json!({"states":[{"id":"complexity","state":state.to_string(),"questions":questions}]}))
                 .unwrap()
         );
         let answer = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","confidence":1E0,"probabilities":{"hard":0.1e0,"easy":9E-1}}}}"#;

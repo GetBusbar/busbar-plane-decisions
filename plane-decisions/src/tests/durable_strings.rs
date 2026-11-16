@@ -1,7 +1,6 @@
 //! THE DURABLE-STRING PIN.
 
 use crate::driven::tail;
-use crate::meta::{CLASS_DECISION, PLANE_KEY};
 
 #[test]
 fn the_crate_is_the_renamed_one() {
@@ -9,17 +8,18 @@ fn the_crate_is_the_renamed_one() {
 }
 
 #[test]
-fn the_plane_key_stays_the_durable_string() {
-    assert_eq!(PLANE_KEY, "decision");
+fn the_meter_class_stays_the_durable_string() {
+    assert_eq!(tail::CLASS_DECISION, "decision");
+    assert_eq!(
+        tail::BILLABLE_CLASSES[tail::CLASS_DECISION_INDEX as usize].0,
+        "decision"
+    );
 }
 
 #[test]
-fn the_meter_class_stays_the_durable_string() {
-    assert_eq!(CLASS_DECISION.as_str(), "decision");
-    assert_eq!(
-        tail::BILLABLE_CLASSES[tail::CLASS_DECISION_INDEX as usize]
-            .0
-            .as_str(),
-        "decision"
-    );
+fn the_class_indexes_name_their_classes() {
+    let at = |i: u32| tail::BILLABLE_CLASSES[i as usize].0;
+    assert_eq!(at(tail::CLASS_FEE_INDEX), "request");
+    assert_eq!(at(tail::CLASS_INPUT_TOKENS_INDEX), "input_tokens");
+    assert_eq!(at(tail::CLASS_OUTPUT_TOKENS_INDEX), "output_tokens");
 }
