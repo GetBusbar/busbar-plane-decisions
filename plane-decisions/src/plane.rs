@@ -21,6 +21,7 @@ use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_abi::Plane;
 
 use crate::classification;
+use crate::codec::{decisions, gemini};
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::doc;
 use crate::driven::{self, tail, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage};
@@ -83,6 +84,14 @@ pub struct Session {
     classified: Vec<u8>,
     /// The classification answer outgrew [`classification::MAX_BYTES`].
     overflow: bool,
+    /// Bounded serialized body for the current translated attempt.
+    encoded: Vec<u8>,
+    /// Configured native model, never a caller credential or endpoint.
+    native_model: String,
+    /// Candidate validation failed before egress; rendered if no candidate can serve it.
+    invalid: Option<&'static str>,
+    /// Native retry advice retained until the bounded response has been validated.
+    retry_after: Vec<u8>,
 }
 
 impl Open for Decisions {
@@ -108,7 +117,11 @@ impl Open for Decisions {
         for dialect in tail::DIALECTS {
             d.item_nested(tag::D_DIALECT_AUTH, |n| {
                 n.put_text(rtag::TEXT, dialect)?;
-                n.put_text(rtag::TEXT, tail::PRESENT_HEADER)
+                n.put_text(rtag::TEXT, tail::PRESENT_HEADER)?;
+                if *dialect == "gemini-decisions" {
+                    n.put_text(tag::DA_KEY_HEADER, "x-goog-api-key")?;
+                }
+                Ok(())
             });
         }
         for (class, unit, expected) in tail::BILLABLE_CLASSES {
@@ -159,6 +172,16 @@ impl Plane for Decisions {
             dialect,
             ..Session::default()
         };
+        if op == ops::OP_DECISIONS {
+            if let Err(why) = decisions::document(body, decisions::REQUEST_LIMIT) {
+                respond_local(out, dialect, 400, why)?;
+                return Ok(session);
+            }
+            if doc::member(body, "model").is_none() {
+                respond_local(out, dialect, 400, driven::MISSING_MODEL)?;
+                return Ok(session);
+            }
+        }
         if op == ops::OP_CLASSIFY {
             match classification::Request::parse(body) {
                 Ok(request) => session.classification = Some(request),
@@ -177,21 +200,33 @@ impl Plane for Decisions {
                 return Ok(session);
             }
         };
+        if op == ops::OP_DECISIONS && req.flags & plane::RQ_PROJECT != 0 {
+            if let Err(why) = bounded_projection(body, &mut session.encoded) {
+                respond_local(out, dialect, 400, why)?;
+                return Ok(session);
+            }
+        }
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
         if let Some(model) = &model {
             out.put_fact_text(plane::W_MODEL, model)?;
         }
-        // The admission estimate: the least a success bills, one decision and its request fee.
+        // Legacy ingress retains its estimates. The Gemini ingress overrides the declared
+        // decision/request defaults to zero; its input-token reservation remains host policy.
         for class in [tail::CLASS_DECISION, tail::CLASS_REQUEST] {
             let estimate = UsageRec {
-                amount: 1,
+                amount: u64::from(op != ops::OP_DECISIONS),
                 scale: 0,
                 source: plane::SRC_ESTIMATED,
             };
             out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
         if req.flags & plane::RQ_PROJECT != 0 {
-            project(out, model.as_deref(), body)?;
+            project(
+                out,
+                model.as_deref(),
+                body,
+                (op == ops::OP_DECISIONS).then_some(session.encoded.as_slice()),
+            )?;
         }
         session.caller = driven::relayed_fields(
             req.headers
@@ -217,12 +252,30 @@ impl Plane for Decisions {
         else {
             return decline(out);
         };
+        if !supported_pair(s.dialect, dialect) {
+            s.invalid = Some("unsupported Decisions ingress and target profile");
+            return decline(out);
+        }
+        s.encoded.clear();
+        if dialect == tail::DIALECT_GEMINI {
+            let translated = decisions::Request::parse(&s.body, shape(s.dialect))
+                .and_then(|request| gemini::encode(&request, target.model.get(), &mut s.encoded));
+            if let Err(why) = translated {
+                s.encoded.clear();
+                s.invalid = Some(why);
+                return decline(out);
+            }
+            s.native_model.clear();
+            s.native_model.push_str(target.model.get());
+        }
+        s.invalid = None;
         // A new attempt starts a new far-end answer.
         s.far_dialect = dialect;
         s.reading = FarEndReading::for_dialect(dialect);
         s.status = None;
         s.classified.clear();
         s.overflow = false;
+        s.retry_after.clear();
 
         let mut path = String::with_capacity(target.base_path.len() + request.target.len());
         path.push_str(target.base_path.get().trim_end_matches('/'));
@@ -241,6 +294,7 @@ impl Plane for Decisions {
         let upstream = (!upstream.is_empty()).then_some(upstream);
         let mut built = Vec::new();
         let sent: &[u8] = match (&s.classification, upstream) {
+            _ if dialect == tail::DIALECT_GEMINI => &s.encoded,
             (Some(request), _) => {
                 request.provider_body(dialect, upstream, &mut built);
                 &built
@@ -267,6 +321,9 @@ impl Plane for Decisions {
             plane::FROM_UPSTREAM if exchange == 0 => self.far_end(h, s, flags, bytes, out),
             // Core exhausted its candidates: its refusal, in this dialect's envelope.
             plane::FROM_CORE if flags & plane::P_EXHAUSTED != 0 => {
+                if let Some(why) = s.invalid {
+                    return respond_local(out, s.dialect, 400, why);
+                }
                 let (status, text) = refusal_of(bytes)?;
                 respond_local(out, s.dialect, status, text)
             }
@@ -301,6 +358,10 @@ impl Plane for Decisions {
             &mut scratch,
         ) {
             Ok(Some(driven::Rewrite::Replaced)) => {
+                if s.dialect == tail::DIALECT_GEMINI {
+                    decisions::document(&scratch.out, decisions::REQUEST_LIMIT)
+                        .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
+                }
                 s.body.clear();
                 s.body.extend_from_slice(&scratch.out);
                 Ok(())
@@ -367,6 +428,11 @@ impl Decisions {
         if flags & plane::P_HEAD != 0 {
             let head = Head::of(bytes)?;
             s.status = Some(head.status);
+            if s.far_dialect == tail::DIALECT_GEMINI {
+                if let Some(retry_after) = head.retry_after {
+                    s.retry_after.extend_from_slice(retry_after);
+                }
+            }
             // A non-success is the far end's own answer, relayed whole: no retry, no failover.
             if let Some(class) = failure_class(head.status) {
                 let attempt = AttemptRec {
@@ -376,7 +442,7 @@ impl Decisions {
                 };
                 out.put_pod_tail(tag::ATTEMPT, &attempt, b"")?;
             }
-            if s.classification.is_none() {
+            if s.classification.is_none() && s.far_dialect != tail::DIALECT_GEMINI {
                 out.put_pod(
                     tag::RESPOND,
                     &Respond {
@@ -392,9 +458,14 @@ impl Decisions {
         }
         if flags & plane::P_BODY != 0 {
             s.reading.piece(bytes);
-            if s.classification.is_some() {
+            if s.classification.is_some() || s.far_dialect == tail::DIALECT_GEMINI {
                 if !s.overflow {
-                    if s.classified.len().saturating_add(bytes.len()) > classification::MAX_BYTES {
+                    let limit = if s.far_dialect == tail::DIALECT_GEMINI {
+                        decisions::REPLY_LIMIT
+                    } else {
+                        classification::MAX_BYTES
+                    };
+                    if s.classified.len().saturating_add(bytes.len()) > limit {
                         s.overflow = true;
                         s.classified.clear();
                     } else {
@@ -427,6 +498,9 @@ impl Decisions {
             }
         };
         if !cut {
+            if s.far_dialect == tail::DIALECT_GEMINI {
+                self.gemini_reply(s, out)?;
+            }
             if let Some(request) = &s.classification {
                 let mut reply = Vec::new();
                 let normalized = if !s.overflow && s.reading.success(s.status) {
@@ -476,8 +550,11 @@ impl Decisions {
         pointer: &'static str,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        let refused = s.reading.success(s.status) && s.reading.refused_count();
-        let consequence = if refused {
+        let refused = s.reading.success(s.status)
+            && (s.reading.refused_count() || s.far_dialect == tail::DIALECT_GEMINI);
+        let consequence = if s.far_dialect == tail::DIALECT_GEMINI {
+            "unknown or inconsistent native token usage remains unknown; no floor is substituted"
+        } else if refused {
             "a present unreadable count is refused, never replaced by a floor"
         } else {
             "no count is present, so the success bills the plane's floor of one decision"
@@ -504,6 +581,71 @@ impl Decisions {
         }
         Ok(())
     }
+
+    fn gemini_reply(&self, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> {
+        s.encoded.clear();
+        let status = s.status.unwrap_or(502);
+        let result = if s.overflow {
+            Err("provider decision response exceeds byte limit")
+        } else if (200..300).contains(&status) {
+            decisions::Request::parse(&s.body, shape(s.dialect)).and_then(|request| {
+                gemini::normalize(&request, &s.native_model, &s.classified, &mut s.encoded)
+            })
+        } else {
+            decisions::document(&s.classified, decisions::REPLY_LIMIT).and_then(|()| {
+                let error = decisions::member(&s.classified, "error")?;
+                if doc::distinct_keys(error).is_none() {
+                    return Err("invalid provider error envelope");
+                }
+                decisions::string(decisions::member(error, "message")?, false)
+            })
+        };
+        if let Err(why) = result {
+            // END belongs to finish, so render just this bounded error body here.
+            s.encoded.clear();
+            driven::refusal_body(s.dialect, 502, why, &mut |piece| {
+                s.encoded.extend_from_slice(piece)
+            });
+            out.put_pod(
+                tag::RESPOND,
+                &Respond {
+                    status: 502,
+                    flags: 0,
+                },
+            )?;
+            out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+            out.put(tag::BODY, &s.encoded)?;
+        } else {
+            out.put_pod(tag::RESPOND, &Respond { status, flags: 0 })?;
+            out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+            if !s.retry_after.is_empty() {
+                out.put_pair(rtag::PAIR, "retry-after", &s.retry_after)?;
+            }
+            out.put(
+                tag::BODY,
+                if (200..300).contains(&status) {
+                    &s.encoded
+                } else {
+                    &s.classified
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn shape(dialect: u32) -> decisions::Shape {
+    if dialect == tail::DIALECT_GEMINI {
+        decisions::Shape::Array
+    } else {
+        decisions::Shape::Keyed
+    }
+}
+
+fn supported_pair(ingress: u32, target: u32) -> bool {
+    // The legacy keyed ingress retains its preselection Jev estimate. Its Gemini adapter
+    // remains deferred until the generic host can select profile-specific admission estimates.
+    (ingress == tail::DIALECT_GEMINI) == (target == tail::DIALECT_GEMINI)
 }
 
 /// The far end's head: its status, its document type and the wait it asked for.
@@ -511,6 +653,7 @@ struct Head<'a> {
     status: u32,
     content_type: Option<&'a [u8]>,
     retry_after_s: u64,
+    retry_after: Option<&'a [u8]>,
 }
 
 impl<'a> Head<'a> {
@@ -520,6 +663,7 @@ impl<'a> Head<'a> {
             status: 0,
             content_type: None,
             retry_after_s: 0,
+            retry_after: None,
         };
         for record in Records::new(bytes) {
             let record = record?;
@@ -530,6 +674,7 @@ impl<'a> Head<'a> {
                     if name.eq_ignore_ascii_case(FIELD_CONTENT_TYPE) {
                         head.content_type = Some(value);
                     } else if name.eq_ignore_ascii_case(crate::codec::FIELD_RETRY_AFTER) {
+                        head.retry_after = (value.len() <= 128).then_some(value);
                         head.retry_after_s = core::str::from_utf8(value)
                             .ok()
                             .and_then(|v| v.trim().parse().ok())
@@ -620,7 +765,12 @@ fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
 
 /// RQ_PROJECT: the PJ_* facts and the one CONVERSATION turn, the request document as the caller's text.
 /// The plane reads nothing of the content for itself: no fact is minted from it.
-fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8]) -> Result<(), Fail> {
+fn project(
+    out: &mut Out<'_>,
+    model: Option<&str>,
+    body: &[u8],
+    bounded: Option<&[u8]>,
+) -> Result<(), Fail> {
     if let Some(model) = model {
         out.put_fact_text(fact::PJ_MODEL, model)?;
     }
@@ -629,6 +779,9 @@ fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8]) -> Result<(), Fa
     out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
     out.put_fact(fact::PJ_TEXT_COMPLETE, 1)?;
+    if let Some(turn) = bounded {
+        return out.put(rtag::CONVERSATION, turn).map_err(Fail::from);
+    }
     let text = String::from_utf8_lossy(body);
     let mut turn = Vec::with_capacity(body.len() + 48);
     turn.extend_from_slice(br#"{"messages":[{"role":""#);
@@ -638,6 +791,14 @@ fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8]) -> Result<(), Fa
     turn.extend_from_slice(b"}]}");
     out.put(rtag::CONVERSATION, &turn)?;
     Ok(())
+}
+
+fn bounded_projection(body: &[u8], bytes: &mut Vec<u8>) -> decisions::Result<()> {
+    let mut out = decisions::Output::new(bytes, decisions::REQUEST_LIMIT);
+    out.raw(br#"{"messages":[{"role":"user","content":"#);
+    out.quoted(|put| put(body));
+    out.raw(b"}]}");
+    out.finish()
 }
 
 #[cfg(test)]
@@ -677,6 +838,32 @@ mod tests {
             assert!((*dialect as usize) < tail::DIALECTS.len());
         }
         assert_eq!(driven::route_of(0), None);
+    }
+
+    #[test]
+    fn gemini_ingress_and_target_are_explicitly_paired() {
+        assert!(supported_pair(tail::DIALECT_GEMINI, tail::DIALECT_GEMINI));
+        for legacy in [tail::DIALECT_JEV, tail::DIALECT_NANOJEV] {
+            assert!(!supported_pair(legacy, tail::DIALECT_GEMINI));
+            assert!(!supported_pair(tail::DIALECT_GEMINI, legacy));
+            assert!(supported_pair(legacy, legacy));
+        }
+        assert!(supported_pair(tail::DIALECT_JEV, tail::DIALECT_NANOJEV));
+        assert!(supported_pair(tail::DIALECT_NANOJEV, tail::DIALECT_JEV));
+    }
+
+    #[test]
+    fn gemini_projection_is_bounded_after_json_escaping() {
+        let mut bytes = Vec::new();
+        bounded_projection(br#"{"input":"a\"b"}"#, &mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            br#"{"messages":[{"role":"user","content":"{\"input\":\"a\\\"b\"}"}]}"#
+        );
+        let body = format!(r#"{{"input":"{}"}}"#, "\\\\".repeat(8 * 1024 * 1024));
+        assert!(body.len() < decisions::REQUEST_LIMIT);
+        assert!(bounded_projection(body.as_bytes(), &mut bytes).is_err());
+        assert!(bytes.is_empty());
     }
 
     #[test]

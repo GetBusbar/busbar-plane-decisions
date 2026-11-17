@@ -12,12 +12,16 @@ First-party signed kind:plane plugin cdylib: the decisions plane, packaged as a 
 ## What it is for
 
 `busbar-plane-decisions` is busbar's decisions plane: a decision request routed by its `model` to a
-decision provider, governed and metered as busbar meters a request. It speaks two dialects, each a
-direct HTTP+JSON relay of the caller's body (only the top-level `model` is rewritten, to the
+decision provider, governed and metered as busbar meters a request. Its two original dialects are
+direct HTTP+JSON relays of the caller's body (only the top-level `model` is rewritten, to the
 route's `upstream_model`; a bound request-stage hook's rewrite replaces the document):
 
 - `jev`: `POST /v1/systemone`;
 - `nanojev`: `POST /api/evaluate`.
+
+The opt-in `gemini-decisions` profile translates `POST /v1/decisions` to Google's native Decisions
+API. Its supported subset and distinct accounting are described below; it is not a generic Gemini
+text-generation profile.
 
 It bills in the classes
 `decision`, `input_tokens` and `output_tokens`: `jev` reads `usage.units` (one decision when absent)
@@ -33,7 +37,7 @@ Off unless the deployment writes a `decisions:` section. The plane has no settin
 section's members (`models`, `hooks`, `upstream_credentials`, `catalog`, `ingress`, `rate_card` and `fees`) are
 core's, read and validated by core, which picks the provider for the model the plane states, prices the
 plane's classes and relays the credential. A model's dialect is its own `protocol`, else its provider's; the
-plane speaks `jev` and `nanojev`, and core refuses a model naming another. The plane opens on any older
+plane speaks `jev`, `nanojev` and `gemini-decisions`, and core refuses a model naming another. The plane opens on any older
 bag that is one JSON object and writes nothing back: it holds no data, so there is nothing to convert.
 
 ## Diagnostics
@@ -44,6 +48,60 @@ debug). A count that is present but unreadable (not an exact non-negative decima
 e.g. a string, `null`, a negative number, one finer than a micro-unit, or one spelled in more than 31
 bytes) is refused, never replaced by the floor: the plane states an audit row `usage.count_refused` and
 bills only the readable counts. A missing count bills the floor of one decision.
+That legacy floor applies only to Jev/NanoJev. Gemini missing usage remains unknown and raises a
+measurement diagnostic; valid sibling token counts still settle.
+
+## Gemini Decision 1 inline compatibility
+
+Configure the selected model or provider with `protocol: gemini-decisions`, native
+`upstream_model: gemini-decision-1`, and provider origin
+`https://generativelanguage.googleapis.com`. Core owns selection, origin policy, credentials,
+admission, quota and pricing. This plugin declares `x-goog-api-key` header presentation and
+`POST /v1beta/decisions`; it never reads a key or makes its own HTTP calls. A caller cannot override
+the origin or credential in the request.
+
+```json
+{"model":"your-configured-alias","input":"The parcel arrived broken.","questions":[{"name":"damaged","type":"predicate","instructions":"Does the customer report damage?"}]}
+```
+
+The public question array accepts predicates, choices with distinct boolean/string values, and
+scores with labelled levels. The response array preserves question order, repeated or omitted
+names, typed choice values and score labels. Native `noul`, choice and score results are validated
+before any success body is sent; confidence values are never synthesized. This is a bounded
+compatibility subset, not a claim of full native OpenAI Decisions support.
+
+Input can be text or ordered user messages containing text and inline image parts. Top-level
+`audio` and `videos` accept base64 data URLs or `{content_type,base64}` objects and follow input
+parts in that order. Limits are 128 questions, 2–255 choices, 2–10 score levels, 16 images,
+four audio clips, two videos, 20 MiB aggregate decoded inline media, 32 MiB input/encoded request,
+4 MiB upstream/normalized response and JSON depth 100. Google enforces actual media validity,
+dimensions, duration and context tokens. Configured host bounds may be smaller.
+
+Remote media, PDFs, box questions, non-user roles, tool/history blocks, streaming, caching and
+generation options are explicitly unsupported. Unsupported fields, duplicate object members and
+cross-profile requests are refused before egress. The existing classification operation does not
+target Gemini. Local `/v1/decisions` errors have an `error` object with `type`, `code`, `message`
+and `param`; upstream non-successes preserve native status, bounded error JSON and Retry-After.
+Malformed or oversized upstream answers become bounded 502 errors while known usage still settles.
+
+This incremental slice refuses `/v1/systemone` → Gemini before egress. That translation remains
+planned: legacy System One declares a Jev admission minimum before target selection, so enabling
+Gemini there first needs the shared selected-profile estimate contract. The keyed codec and its
+fixtures do not advertise a working route pair. Existing Jev/NanoJev ingress behavior is preserved.
+The remaining admission prerequisite is tracked in [Decisions #6](https://github.com/GetBusbar/busbar-plane-decisions/-/work_items/6).
+
+Only exact integer `usage.total_input_tokens` and zero `total_output_tokens` are measured;
+`total_tokens` must agree. Modality metadata is validated without billing tokens a second time.
+No Jev decision/request fee or token estimate is fabricated. Operator rate cards and admission
+reservations remain host configuration. Google's documented paid price on 16 November 2026 is
+USD 0.10 per million input tokens, with zero output tokens; this dated fact does not select an
+account tier or install a price.
+
+Primary contracts: [Google Decisions](https://aistudio.google.com/docs/decisions-api),
+[Google pricing](https://aistudio.google.com/docs/pricing#gemini-decision).
+Tests use synthetic provider fixtures, not live credentials. Remote-image fetching, other major
+provider adapters, release-bound capability publication and assembled host admission/custody
+qualification remain separate work; an existing Jev-shaped endpoint is not provider certification.
 
 ## Build
 

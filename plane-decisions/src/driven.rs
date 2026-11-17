@@ -20,13 +20,16 @@ pub mod tail {
 
     /// The dialects this plane speaks, in index order: `jev` ([`DIALECT_JEV`]) and `nanojev`
     /// ([`DIALECT_NANOJEV`]). They are the words a member's `Target.dialect` carries.
-    pub const DIALECTS: &[&str] = &["jev", "nanojev"];
+    pub const DIALECTS: &[&str] = &["jev", "nanojev", "gemini-decisions"];
 
     /// The index of `jev` in [`DIALECTS`].
     pub const DIALECT_JEV: u32 = 0;
 
     /// The index of `nanojev` in [`DIALECTS`].
     pub const DIALECT_NANOJEV: u32 = 1;
+
+    /// Google's native Decisions endpoint; credentials remain host-owned.
+    pub const DIALECT_GEMINI: u32 = 2;
 
     /// The presentation both dialects state for their outbound credential (`PRESENT_HEADER` with no
     /// field: the operator's key travels as `Authorization: Bearer`). Core alone reads it (IF §12.18).
@@ -83,6 +86,7 @@ pub mod tail {
         (1, ops::PATH_SYSTEMONE, DIALECT_JEV, ops::OP_SYSTEMONE),
         (2, ops::PATH_EVALUATE, DIALECT_NANOJEV, ops::OP_EVALUATE),
         (3, classification::PATH, DIALECT_JEV, ops::OP_CLASSIFY),
+        (4, ops::PATH_DECISIONS, DIALECT_GEMINI, ops::OP_DECISIONS),
     ];
 
     /// The claims a member's dialect is sent at, `(verb, target, dialect)`: each dialect's one decision
@@ -90,6 +94,7 @@ pub mod tail {
     pub const CLAIMS: &[(&str, &str, u32)] = &[
         ("POST", ops::PATH_SYSTEMONE, DIALECT_JEV),
         ("POST", ops::PATH_EVALUATE, DIALECT_NANOJEV),
+        ("POST", "/v1beta/decisions", DIALECT_GEMINI),
     ];
 }
 
@@ -761,7 +766,7 @@ fn unchanged(current: &[u8], document: &[u8]) -> bool {
 
 /// Whether no object in the JSON value `bytes` repeats a member name (compared decoded, so an
 /// escaped spelling is the same name). Unreadable bytes count as repeating.
-fn unique_names(bytes: &[u8]) -> bool {
+pub(crate) fn unique_names(bytes: &[u8]) -> bool {
     /// The most nested containers walked: the same bound every body is read to.
     fn walk(value: &[u8], depth: usize) -> bool {
         if depth > MAX_PARSE_DEPTH {
@@ -968,6 +973,21 @@ where
 /// Render a refusal the kernel decided, its status and message unchanged, in the selected
 /// dialect's error envelope, handed to `put` a piece at a time.
 pub fn refusal_body(dialect: u32, status: u16, text: &str, put: &mut dyn FnMut(&[u8])) {
+    if dialect == tail::DIALECT_GEMINI {
+        let kind = match status {
+            401 => "authentication_error",
+            403 => "permission_error",
+            429 => "rate_limit_error",
+            400..=499 => "invalid_request_error",
+            _ => "server_error",
+        };
+        put(br#"{"error":{"type":"#);
+        doc::put_string(kind, &mut *put);
+        put(br#", "code":"decision_request_refused","message":"#);
+        doc::put_string(text, &mut *put);
+        put(br#", "param":null}}"#);
+        return;
+    }
     if dialect != tail::DIALECT_NANOJEV {
         if status == 422 {
             codec::put_validation_error_body(text, put);

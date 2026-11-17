@@ -3,6 +3,18 @@ use crate::codec::tests::read_raw;
 use crate::ops;
 use crate::reading::reported;
 
+/// DES-1 Gemini inline: the public compatibility route and provider-native target
+/// are distinct; an ordinary Jev alias cannot satisfy this contract.
+#[test]
+fn gemini_decisions_endpoint_is_a_distinct_native_protocol() {
+    let dialect = dialect_of("gemini-decisions").expect("Gemini Decisions is advertised");
+    assert_eq!(route_of(4), Some((dialect, "decisions")));
+    let target = attempt_request(dialect).expect("Gemini has a native target");
+    assert_eq!(target.verb, "POST");
+    assert_eq!(target.target, "/v1beta/decisions");
+    assert_ne!(target.target, ops::PATH_SYSTEMONE);
+}
+
 /// [`rewritten_read`] over the caller model a read of the body made here names, its request as
 /// bytes.
 fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>>, NotApplied> {
@@ -79,7 +91,8 @@ fn a_route_names_its_dialect_and_op_class() {
     assert_eq!(route_of(1), Some((tail::DIALECT_JEV, ops::OP_SYSTEMONE)));
     assert_eq!(route_of(2), Some((tail::DIALECT_NANOJEV, ops::OP_EVALUATE)));
     assert_eq!(route_of(3), Some((tail::DIALECT_JEV, ops::OP_CLASSIFY)));
-    assert_eq!(route_of(4), None);
+    assert_eq!(route_of(4), Some((tail::DIALECT_GEMINI, ops::OP_DECISIONS)));
+    assert_eq!(route_of(u32::MAX), None);
 }
 
 #[test]

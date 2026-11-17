@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The decisions plane for busbar (`module: decisions`): the plugin interface's plane kind over the jev and nanojev dialects (byte-identity passthrough of the caller's body)."
+description = "Busbar's decisions plane: Jev/NanoJev relay and Gemini Decision 1 inline compatibility."
 
 [lints]
 workspace = true
@@ -23,6 +23,7 @@ crate-type = ["rlib"]
 # to tell which one it registered.
 
 [dependencies]
+base64 = { workspace = true }
 # The ONE busbar crate a plugin names (IF §15.1); default features only (the host side is core's).
 busbar-plugin-abi = { workspace = true }
 # The object notation the jev dialect speaks, on the fleet's JSON seam (SERDE-JSON-EXIT: no serde_json in

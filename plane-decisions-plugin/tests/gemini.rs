@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: Apache-2.0
+// Gemini's served protocol exchange through the generic safe test facade; no live credentials.
+use busbar_plugin_abi::{
+    plane as p,
+    records::{tag, Reply, U32Rec, Writer},
+};
+use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
+use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
+
+fn request() -> PlaneIn<'static> {
+    PlaneIn {
+        route: 4,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path: "/v1/decisions",
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    }
+}
+
+fn target() -> TargetIn<'static> {
+    TargetIn {
+        attempt: 1,
+        flags: 0,
+        dialect: "gemini-decisions",
+        model: "gemini-decision-1",
+        base_path: "",
+        upstream: "https://generativelanguage.googleapis.com",
+        provider: "configured-google",
+        params: &[],
+    }
+}
+
+const INPUT: &[u8] = br#"{"model":"alias","input":"Evidence","questions":[{"type":"predicate","instructions":"Check"}]}"#;
+const ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.6}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
+
+#[test]
+fn gemini_native_exchange_is_bounded_and_settles_only_reported_tokens() {
+    let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("gemini-fixture", b"{}").unwrap();
+    let mut estimates = Vec::new();
+    let mut session = port
+        .request(&request(), INPUT, &mut |out| {
+            if let PlaneOut::Expect {
+                class,
+                amount,
+                scale,
+            } = out
+            {
+                estimates.push((class.to_owned(), amount, scale));
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        estimates,
+        [("decision".to_owned(), 0, 0), ("request".to_owned(), 0, 0)]
+    );
+    let (mut method, mut path, mut body, mut headers) =
+        (String::new(), String::new(), Vec::new(), Vec::new());
+    port.upstream(&mut session, &target(), &mut |out| match out {
+        PlaneOut::UpMethod(value) => method.push_str(value),
+        PlaneOut::UpPath(value) => path.push_str(value),
+        PlaneOut::UpBody(value) => body.extend_from_slice(value),
+        PlaneOut::Header(name, value) => headers.push((name.to_owned(), value.to_vec())),
+        _ => {}
+    })
+    .unwrap();
+    assert_eq!(method, "POST");
+    assert_eq!(path, "/v1beta/decisions");
+    assert_eq!(body, br#"{"model":"gemini-decision-1","input":[{"type":"text","text":"Evidence"}],"questions":{"q000":{"instructions":"Check","type":"noul"}}}"#);
+    assert_eq!(
+        headers,
+        [("content-type".to_owned(), b"application/json".to_vec())]
+    );
+    let mut head = Reply::new();
+    head.put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .unwrap();
+    port.piece(
+        &mut session,
+        p::FROM_UPSTREAM,
+        0,
+        p::P_HEAD,
+        head.as_bytes(),
+        &mut |_| panic!("no client head before validation"),
+    )
+    .unwrap();
+    for piece in ANSWER.chunks(7) {
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_BODY,
+            piece,
+            &mut |_| panic!("no partial answer"),
+        )
+        .unwrap();
+    }
+    let (mut status, mut result, mut usage, mut ended) = (None, Vec::new(), Vec::new(), false);
+    port.piece(
+        &mut session,
+        p::FROM_UPSTREAM,
+        0,
+        p::P_END,
+        &[],
+        &mut |out| match out {
+            PlaneOut::Respond { status: value } => status = Some(value),
+            PlaneOut::Body(value) => result.extend_from_slice(value),
+            PlaneOut::Usage {
+                class,
+                amount,
+                scale,
+                source,
+            } => usage.push((class.to_owned(), amount, scale, source)),
+            PlaneOut::End => ended = true,
+            _ => {}
+        },
+    )
+    .unwrap();
+    assert_eq!(status, Some(200));
+    assert!(ended);
+    assert_eq!(result, br#"{"model":"gemini-decision-1","answers":[{"type":"predicate","probability":0.8}],"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
+    assert_eq!(
+        usage,
+        [
+            ("input_tokens".to_owned(), 31, 0, p::SRC_REPORTED),
+            ("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED)
+        ]
+    );
+    port.end(session, &mut |_| panic!("end cannot charge twice"))
+        .unwrap();
+}
+
+#[test]
+fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_after() {
+    let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("gemini-errors", b"{}").unwrap();
+    for (upstream_status, upstream_body, expected, paid) in [
+        (200, br#"{"answers":{},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#.as_slice(), 502, true),
+        (429, br#"{"error":{"code":"rate_limited","message":"retry later"}}"#, 429, false),
+        (200, br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}"#, 502, false),
+    ] {
+        let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
+        port.upstream(&mut session, &target(), &mut |_| {}).unwrap();
+        let mut head = Reply::new();
+        head.put_pod(tag::H_STATUS, &U32Rec { value: upstream_status, _r: 0 }).unwrap();
+        head.put_pair(tag::PAIR, "retry-after", b"7").unwrap();
+        port.piece(&mut session, p::FROM_UPSTREAM, 0, p::P_HEAD, head.as_bytes(), &mut |_| {}).unwrap();
+        port.piece(&mut session, p::FROM_UPSTREAM, 0, p::P_BODY, upstream_body, &mut |_| {}).unwrap();
+        let (mut status, mut body, mut input, mut retry) = (None, Vec::new(), None, None);
+        port.piece(&mut session, p::FROM_UPSTREAM, 0, p::P_END, &[], &mut |out| match out {
+            PlaneOut::Respond {status: value} => status = Some(value),
+            PlaneOut::Body(value) => body.extend_from_slice(value),
+            PlaneOut::Usage {class: "input_tokens", amount, ..} => input = Some(amount),
+            PlaneOut::Header("retry-after", value) => retry = Some(value.to_vec()),
+            _ => {}
+        }).unwrap();
+        assert_eq!(status, Some(expected));
+        assert_eq!(input, paid.then_some(31));
+        if upstream_status == 429 { assert_eq!(body, upstream_body); assert_eq!(retry, Some(b"7".to_vec())); }
+        port.end(session, &mut |_| {}).unwrap();
+    }
+}
+
+#[test]
+fn unsupported_profiles_and_questions_decline_without_upstream_bytes() {
+    let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("gemini-declines", b"{}").unwrap();
+    for (route, dialect, body) in [
+        (4, "jev", INPUT),
+        (1, "gemini-decisions", br#"{"model":"alias","state":"Evidence","questions":{"q":{"type":"noul","instructions":"Check"}}}"#.as_slice()),
+        (4, "gemini-decisions", br#"{"model":"alias","input":"Evidence","questions":[{"type":"box","instructions":"Locate"}]}"#),
+    ] {
+        let mut req = request();
+        req.route = route;
+        req.path = if route == 1 { "/v1/systemone" } else { "/v1/decisions" };
+        let mut session = port.request(&req, body, &mut |_| {}).unwrap();
+        let mut candidate = target();
+        candidate.dialect = dialect;
+        let mut declined = false;
+        port.upstream(&mut session, &candidate, &mut |out| match out {
+            PlaneOut::Attempt { verdict, .. } => { assert_eq!(verdict, p::ATT_DECLINE); declined = true; },
+            _ => panic!("declined candidate must emit no request bytes"),
+        }).unwrap();
+        assert!(declined);
+        let mut refusal = Reply::new();
+        refusal.put_pod_tail(p::tag::REFUSAL, &p::RefusalRec {status: 503, code: 0}, b"exhausted").unwrap();
+        let mut status = None;
+        port.piece(&mut session, p::FROM_CORE, 0, p::P_EXHAUSTED, refusal.as_bytes(), &mut |out| {
+            if let PlaneOut::Respond { status: value } = out { status = Some(value); }
+        }).unwrap();
+        assert_eq!(status, Some(400));
+        port.end(session, &mut |_| {}).unwrap();
+    }
+}
+
+#[test]
+fn cut_attempt_usage_is_emitted_before_the_next_attempt_resets_buffers() {
+    let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("gemini-retry", b"{}").unwrap();
+    let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
+    let mut input_counts = Vec::new();
+    for attempt in [1, 2] {
+        let mut candidate = target();
+        candidate.attempt = attempt;
+        port.upstream(&mut session, &candidate, &mut |_| {})
+            .unwrap();
+        let mut head = Reply::new();
+        head.put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .unwrap();
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_HEAD,
+            head.as_bytes(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let body = if attempt == 1 {
+            br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":1"#
+                .as_slice()
+        } else {
+            ANSWER
+        };
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_BODY,
+            body,
+            &mut |_| {},
+        )
+        .unwrap();
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            if attempt == 1 { p::P_ERROR } else { p::P_END },
+            &[],
+            &mut |out| {
+                if let PlaneOut::Usage {
+                    class: "input_tokens",
+                    amount,
+                    ..
+                } = out
+                {
+                    input_counts.push(amount);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(input_counts.len(), attempt as usize);
+    }
+    assert_eq!(input_counts, [17, 31]);
+    port.end(session, &mut |_| panic!("no third debit"))
+        .unwrap();
+}
