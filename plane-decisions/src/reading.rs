@@ -71,6 +71,8 @@ pub(crate) enum Member {
     Absent,
     /// An exact non-negative count within the declared store range.
     Exact(Count),
+    /// A provider's exact integer count, without a micro-unit range restriction.
+    Integer(u64),
     /// Present, and not a representable count.
     Unreadable,
 }
@@ -100,7 +102,7 @@ struct Usage {
 /// Each dialect's [`Usage`], in [`tail::DIALECTS`]' order: `jev` reads `/usage/units` (one decision
 /// when absent) and its tokens; `nanojev` reads the upstream's own billing unit,
 /// `/execution/states`, and a success with no count bills the plane's floor and raises 5029.
-const USAGE: [Usage; 2] = [
+const USAGE: [Usage; 3] = [
     Usage {
         parent: b"usage",
         counted: &[
@@ -115,13 +117,22 @@ const USAGE: [Usage; 2] = [
         counted: &[(b"states", PTR_EXECUTION_STATES)],
         required: true,
     },
+    Usage {
+        parent: b"usage",
+        counted: &[
+            (b"total_tokens", "/usage/total_tokens"),
+            (b"total_input_tokens", "/usage/total_input_tokens"),
+            (b"total_output_tokens", "/usage/total_output_tokens"),
+        ],
+        required: true,
+    },
 ];
 
 // Every dialect has its usage row: a dialect added without one fails to build.
 const _: () = assert!(USAGE.len() == tail::DIALECTS.len());
 
 /// The longest member name compared ("output_tokens"), with room.
-const KEY_CAP: usize = 16;
+const KEY_CAP: usize = 24;
 /// What a member name's escape that names no ASCII character decodes to in the name read: a byte
 /// no UTF-8 text holds, so no name compared matches it.
 const NOT_ASCII: u8 = 0xFF;
@@ -254,7 +265,9 @@ impl FarEndReading {
         match slot {
             Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
-                members[i] = if raw == b"null" {
+                members[i] = if self.dialect == tail::DIALECT_GEMINI {
+                    crate::codec::gemini::token(raw).map_or(Member::Unreadable, Member::Integer)
+                } else if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
                     Member::Unreadable
@@ -448,6 +461,20 @@ impl FarEndReading {
         }
         let (_, members) = self.settled();
         let usage = self.usage();
+        if self.dialect == tail::DIALECT_GEMINI {
+            for (index, value) in members.iter().enumerate() {
+                if !matches!(value, Member::Integer(_)) {
+                    return Err(UnreadableUsage(usage.counted[index].1));
+                }
+            }
+            if !matches!(members[2], Member::Integer(0)) {
+                return Err(UnreadableUsage(usage.counted[2].1));
+            }
+            if members[0] != members[1] {
+                return Err(UnreadableUsage(usage.counted[0].1));
+            }
+            return Ok(integer_tokens(members));
+        }
         if !self.root_object {
             return Err(UnreadableUsage(usage.counted[0].1));
         }
@@ -457,7 +484,7 @@ impl FarEndReading {
                 Member::Absent if i == 0 && usage.required => return Err(UnreadableUsage(pointer)),
                 Member::Absent => None,
                 Member::Exact(n) => Some(n),
-                Member::Unreadable => return Err(UnreadableUsage(pointer)),
+                Member::Unreadable | Member::Integer(_) => return Err(UnreadableUsage(pointer)),
             };
         }
         Ok(Self::billed(whole))
@@ -472,11 +499,14 @@ impl FarEndReading {
             return [None; 4];
         }
         let (_, members) = self.settled();
+        if self.dialect == tail::DIALECT_GEMINI {
+            return integer_tokens(members);
+        }
         let mut whole = [None; 3];
         for (i, _) in self.usage().counted.iter().enumerate() {
             whole[i] = match members[i] {
                 Member::Exact(n) => Some(n),
-                Member::Absent | Member::Unreadable => None,
+                Member::Absent | Member::Unreadable | Member::Integer(_) => None,
             };
         }
         let mut billed = Self::billed(whole);
@@ -496,9 +526,12 @@ impl FarEndReading {
             return [None; 4];
         }
 
+        if self.dialect == tail::DIALECT_GEMINI {
+            return integer_tokens(self.members);
+        }
         let reported = |class: u32, member: Member| match member {
             Member::Exact(amount) => Some(reported(class, amount)),
-            Member::Absent | Member::Unreadable => None,
+            Member::Absent | Member::Unreadable | Member::Integer(_) => None,
         };
         [
             reported(tail::CLASS_DECISION_INDEX, self.members[0]),
@@ -525,6 +558,27 @@ impl FarEndReading {
             Some(reported(tail::CLASS_FEE_INDEX, Count::ONE)),
         ]
     }
+}
+
+/// Factual native token counts: no decision floor or provider request fee.
+fn integer_tokens(members: [Member; 3]) -> Counts {
+    let input = match members[1] {
+        Member::Integer(amount) => Some(Units {
+            class: tail::CLASS_INPUT_TOKENS_INDEX,
+            source: Source::Reported,
+            amount,
+        }),
+        _ => None,
+    };
+    let output = match members[2] {
+        Member::Integer(0) => Some(Units {
+            class: tail::CLASS_OUTPUT_TOKENS_INDEX,
+            source: Source::Reported,
+            amount: 0,
+        }),
+        _ => None,
+    };
+    [None, input, output, None]
 }
 
 /// Read a reported decimal exactly, refusing negative, inexact, or out-of-store-range counts.

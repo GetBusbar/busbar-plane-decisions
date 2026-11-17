@@ -91,7 +91,8 @@ fn a_route_names_its_dialect_and_op_class() {
     assert_eq!(route_of(1), Some((tail::DIALECT_JEV, ops::OP_SYSTEMONE)));
     assert_eq!(route_of(2), Some((tail::DIALECT_NANOJEV, ops::OP_EVALUATE)));
     assert_eq!(route_of(3), Some((tail::DIALECT_JEV, ops::OP_CLASSIFY)));
-    assert_eq!(route_of(4), None);
+    assert_eq!(route_of(4), Some((tail::DIALECT_GEMINI, ops::OP_DECISIONS)));
+    assert_eq!(route_of(u32::MAX), None);
 }
 
 #[test]

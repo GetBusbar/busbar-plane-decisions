@@ -40,6 +40,20 @@ fn request(route: u32, path: &'static str) -> PlaneIn<'static> {
 #[test]
 fn the_plane_suite() {
     let cases = [
+        PlaneCase {
+            req: request(4, "/v1/decisions"),
+            body: br#"{"input":"text","questions":[]}"#,
+            upstream: &[],
+            lookups: &[],
+            expect_status: 400,
+        },
+        PlaneCase {
+            req: request(4, "/v1/decisions"),
+            body: br#"{"model":"first","model":"second","input":"text"}"#,
+            upstream: &[],
+            lookups: &[],
+            expect_status: 400,
+        },
         // jev reports a body it cannot read as a validation error.
         PlaneCase {
             req: request(R_SYSTEMONE, "/v1/systemone"),

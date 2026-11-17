@@ -1,0 +1,254 @@
+use super::{
+    decisions::{self, Request, Shape},
+    gemini,
+};
+use crate::{
+    doc,
+    driven::tail,
+    reading::{FarEndReading, Source},
+};
+
+const PREDICATE: &[u8] = br#"{"model":"public-alias","input":"Evidence","questions":[{"type":"predicate","instructions":"Is it true?"}]}"#;
+const ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.6}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
+
+fn encoded(body: &[u8], shape: Shape) -> Result<Vec<u8>, &'static str> {
+    let request = Request::parse(body, shape)?;
+    let mut output = Vec::new();
+    gemini::encode(&request, "gemini-decision-1", &mut output)?;
+    Ok(output)
+}
+
+fn normalized(body: &[u8], shape: Shape, answer: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let request = Request::parse(body, shape)?;
+    let mut output = Vec::new();
+    gemini::normalize(&request, "gemini-decision-1", answer, &mut output)?;
+    Ok(output)
+}
+
+#[test]
+fn predicate_uses_selected_native_model_and_restores_array_result() {
+    assert_eq!(encoded(PREDICATE, Shape::Array).unwrap(), br#"{"model":"gemini-decision-1","input":[{"type":"text","text":"Evidence"}],"questions":{"q000":{"instructions":"Is it true?","type":"noul"}}}"#);
+    assert_eq!(normalized(PREDICATE, Shape::Array, ANSWER).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"predicate","probability":0.8}],"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
+    let mut bytes = Vec::new();
+    let request = Request::parse(PREDICATE, Shape::Array).unwrap();
+    assert!(gemini::encode(&request, "gemini-generic-llm", &mut bytes).is_err());
+}
+
+#[test]
+fn typed_choices_repeated_names_and_order_survive_a_reordered_provider_map() {
+    let body = br#"{"model":"alias","input":"Evidence","questions":[{"name":"repeat","type":"choice","instructions":"Select","choices":[{"value":true},{"value":"true","description":"literal text"}]},{"name":"repeat","type":"predicate","instructions":"Check"}]}"#;
+    let request = encoded(body, Shape::Array).unwrap();
+    let criteria = doc::member(
+        doc::member(doc::member(&request, "questions").unwrap(), "q000").unwrap(),
+        "criteria",
+    )
+    .unwrap();
+    assert_eq!(
+        doc::member(criteria, "c000"),
+        Some(&br#""{\"value\":true}""#[..])
+    );
+    assert_eq!(
+        doc::member(criteria, "c001"),
+        Some(&br#""{\"value\":\"true\",\"description\":\"literal text\"}""#[..])
+    );
+    let answer = br#"{"answers":{"q001":{"type":"noul","noul":0.7,"confidence":0.4},"q000":{"type":"choice","choice":"c000","confidence":0.3,"probabilities":{"c001":0.2,"c000":0.8}}}}"#;
+    let result = normalized(body, Shape::Array, answer).unwrap();
+    assert_eq!(result, br#"{"model":"gemini-decision-1","answers":[{"name":"repeat","type":"choice","choice":true,"confidence":0.3,"probabilities":[{"value":true,"probability":0.8},{"value":"true","probability":0.2}]},{"name":"repeat","type":"predicate","probability":0.7}]}"#);
+}
+
+#[test]
+fn score_labels_and_fractional_score_are_restored_without_confidence_inference() {
+    let body = br#"{"model":"alias","input":"Evidence","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"low","description":"small"},{"label":"high"}]}]}"#;
+    let answer = br#"{"answers":{"q000":{"type":"score","score":0.75,"confidence":0.2,"probabilities":{"1":0.75,"0":0.25},"legend":{"0":"native low","1":"native high"}}}}"#;
+    assert_eq!(normalized(body, Shape::Array, answer).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"score","score":0.75,"confidence":0.2,"probabilities":[{"value":0,"label":"low","probability":0.25},{"value":1,"label":"high","probability":0.75}]}]}"#);
+}
+
+#[test]
+fn systemone_codec_preserves_keys_and_serializes_structured_state() {
+    let body = br#"{"model":"alias","state":{"a":1},"questions":{"safety":{"type":"noul","instructions":"Check","criteria":{"true":"safe","false":"unsafe"}}}}"#;
+    let wire = encoded(body, Shape::Keyed).unwrap();
+    assert_eq!(wire, br#"{"model":"gemini-decision-1","input":[{"type":"text","text":"{\"a\":1}"}],"questions":{"q000":{"instructions":"Check","type":"noul","criteria":{"true_description":"safe","false_description":"unsafe"}}}}"#);
+    assert_eq!(normalized(body, Shape::Keyed, ANSWER).unwrap(), br#"{"model":"gemini-decision-1","answers":{"safety":{"type":"noul","noul":0.8,"confidence":0.6}},"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
+}
+
+#[test]
+fn inline_media_preserves_content_order_then_audio_then_video() {
+    let body = br#"{"model":"alias","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"before"},{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_text","text":"after"}]}],"audio":[{"content_type":"audio/wav","base64":"AA=="}],"videos":["data:video/mp4;base64,AA=="],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    let wire = encoded(body, Shape::Array).unwrap();
+    assert_eq!(doc::member(&wire, "input"), Some(&br#"[{"type":"text","text":"before"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"text","text":"after"},{"type":"audio","mime_type":"audio/wav","data":"AA=="},{"type":"video","mime_type":"video/mp4","data":"AA=="}]"#[..]));
+    for replacement in [
+        "https://example.invalid/image.png",
+        "data:image/png;base64,AA=",
+        "data:application/pdf;base64,AA==",
+    ] {
+        let malformed = String::from_utf8(body.to_vec())
+            .unwrap()
+            .replace("data:image/png;base64,AA==", replacement);
+        assert!(
+            encoded(malformed.as_bytes(), Shape::Array).is_err(),
+            "{replacement}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_and_ambiguous_requests_are_refused_before_encoding() {
+    for body in [
+        br#"{"model":"a","model":"b","input":"x","questions":[]}"#.as_slice(),
+        br#"{"model":"a","input":"x","questions":[]}"#,
+        br#"{"model":"a","input":"x","stream":true,"questions":[{"type":"predicate","instructions":"x"}]}"#,
+        br#"{"model":"a","input":"x","questions":[{"type":"box","instructions":"x"}]}"#,
+        br#"{"model":"a","input":"x","questions":[{"type":"choice","instructions":"x","choices":[{"value":"same"},{"value":"sa\u006de"}]}]}"#,
+        br#"{"model":"a","input":[{"type":"message","role":"assistant","content":"x"}],"questions":[{"type":"predicate","instructions":"x"}]}"#,
+    ] {
+        assert!(encoded(body, Shape::Array).is_err(), "{}", String::from_utf8_lossy(body));
+    }
+    let question = r#"{"type":"predicate","instructions":"x"}"#;
+    let body = format!(
+        r#"{{"model":"a","input":"x","questions":[{}]}}"#,
+        vec![question; 129].join(",")
+    );
+    assert!(Request::parse(body.as_bytes(), Shape::Array).is_err());
+    let mut bytes = Vec::new();
+    let mut bounded = decisions::Output::new(&mut bytes, 3);
+    bounded.raw(b"1234");
+    assert!(bounded.finish().is_err());
+    assert!(bytes.is_empty());
+    assert!(decisions::document(b"{}", 1).is_err());
+    let deep = format!("{}0{}", "[".repeat(101), "]".repeat(101));
+    assert!(decisions::document(deep.as_bytes(), decisions::REQUEST_LIMIT).is_err());
+}
+
+#[test]
+fn malformed_provider_answers_do_not_become_success() {
+    for answer in [
+        br#"{"answers":{"unknown":{"type":"noul","noul":0.8,"confidence":0.4}}}"#.as_slice(),
+        br#"{"answers":{"q000":{"type":"noul","noul":0.8}}}"#,
+        br#"{"answers":{"q000":{"type":"noul","noul":1,"confidence":0.4}}}"#,
+        br#"{"answers":{"q000":{"type":"choice","noul":0.8,"confidence":0.4}}}"#,
+        br#"{"error":{"code":400},"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}}"#,
+        br#"{"answers":{"q000":{"type":"noul","noul":0.8,"noul":0.7,"confidence":0.4}}}"#,
+    ] {
+        assert!(normalized(PREDICATE, Shape::Array, answer).is_err());
+    }
+}
+
+#[test]
+fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
+    for count in [0, 31, 9_007_199_254_740_993, u64::MAX] {
+        let body = format!(
+            r#"{{"usage":{{"total_input_tokens":{count},"total_output_tokens":0,"total_tokens":{count}}}}}"#
+        );
+        for chunk in [1, 7, 64] {
+            let mut reading = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+            for piece in body.as_bytes().chunks(chunk) {
+                reading.piece(piece);
+            }
+            let units = reading.counts(Some(200)).unwrap();
+            assert_eq!(units[0], None);
+            assert_eq!(units[3], None);
+            assert_eq!(units[1].unwrap().amount, count);
+            assert_eq!(units[1].unwrap().source, Source::Reported);
+            assert_eq!(units[2].unwrap().amount, 0);
+        }
+    }
+    for value in ["null", "1.0", "1e3", "-1", "18446744073709551616", "\"3\""] {
+        assert_eq!(gemini::token(value.as_bytes()), None, "{value}");
+    }
+}
+
+#[test]
+fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
+    for body in [
+        br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":18}}"#
+            .as_slice(),
+        br#"{"usage":{"total_input_tokens":17,"total_output_tokens":null,"total_tokens":17}}"#,
+        br#"{"usage":{"total_input_tokens":17,"total_output_tokens":2,"total_tokens":19}}"#,
+        br#"{"usage":{"total_input_tokens":17}}"#,
+    ] {
+        let mut reading = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+        reading.piece(body);
+        assert!(reading.counts(Some(200)).is_err());
+        let counts = reading.floored(Some(200));
+        assert_eq!(counts[0], None);
+        assert_eq!(counts[1].unwrap().amount, 17);
+        assert_eq!(counts[3], None);
+    }
+    let mut empty = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+    empty.piece(b"{}");
+    assert!(empty.counts(Some(200)).is_err());
+    assert_eq!(empty.floored(Some(200)), [None; 4]);
+    let mut cut = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+    cut.piece(br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":1"#);
+    assert_eq!(cut.cut(Some(200))[1].unwrap().amount, 17);
+    assert_eq!(cut.cut(Some(200))[0], None);
+    assert_eq!(cut.cut(Some(503)), [None; 4]);
+}
+
+#[test]
+fn question_and_choice_boundary_ids_do_not_collide() {
+    let question = r#"{"type":"predicate","instructions":"x"}"#;
+    let body = format!(
+        r#"{{"model":"a","input":"x","questions":[{}]}}"#,
+        vec![question; 128].join(",")
+    );
+    let wire = encoded(body.as_bytes(), Shape::Array).unwrap();
+    let questions = doc::member(&wire, "questions").unwrap();
+    assert_eq!(doc::distinct_keys(questions), Some(128));
+    assert!(doc::member(questions, "q000").is_some());
+    assert!(doc::member(questions, "q127").is_some());
+    let options: Vec<_> = (0..255)
+        .map(|at| format!(r#"{{"value":"option{at}"}}"#))
+        .collect();
+    let body = format!(
+        r#"{{"model":"a","input":"x","questions":[{{"type":"choice","instructions":"x","choices":[{}]}}]}}"#,
+        options.join(",")
+    );
+    let wire = encoded(body.as_bytes(), Shape::Array).unwrap();
+    let question = doc::member(doc::member(&wire, "questions").unwrap(), "q000").unwrap();
+    let criteria = doc::member(question, "criteria").unwrap();
+    assert_eq!(doc::distinct_keys(criteria), Some(255));
+    assert!(doc::member(criteria, "c254").is_some());
+}
+
+#[test]
+fn media_cardinality_limits_are_enforced_at_the_boundary() {
+    for (name, mime, maximum) in [
+        ("images", "image/png", 16),
+        ("audio", "audio/wav", 4),
+        ("videos", "video/mp4", 2),
+    ] {
+        let clip = format!(r#""data:{mime};base64,AA==""#);
+        for count in [maximum, maximum + 1] {
+            let body = format!(
+                r#"{{"model":"a","state":"x","{name}":[{}],"questions":{{"q":{{"type":"noul","instructions":"x"}}}}}}"#,
+                vec![clip.as_str(); count].join(",")
+            );
+            assert_eq!(
+                encoded(body.as_bytes(), Shape::Keyed).is_ok(),
+                count == maximum
+            );
+        }
+    }
+}
+
+#[test]
+fn modality_metadata_is_validated_without_duplicating_token_billing() {
+    let answer = String::from_utf8(ANSWER.to_vec()).unwrap().replace(
+        r#""total_input_tokens":31"#,
+        r#""input_tokens_by_modality":[{"modality":"text","tokens":31}],"total_input_tokens":31"#,
+    );
+    let result = normalized(PREDICATE, Shape::Array, answer.as_bytes()).unwrap();
+    assert_eq!(
+        doc::member(&result, "usage"),
+        Some(&br#"{"input_tokens":31,"output_tokens":0,"total_tokens":31}"#[..])
+    );
+    let bad = answer.replace(r#""tokens":31"#, r#""tokens":-1"#);
+    assert!(normalized(PREDICATE, Shape::Array, bad.as_bytes()).is_err());
+    let inconsistent = answer.replace(r#""total_tokens":31"#, r#""total_tokens":32"#);
+    let result = normalized(PREDICATE, Shape::Array, inconsistent.as_bytes()).unwrap();
+    assert_eq!(
+        doc::member(doc::member(&result, "usage").unwrap(), "total_tokens"),
+        None
+    );
+}
