@@ -200,6 +200,12 @@ impl Plane for Decisions {
                 return Ok(session);
             }
         };
+        if op == ops::OP_DECISIONS && req.flags & plane::RQ_PROJECT != 0 {
+            if let Err(why) = bounded_projection(body, &mut session.encoded) {
+                respond_local(out, dialect, 400, why)?;
+                return Ok(session);
+            }
+        }
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
         if let Some(model) = &model {
             out.put_fact_text(plane::W_MODEL, model)?;
@@ -215,7 +221,12 @@ impl Plane for Decisions {
             out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
         if req.flags & plane::RQ_PROJECT != 0 {
-            project(out, model.as_deref(), body)?;
+            project(
+                out,
+                model.as_deref(),
+                body,
+                (op == ops::OP_DECISIONS).then_some(session.encoded.as_slice()),
+            )?;
         }
         session.caller = driven::relayed_fields(
             req.headers
@@ -754,7 +765,12 @@ fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
 
 /// RQ_PROJECT: the PJ_* facts and the one CONVERSATION turn, the request document as the caller's text.
 /// The plane reads nothing of the content for itself: no fact is minted from it.
-fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8]) -> Result<(), Fail> {
+fn project(
+    out: &mut Out<'_>,
+    model: Option<&str>,
+    body: &[u8],
+    bounded: Option<&[u8]>,
+) -> Result<(), Fail> {
     if let Some(model) = model {
         out.put_fact_text(fact::PJ_MODEL, model)?;
     }
@@ -763,6 +779,9 @@ fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8]) -> Result<(), Fa
     out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
     out.put_fact(fact::PJ_TEXT_COMPLETE, 1)?;
+    if let Some(turn) = bounded {
+        return out.put(rtag::CONVERSATION, turn).map_err(Fail::from);
+    }
     let text = String::from_utf8_lossy(body);
     let mut turn = Vec::with_capacity(body.len() + 48);
     turn.extend_from_slice(br#"{"messages":[{"role":""#);
@@ -772,6 +791,14 @@ fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8]) -> Result<(), Fa
     turn.extend_from_slice(b"}]}");
     out.put(rtag::CONVERSATION, &turn)?;
     Ok(())
+}
+
+fn bounded_projection(body: &[u8], bytes: &mut Vec<u8>) -> decisions::Result<()> {
+    let mut out = decisions::Output::new(bytes, decisions::REQUEST_LIMIT);
+    out.raw(br#"{"messages":[{"role":"user","content":"#);
+    out.quoted(|put| put(body));
+    out.raw(b"}]}");
+    out.finish()
 }
 
 #[cfg(test)]
@@ -823,6 +850,20 @@ mod tests {
         }
         assert!(supported_pair(tail::DIALECT_JEV, tail::DIALECT_NANOJEV));
         assert!(supported_pair(tail::DIALECT_NANOJEV, tail::DIALECT_JEV));
+    }
+
+    #[test]
+    fn gemini_projection_is_bounded_after_json_escaping() {
+        let mut bytes = Vec::new();
+        bounded_projection(br#"{"input":"a\"b"}"#, &mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            br#"{"messages":[{"role":"user","content":"{\"input\":\"a\\\"b\"}"}]}"#
+        );
+        let body = format!(r#"{{"input":"{}"}}"#, "\\\\".repeat(8 * 1024 * 1024));
+        assert!(body.len() < decisions::REQUEST_LIMIT);
+        assert!(bounded_projection(body.as_bytes(), &mut bytes).is_err());
+        assert!(bytes.is_empty());
     }
 
     #[test]
