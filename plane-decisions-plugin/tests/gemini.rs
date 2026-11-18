@@ -34,6 +34,7 @@ fn target() -> TargetIn<'static> {
         upstream: "https://generativelanguage.googleapis.com",
         provider: "configured-google",
         params: &[],
+        admission: &[],
     }
 }
 
