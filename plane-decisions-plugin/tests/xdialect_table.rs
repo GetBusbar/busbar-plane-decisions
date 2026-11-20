@@ -24,7 +24,7 @@ use busbar_plugin_abi::plane as p;
 use busbar_plugin_test::spec::{self, Expect, MessageKind, Mode, Table};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
-use sonic_rs::{JsonValueTrait, Value};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The plane's caller routes, as the table names them: the caller, its route id and path
 /// (`tail::ROUTES`), and the table's operation. A route the plane adds fails
