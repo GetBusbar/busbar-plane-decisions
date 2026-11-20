@@ -162,21 +162,22 @@ impl Open for Decisions {
             // an unverified caller included (TypeSafe OpenAPI 0.2.0: `authentication_error`).
             d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(*id));
         }
-        // The model listing: `GET /busbar/decisions/v1/models`, answered by `render` over the members the caller's grant
-        // reaches (a listing opens no unit and moves no money).
-        d.item_parts(
-            tag::D_ROUTE,
-            &[
-                &route_record(listing::ROUTE, METHOD_GET, plane::ROUTE_CATALOG),
-                listing::PATH.as_bytes(),
-            ],
-        );
-        d.item(tag::D_ROUTE_CALLER, &caller_body(listing::ROUTE));
-        d.item(
-            crate::route_record::D_ROUTE_ADMISSION,
-            &LISTING.item(listing::ROUTE),
-        );
-        d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(listing::ROUTE));
+        // The model listing, at TypeSafe's `GET /v1/models` and at this plane's own prefix, answered by
+        // `render` over the members the caller's grant reaches (a listing opens no unit and moves no
+        // money). `/v1/models` is also the LLM plane's listing: core arbitrates a path more than one
+        // plane lists on by what the caller may see.
+        for (id, path) in listing::ROUTES {
+            d.item_parts(
+                tag::D_ROUTE,
+                &[
+                    &route_record(id, METHOD_GET, plane::ROUTE_CATALOG),
+                    path.as_bytes(),
+                ],
+            );
+            d.item(tag::D_ROUTE_CALLER, &caller_body(id));
+            d.item(crate::route_record::D_ROUTE_ADMISSION, &LISTING.item(id));
+            d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(id));
+        }
         for dialect in tail::DIALECTS {
             d.item_text(tag::D_DIALECT, dialect);
         }

@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The model listing in the jev dialect (TypeSafe OpenAPI 0.2.0 `ModelMetadataList`), at
-//! `GET /busbar/decisions/v1/models` and never at `/v1/models`, which is the LLM plane's catalog
-//! route (core mounts one handler per path and verb, so a second declaration panics the router at
-//! boot): core hands
-//! `render` the members the caller's grant reaches, and this plane writes them as
+//! The model listing in the jev dialect (TypeSafe OpenAPI 0.2.0 `ModelMetadataList`), at TypeSafe's
+//! `GET /v1/models` and at `GET /busbar/decisions/v1/models`. `/v1/models` is also the LLM plane's
+//! listing: core seals a path more than one plane lists on as one line and picks the plane that
+//! renders by what the caller may see (a key that sees only decision models reads this one). Core
+//! hands `render` the members the caller's grant reaches, and this plane writes them as
 //! `{"models":[{"name","description","release_date"}]}`. A member's description and release date
 //! are the operator's `catalog:` entry for it in the `decisions:` block this plane was opened with;
 //! a member with no entry is listed with empty strings, never left out.
 
 use crate::doc;
 
-/// The route id of the listing.
-pub(crate) const ROUTE: u32 = 5;
-
-/// The listing's path.
-pub(crate) const PATH: &str = "/busbar/decisions/v1/models";
+/// The listing routes, `(route id, path)`: this plane's own prefix, and TypeSafe's path.
+pub(crate) const ROUTES: [(u32, &str); 2] = [(5, "/busbar/decisions/v1/models"), (6, "/v1/models")];
 
 /// The head of the document, before the first model.
 pub(crate) const HEAD: &[u8] = br#"{"models":["#;
