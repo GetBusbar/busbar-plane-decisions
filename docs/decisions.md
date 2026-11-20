@@ -37,7 +37,7 @@ The decisions plane gives applications a stable model name for a decision servic
 
 A dialect's endpoint is served only while a configured model uses it. No `decisions:` models means no active decision route.
 
-`GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings.
+`GET /busbar/decisions/v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. It is not served at `/v1/models`: that path is the LLM plane's catalog (the OpenAI list), core mounts one handler per path and verb, and a second plane declaring it fails the boot. A TypeSafe client that needs `GET /v1/models` in the jev shape needs a core-level per-dialect listing, not a plane route.
 
 Which endpoint reaches which model's dialect:
 

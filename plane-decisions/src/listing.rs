@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The model listing in the jev dialect (TypeSafe OpenAPI 0.2.0, `GET /v1/models`): core hands
+//! The model listing in the jev dialect (TypeSafe OpenAPI 0.2.0 `ModelMetadataList`), at
+//! `GET /busbar/decisions/v1/models` and never at `/v1/models`, which is the LLM plane's catalog
+//! route (core mounts one handler per path and verb, so a second declaration panics the router at
+//! boot): core hands
 //! `render` the members the caller's grant reaches, and this plane writes them as
 //! `{"models":[{"name","description","release_date"}]}`. A member's description and release date
 //! are the operator's `catalog:` entry for it in the `decisions:` block this plane was opened with;
@@ -13,7 +16,7 @@ use crate::doc;
 pub(crate) const ROUTE: u32 = 5;
 
 /// The listing's path.
-pub(crate) const PATH: &str = "/v1/models";
+pub(crate) const PATH: &str = "/busbar/decisions/v1/models";
 
 /// The head of the document, before the first model.
 pub(crate) const HEAD: &[u8] = br#"{"models":["#;

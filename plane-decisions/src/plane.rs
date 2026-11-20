@@ -162,7 +162,7 @@ impl Open for Decisions {
             // an unverified caller included (TypeSafe OpenAPI 0.2.0: `authentication_error`).
             d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(*id));
         }
-        // The model listing: `GET /v1/models`, answered by `render` over the members the caller's grant
+        // The model listing: `GET /busbar/decisions/v1/models`, answered by `render` over the members the caller's grant
         // reaches (a listing opens no unit and moves no money).
         d.item_parts(
             tag::D_ROUTE,
