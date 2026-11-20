@@ -344,10 +344,14 @@ impl Plane for Decisions {
         else {
             return decline(out);
         };
-        // Busbar's classify route (a classification request) also reaches an OpenAI member, which
-        // the adapter translates; `/v1/systemone` and `/api/evaluate` never do.
-        let classify_openai = s.classification.is_some() && dialect == tail::DIALECT_OPENAI;
-        if !classify_openai && !supported_pair(s.dialect, dialect) {
+        // Busbar's classify route writes each member's own request (jev, nanojev, OpenAI); every
+        // other route reaches only the members its pair rule names.
+        let admitted = if s.classification.is_some() {
+            classify_reaches(dialect)
+        } else {
+            supported_pair(s.dialect, dialect)
+        };
+        if !admitted {
             s.invalid = Some("unsupported Decisions ingress and target profile");
             return decline(out);
         }
@@ -756,11 +760,29 @@ const fn shifted(at: At, offset: usize) -> At {
 
 /// Whether a request that arrived on `ingress` may go to a member of dialect `target`: the
 /// OpenAI Decisions wire (route 4, tagged Gemini) goes to a Gemini member (translated) or an OpenAI
-/// one (relayed), and nothing else does. The legacy keyed ingress keeps its preselection Jev
-/// estimate, so it has no Gemini adapter until the host can select an admission estimate per profile.
+/// one (relayed), and nothing else does. A legacy ingress (`/v1/systemone`, `/api/evaluate`) is
+/// relayed with only `model` spliced, so it reaches a member of its own dialect alone: a jev body
+/// is no NanoJev request and the plane translates neither way (the pair table,
+/// `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`). The legacy keyed ingress keeps
+/// its preselection Jev estimate, so it has no Gemini adapter until the host can select an
+/// admission estimate per profile.
 fn supported_pair(ingress: u32, target: u32) -> bool {
     let wire = |d| d == tail::DIALECT_GEMINI || d == tail::DIALECT_OPENAI;
-    wire(ingress) == wire(target)
+    if wire(ingress) {
+        wire(target)
+    } else {
+        ingress == target
+    }
+}
+
+/// Whether the classify route may go to a member of dialect `target`: the adapter writes a jev,
+/// a nanojev and an OpenAI request ([`classification::Request::provider_body`]) and reads each
+/// answer; it writes no Gemini request.
+fn classify_reaches(target: u32) -> bool {
+    matches!(
+        target,
+        tail::DIALECT_JEV | tail::DIALECT_NANOJEV | tail::DIALECT_OPENAI
+    )
 }
 
 /// The far end's head: its status, its document type and the wait it asked for.
@@ -938,6 +960,19 @@ mod tests {
     fn a_legacy_ingress_reaches_no_member_of_the_other_legacy_dialect() {
         assert!(!supported_pair(tail::DIALECT_JEV, tail::DIALECT_NANOJEV));
         assert!(!supported_pair(tail::DIALECT_NANOJEV, tail::DIALECT_JEV));
+    }
+
+    /// The classify route writes a jev, a nanojev and an OpenAI request, and no Gemini one.
+    #[test]
+    fn classify_reaches_the_members_it_writes_a_request_for() {
+        for served in [
+            tail::DIALECT_JEV,
+            tail::DIALECT_NANOJEV,
+            tail::DIALECT_OPENAI,
+        ] {
+            assert!(classify_reaches(served));
+        }
+        assert!(!classify_reaches(tail::DIALECT_GEMINI));
     }
 
     /// The OpenAI Decisions wire (route 4) reaches an `openai-decisions` member (relayed) as it
