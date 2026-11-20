@@ -72,7 +72,7 @@ Busbar rewrites the top-level `model` to `upstream_model` when configured. Other
 | `models` | Names callers may target and their provider mappings |
 | `hooks` | Named hooks attached to decision requests |
 | `catalog` | Description and release date for configured model names |
-| `ingress` | Optional dedicated listener; otherwise use the data listener |
+| `ingress` | Not a setting: decisions traffic is served on the root data listener (`listen`); the plane opens no listener of its own, and an `ingress` block is refused at load |
 | `upstream_credentials` | Credential mode for outgoing requests |
 | `rate_card`, `fees` | Prices for usage classes and per-request fees |
 
