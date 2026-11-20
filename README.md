@@ -34,10 +34,10 @@ a usage warning; an absent `jev` count does not.
 ## Config
 
 Off unless the deployment writes a `decisions:` section. The plane has no settings of its own: the `decisions:`
-section's members (`models`, `hooks`, `upstream_credentials`, `catalog`, `ingress`, `rate_card` and `fees`) are
+section's members (`models`, `hooks`, `upstream_credentials`, `catalog`, `rate_card` and `fees`) are
 core's, read and validated by core, which picks the provider for the model the plane states, prices the
 plane's classes and relays the credential. A model's dialect is its own `protocol`, else its provider's; the
-plane speaks `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`, and core refuses a model naming another. The plane opens on any older
+plane speaks `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`, and core refuses a model naming another. Decisions traffic is served on the root data listener (`listen`); the plane opens no listener of its own, so a `decisions.ingress` block is refused at load. The plane opens on any older
 bag that is one JSON object and writes nothing back: it holds no data, so there is nothing to convert.
 
 ## Diagnostics
