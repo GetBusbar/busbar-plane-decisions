@@ -3,8 +3,7 @@
 //! spells it (members in name order, the last of a repeated name, strings re-escaped, an exponent
 //! as `e`, a sign and digits). No document tree is built.
 
-use crate::spans::{scan, value_end};
-use std::cell::RefCell;
+use crate::spans::{past_ws, scan, value_end};
 
 /// Where a writer sends its bytes, a piece at a time.
 pub(crate) type Put<'p> = &'p mut dyn FnMut(&[u8]);
@@ -168,13 +167,6 @@ pub(crate) fn names(raw: Option<&[u8]>, want: &str) -> bool {
 /// Whether two member names, as written, are one name.
 fn key_is(a: &[u8], b: &[u8]) -> bool {
     a == b || Unescaped::of(a).eq(Unescaped::of(b))
-}
-
-fn past_ws(b: &[u8], mut at: usize) -> usize {
-    while matches!(b.get(at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-        at += 1;
-    }
-    at
 }
 
 /// The value `b` holds, from its first byte to its last.
@@ -491,7 +483,7 @@ pub(crate) fn each_sorted<'o>(
     sound
 }
 
-/// Buffers a document is re-spelled in, kept between uses.
+/// The buffers one rewrite is re-spelled in: made for it and released with it.
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
     /// What the last write built.
@@ -500,52 +492,8 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
-    /// Append `value` as [`respell`] spells it.
-    #[cfg(test)]
-    pub(crate) fn respell(&mut self, value: &[u8]) -> bool {
-        respell(value, &mut self.out, &mut self.entries)
-    }
-
     /// `out` and the entries it is built with, apart.
     pub(crate) fn parts(&mut self) -> (&mut Vec<u8>, &mut Vec<Entry>) {
         (&mut self.out, &mut self.entries)
-    }
-}
-
-thread_local! {
-    static SCRATCH: RefCell<Scratch> = const {
-        RefCell::new(Scratch {
-            out: Vec::new(),
-            entries: Vec::new(),
-        })
-    };
-}
-
-/// This thread's [`Scratch`], held until dropped.
-pub(crate) struct Held(Scratch);
-
-/// Take this thread's [`Scratch`]: its buffers come back to the thread when the hold ends.
-pub(crate) fn hold() -> Held {
-    Held(SCRATCH.with_borrow_mut(core::mem::take))
-}
-
-impl core::ops::Deref for Held {
-    type Target = Scratch;
-
-    fn deref(&self) -> &Scratch {
-        &self.0
-    }
-}
-
-impl core::ops::DerefMut for Held {
-    fn deref_mut(&mut self) -> &mut Scratch {
-        &mut self.0
-    }
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        let kept = core::mem::take(&mut self.0);
-        SCRATCH.with_borrow_mut(|slot| *slot = kept);
     }
 }

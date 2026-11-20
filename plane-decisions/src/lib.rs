@@ -5,8 +5,8 @@
 //! routed by its model to a decision provider: legacy `jev`/`nanojev` relays and the opt-in
 //! `gemini-decisions` inline compatibility adapter.
 //!
-//! The plane maps the protocol and nothing else. It declares its routes, dialects, credential presentation
-//! and billable classes; `request` reads the body for its model and answers FORWARD with that model as a
+//! The plane maps the protocol and nothing else. It declares its routes, dialects
+//! and billable classes (no credential: it is the provider's `auth` binding in core); `request` reads the body for its model and answers FORWARD with that model as a
 //! want (core picks the provider, prices, retries and relays the credential); `upstream` encodes the one
 //! decision call at the member's path with the model spliced to the member's `upstream_model`; `piece` relays
 //! the far end's answer (or normalizes Gemini's bounded typed result) and states factual USAGE. One `plugin!` line; the thin
@@ -99,6 +99,23 @@ mod driven;
         clippy::allow_attributes_without_reason
     )
 )]
+mod multipart;
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 mod ops;
 // busbar:request-path
 #[cfg_attr(
@@ -134,6 +151,7 @@ mod plane;
     )
 )]
 mod reading;
+mod route_record;
 // Settings: read once per check or open, never on a request.
 mod settings;
 // The span walks the document code reads with (TODO(cold): not request-path marked until it is audited).
@@ -144,11 +162,37 @@ pub use plane::Decisions;
 
 busbar_plugin_abi::plugin!(Plane, Decisions, former_names: "decisions");
 
+/// Test-only occurrence counters: how many times a per-request derivation ran, per test thread.
+#[cfg(test)]
+mod counts;
+
+/// The classify contract: 2 to 32 tiers, the checked answer, the units a success bills.
+#[cfg(test)]
+#[path = "tests/classify_contract.rs"]
+mod classify_contract;
+
 /// The crate's tests that reach past [`PLUGIN`].
 #[cfg(test)]
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
 
-/// Test-only occurrence counters: how many times a per-request derivation ran, per test thread.
+/// The describe states no outbound credential presentation (PL-I-10).
 #[cfg(test)]
-mod counts;
+#[path = "tests/no_dialect_auth.rs"]
+mod no_dialect_auth;
+
+/// The plane states where its members sit in its block (ROOT-TERM-CUT G4).
+#[cfg(test)]
+#[path = "tests/member_path.rs"]
+mod member_path;
+
+/// The root term and the caller class of every route (D1, D6; PL-I-4).
+#[cfg(test)]
+#[path = "tests/root_term.rs"]
+mod root_term;
+
+/// The session ceiling is stated only from a vendor specification; these are silent, so none
+/// (OPEN-3 row 4).
+#[cfg(test)]
+#[path = "tests/session_ceiling.rs"]
+mod session_ceiling;

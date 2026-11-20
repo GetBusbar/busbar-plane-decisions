@@ -17,11 +17,6 @@ pub const PTR_USAGE_OUTPUT_TOKENS: &str = "/usage/output_tokens";
 /// its evaluation ran (a success with no count bills the plane's floor and raises 5029).
 pub const PTR_EXECUTION_STATES: &str = "/execution/states";
 
-/// The pointer a request names the model it is routed over at: its top-level `model`. Routing
-/// metadata, never decision content.
-#[cfg(test)]
-pub const PTR_MODEL: &str = "/model";
-
 /// The envelope member naming the document type of an outbound body.
 pub(crate) const FIELD_CONTENT_TYPE: &str = "content-type";
 
@@ -50,17 +45,16 @@ pub(crate) fn put_validation_error_body(message: &str, put: crate::doc::Put<'_>)
     put(br#","type":"value_error"}]}"#);
 }
 
-/// The `{"error": {"code", "message"}}` envelope nanojev (and the classify route) keep, handed to
-/// `put` a piece at a time.
-pub(crate) fn put_nanojev_error_body(code: &str, message: &str, put: crate::doc::Put<'_>) {
-    put(br#"{"error":{"code":"#);
-    crate::doc::put_string(code, &mut *put);
-    put(br#","message":"#);
+/// NanoJev's server error document, `{"error": <words>}` (every refusal its `serve_decisions.py`
+/// answers, NanoJev d087a10834a307b972b2062172325beb7d9d3d41), handed to `put` a piece at a time.
+pub(crate) fn put_nanojev_error_body(message: &str, put: crate::doc::Put<'_>) {
+    put(br#"{"error":"#);
     crate::doc::put_string(message, &mut *put);
-    put(b"}}");
+    put(b"}");
 }
 
-/// The refusal a classification that could not be answered carries, whole.
+/// The refusal a classification that could not be answered carries, whole: the classify route's own
+/// `{"error": {"code", "message"}}` envelope.
 pub(crate) const CLASSIFICATION_UNAVAILABLE: &[u8] = br#"{"error":{"code":"classification_unavailable","message":"classifier result unavailable or malformed"}}"#;
 
 #[cfg(test)]

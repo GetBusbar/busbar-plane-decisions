@@ -1,0 +1,96 @@
+# Decisions: models, services, and usage
+
+The decisions plane gives applications a stable model name for a decision service. Busbar applies caller authorization and usage controls, routes the request to the configured service, and records the service's reported usage. The upstream service supplies the decision.
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 260" role="img" aria-label="Keep the model name; choose the decision service. The service supplies the decision. Busbar controls access, routing, and usage accounting." style="width:100%;height:auto;font-family:ui-sans-serif,system-ui,sans-serif">
+<title>Keep the model name; choose the decision service</title><defs><marker id="decisions-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#a3e635"/></marker></defs>
+<rect width="960" height="260" rx="12" fill="#111a2e"/><text x="32" y="38" fill="#e6edf7" font-size="20" font-weight="700">Keep the model name; choose the decision service</text>
+<rect x="32.0" y="76" width="197.0" height="108" rx="10" fill="#1a2740" stroke="#2c3a52" stroke-width="2"/>
+<text x="130.5" y="105" text-anchor="middle" fill="#e6edf7" font-size="17" font-weight="700">Your application</text>
+<text x="130.5" y="133" text-anchor="middle" fill="#94a3b8" font-size="14">Named decision model</text>
+<text x="130.5" y="154" text-anchor="middle" fill="#94a3b8" font-size="14">Native request</text>
+<path d="M234.0 130 H258.0" stroke="#a3e635" stroke-width="2" marker-end="url(#decisions-arrow)"/>
+<rect x="265.0" y="76" width="197.0" height="108" rx="10" fill="#1a2740" stroke="#a3e635" stroke-width="2"/>
+<text x="363.5" y="105" text-anchor="middle" fill="#e6edf7" font-size="17" font-weight="700">Busbar</text>
+<text x="363.5" y="133" text-anchor="middle" fill="#94a3b8" font-size="14">Authorize and route</text>
+<text x="363.5" y="154" text-anchor="middle" fill="#94a3b8" font-size="14">Map upstream model</text>
+<path d="M467.0 130 H491.0" stroke="#a3e635" stroke-width="2" marker-end="url(#decisions-arrow)"/>
+<rect x="498.0" y="76" width="197.0" height="108" rx="10" fill="#1a2740" stroke="#2c3a52" stroke-width="2"/>
+<text x="596.5" y="105" text-anchor="middle" fill="#e6edf7" font-size="17" font-weight="700">Decision service</text>
+<text x="596.5" y="133" text-anchor="middle" fill="#94a3b8" font-size="14">Compute the answer</text>
+<text x="596.5" y="154" text-anchor="middle" fill="#94a3b8" font-size="14">Report usage</text>
+<path d="M700.0 130 H724.0" stroke="#a3e635" stroke-width="2" marker-end="url(#decisions-arrow)"/>
+<rect x="731.0" y="76" width="197.0" height="108" rx="10" fill="#1a2740" stroke="#2c3a52" stroke-width="2"/>
+<text x="829.5" y="105" text-anchor="middle" fill="#e6edf7" font-size="17" font-weight="700">Ledger</text>
+<text x="829.5" y="133" text-anchor="middle" fill="#94a3b8" font-size="14">Decision units</text>
+<text x="829.5" y="154" text-anchor="middle" fill="#94a3b8" font-size="14">Reported tokens</text>
+<text x="32" y="238" fill="#94a3b8" font-size="14">The service supplies the decision. Busbar controls access, routing, and usage accounting.</text></svg>
+
+## Endpoints
+
+| Dialect | Endpoint | Reported decision units |
+|---|---|---|
+| `jev` | `POST /v1/systemone` | `usage.units` |
+| `nanojev` | `POST /api/evaluate` | `execution.states` |
+| `gemini-decisions` | `POST /v1/decisions` (OpenAI's wire, translated to Google's `POST /v1beta/decisions`) | none: `usage.total_input_tokens` and a zero `total_output_tokens` |
+| `openai-decisions` | `POST /v1/decisions` (OpenAI's wire, relayed to OpenAI's `POST /v1/decisions`) | none: `usage.input_tokens` and `usage.output_tokens` |
+
+A dialect's endpoint is served only while a configured model uses it. No `decisions:` models means no active decision route.
+
+## Configure a model
+
+The model name the application uses maps to a provider connection and, optionally, an upstream model name:
+
+```yaml
+decisions:
+  models:
+    classifier:
+      provider: decision-service
+      upstream_model: classifier-v1
+      protocol: jev
+```
+
+This is a section fragment: define `decision-service` under `providers:` with the service's base URL and credentials in the complete configuration. A model can inherit its protocol from its provider. Unknown keys and unsupported decision dialects are refused.
+
+Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, the request can select the sole model for that dialect; several matching models require an explicit name.
+
+## Controls
+
+| Setting | Purpose |
+|---|---|
+| `models` | Names callers may target and their provider mappings |
+| `hooks` | Named hooks attached to decision requests |
+| `catalog` | Description and release date for configured model names |
+| `ingress` | Optional dedicated listener; otherwise use the data listener |
+| `upstream_credentials` | Credential mode for outgoing requests |
+| `rate_card`, `fees` | Prices for usage classes and per-request fees |
+
+See [provider connections](https://github.com/GetBusbar/busbar/blob/main/docs/providers.md), [hooks](https://github.com/GetBusbar/busbar/blob/main/docs/hooks.md), and [per-plane rate cards](https://github.com/GetBusbar/busbar/blob/main/docs/configuration.md#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card).
+
+## Usage and failures
+
+The plane reports `decision`, `input_tokens`, and `output_tokens`. Valid fractional counts retain micro-unit precision. A successful response with a missing decision count uses a floor of one decision; malformed or negative counts are refused rather than replaced with a guessed value. Missing NanoJev counts also raise a usage warning. The `gemini-decisions` and `openai-decisions` dialects bill tokens only, each as an exact non-negative integer: no decision count, no request fee and no floor. OpenAI's cached and cache-write tokens are inside `usage.input_tokens` and are not billed again; `total_tokens` and the `*_details` members bill nothing. A far end's error is relayed whole with its status (and, for OpenAI, its `Retry-After`), is not retried and bills nothing.
+
+The returned decision is the service's answer. Busbar does not claim to evaluate its quality or manage versions of the service's decision logic.
+
+## Versioned text classification
+
+`POST /busbar/decisions/v1/classify` provides a bounded, normalized classification response over configured decision models. Requests name a model, a short user/assistant message window, and 2–32 distinct tiers. Responses carry a label and only the confidence or probabilities the supported provider contract supplies; missing confidence remains missing.
+
+Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization. Reported upstream usage still bills when normalization fails. Native `/v1/systemone` and `/api/evaluate` calls keep their separate relay behavior.
+
+The classify route reaches a `jev`, `nanojev` or `openai-decisions` member. For an `openai-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's), `input` as the ordered `{type: message, role, content}` window, and one `choice` question named `complexity` whose choices are the tiers (the tier label as `value`, its criterion JSON text as `description`); 2 to 32 tiers fits OpenAI's 2 to 255 unique choices. The answer must hold exactly one element, of type `choice`, whose `choice` is a string equal to one tier label; `confidence` must be a number from 0 to 1 (absent stays null); `probabilities`, an array of `{value, probability}`, must name every tier once and nothing else, sum to one and not contradict the choice. The response carries `"schema":"openai-choice-v1"` and `"source":"openai-decisions"`. A refusal answer, a boolean choice, a second answer or any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input and output tokens as OpenAI reports them, with no decision floor and no request fee. `/v1/systemone` still never reaches an `openai-decisions` member.
+
+## Adding a dialect
+
+A dialect is a far end's wire: the word a provider entry's `protocol` names, the path the plane sends to, and where the answer states what it bills. Adding one changes this plugin only; core, the plugin interface and the catalog reader learn the word from the plane's describe at boot. The steps, as `openai-decisions` took them:
+
+1. Pin the vendor's published document under `plane-decisions-plugin/tests/vendor_spec/`: the verbatim file, its sha256 and its fetch date, with any machine-readable source recorded by commit and sha256. Write the cases from it, each first asserting the pinned line it rests on, and push them red before the fix.
+2. In `plane-decisions/src/driven.rs`, add the word to `tail::DIALECTS`, its index constant, and its claim in `tail::CLAIMS` (verb and far-end path). Add a route only if callers speak a new wire: `openai-decisions` has none, since callers already speak OpenAI's wire on `POST /v1/decisions`.
+3. In `plane-decisions/src/reading.rs`, add its `USAGE` row: the member holding the counts, the counts in decision, input-token and output-token order, and whether the native-token rule applies (tokens only, each an exact non-negative integer, no decision count, no request fee, no floor). Declare a new billable class only for a unit the vendor bills that the plane does not have.
+4. In `plane-decisions/src/plane.rs`, state its pair rule in `supported_pair`: a relay (the same wire on both sides, the body sent as it came with only `model` spliced) or a translation (a codec with `encode` and `normalize`). Check which head fields the far end's answer must keep: the relay passes the status, the document type and the body, so OpenAI's `Retry-After` needed one line of its own.
+5. For a new caller wire only: its refusal envelope in `driven::refusal_body`.
+6. Add the catalog entry (name, `protocol`, `base_url`, `auth`) to the engine's `providers.yaml` and its row to the engine's provider docs, and the dialect's row to the table above.
+7. Register the vendor's own test suite if it publishes one; otherwise say that none exists.
+
+What it cost, measured on `openai-decisions`: about 45 lines of product code in those three files, against the 441-line codec and some 20 branch sites of the translating `gemini-decisions`. A relay dialect is a few table rows and a pair rule; a translating one is a codec. Nothing changed in core, the plugin interface or the catalog code. The plane states its provider schema (`D_PROVIDER_SCHEMA`, the closed empty object) once for every dialect, so a provider naming any of its words resolves to it whether the image is linked or dropped in.

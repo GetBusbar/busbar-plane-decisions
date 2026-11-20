@@ -2,12 +2,13 @@
 
 use base64::Engine as _;
 
-use super::decisions::{
-    self, fields, id, id_text, member, string, Kind, Output, Request, Result, Shape,
-};
+use super::decisions::{self, fields, id, id_text, member, string, Kind, Output, Request, Result};
 use crate::doc;
 
 const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
+
+/// The one native model this dialect's requests are encoded for ([`encode`] refuses any other).
+pub(crate) const MODEL: &str = "gemini-decision-1";
 
 #[derive(Default)]
 struct Media {
@@ -19,7 +20,7 @@ struct Media {
 }
 
 pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) -> Result<()> {
-    if model != "gemini-decision-1" {
+    if model != MODEL {
         return Err("Gemini Decisions requires upstream model gemini-decision-1");
     }
     let mut out = Output::new(bytes, decisions::REQUEST_LIMIT);
@@ -36,26 +37,7 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
         out.raw(b":{\"instructions\":");
         out.raw(question.instructions);
         match &question.kind {
-            Kind::Predicate(criteria) => {
-                out.raw(b",\"type\":\"noul\"");
-                if let Some(criteria) = criteria {
-                    out.raw(b",\"criteria\":{");
-                    let mut first = true;
-                    for (from, to) in [("true", "true_description"), ("false", "false_description")]
-                    {
-                        if let Some(value) = doc::member(criteria, from) {
-                            if !first {
-                                out.raw(b",");
-                            }
-                            first = false;
-                            out.string(to);
-                            out.raw(b":");
-                            out.raw(value);
-                        }
-                    }
-                    out.raw(b"}");
-                }
-            }
+            Kind::Predicate => out.raw(b",\"type\":\"noul\""),
             Kind::Choice(options) | Kind::Score(options) => {
                 let score = matches!(&question.kind, Kind::Score(_));
                 out.raw(if score {
@@ -96,25 +78,10 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
 
 fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
     let mut media = Media::default();
-    let raw = member(
-        request.body,
-        if request.shape == Shape::Array {
-            "input"
-        } else {
-            "state"
-        },
-    )?;
+    let raw = request.input;
     if raw.first() == Some(&b'"') {
         string(raw, true)?;
         text_part(raw, &mut media, out);
-    } else if request.shape == Shape::Keyed {
-        if !matches!(raw.first(), Some(b'{' | b'[')) {
-            return Err("state must be text, object or array");
-        }
-        separator(&mut media, out);
-        out.raw(b"{\"type\":\"text\",\"text\":");
-        out.quoted(|put| put(raw));
-        out.raw(b"}");
     } else {
         for message in doc::Elems::new(raw).ok_or("input must be text or user messages")? {
             fields(message, &["type", "role", "content"])?;
@@ -147,8 +114,8 @@ fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
             }
         }
     }
-    for (field, kind) in [("images", "image"), ("audio", "audio"), ("videos", "video")] {
-        if let Some(raw) = doc::member(request.body, field).filter(|raw| *raw != b"null") {
+    for (raw, kind) in [(request.audio, "audio"), (request.videos, "video")] {
+        if let Some(raw) = raw.filter(|raw| *raw != b"null") {
             for clip in doc::Elems::new(raw).ok_or("media must be an array")? {
                 media_part(clip, kind, &mut media, out)?;
             }
@@ -249,6 +216,7 @@ fn emit_media(
                 mime,
                 "video/mp4"
                     | "video/mpeg"
+                    | "video/mpg"
                     | "video/mov"
                     | "video/avi"
                     | "video/webm"
@@ -263,7 +231,7 @@ fn emit_media(
         return Err("unsupported media MIME type or count limit");
     }
     *count += 1;
-    if data.is_empty() || data.len() % 4 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(4) {
         return Err("invalid media base64");
     }
     let mut scratch = [0u8; 768];
@@ -324,53 +292,33 @@ pub(crate) fn normalize(
     if doc::distinct_keys(answers) != Some(request.questions.len()) {
         return Err("provider answer count mismatch");
     }
-    let array = request.shape == Shape::Array;
     let mut out = Output::new(bytes, decisions::REPLY_LIMIT);
     out.raw(b"{\"model\":");
     out.string(model);
-    out.raw(if array {
-        b",\"answers\":["
-    } else {
-        b",\"answers\":{"
-    });
+    out.raw(b",\"answers\":[");
     for (at, question) in request.questions.iter().enumerate() {
         if at != 0 {
             out.raw(b",");
         }
         let answer = member(answers, id_text(&id(b'q', at)))?;
-        if !array {
-            out.raw(question.name.ok_or("missing keyed question name")?);
-            out.raw(b":");
-        }
         out.raw(b"{");
-        if array {
-            if let Some(name) = question.name {
-                out.raw(b"\"name\":");
-                out.raw(name);
-                out.raw(b",");
-            }
+        if let Some(name) = question.name {
+            out.raw(b"\"name\":");
+            out.raw(name);
+            out.raw(b",");
         }
         match &question.kind {
-            Kind::Predicate(_) => {
+            Kind::Predicate => {
                 if !doc::names(doc::member(answer, "type"), "noul") {
                     return Err("provider answer type mismatch");
                 }
                 let value = member(answer, "noul")?;
-                let probability = probability(value)?;
-                if !(0.01..=0.99).contains(&probability) {
+                if !(0.01..=0.99).contains(&probability(value)?) {
                     return Err("invalid noul probability");
                 }
-                probability_member(answer, "confidence")?;
-                out.raw(if array {
-                    b"\"type\":\"predicate\",\"probability\":"
-                } else {
-                    b"\"type\":\"noul\",\"noul\":"
-                });
+                probability(member(answer, "confidence")?)?;
+                out.raw(b"\"type\":\"predicate\",\"probability\":");
                 out.raw(value);
-                if !array {
-                    out.raw(b",\"confidence\":");
-                    out.raw(member(answer, "confidence")?);
-                }
             }
             Kind::Choice(options) | Kind::Score(options) => {
                 let score = matches!(&question.kind, Kind::Score(_));
@@ -378,7 +326,8 @@ pub(crate) fn normalize(
                 if !doc::names(doc::member(answer, "type"), expected) {
                     return Err("provider answer type mismatch");
                 }
-                probability_member(answer, "confidence")?;
+                let confidence = member(answer, "confidence")?;
+                probability(confidence)?;
                 let probabilities = member(answer, "probabilities")?;
                 if doc::distinct_keys(probabilities) != Some(options.len()) {
                     return Err("provider option count mismatch");
@@ -417,12 +366,8 @@ pub(crate) fn normalize(
                     out.raw(options[index].value);
                 }
                 out.raw(b",\"confidence\":");
-                out.raw(member(answer, "confidence")?);
-                out.raw(if array {
-                    b",\"probabilities\":["
-                } else {
-                    b",\"probabilities\":{"
-                });
+                out.raw(confidence);
+                out.raw(b",\"probabilities\":[");
                 for (index, option) in options.iter().enumerate() {
                     if index != 0 {
                         out.raw(b",");
@@ -436,45 +381,22 @@ pub(crate) fn normalize(
                     };
                     let value = member(probabilities, key)?;
                     probability(value)?;
-                    if array {
-                        out.raw(b"{\"value\":");
-                        if score {
-                            out.raw(&digits);
-                            out.raw(b",\"label\":");
-                        }
-                        out.raw(option.value);
-                        out.raw(b",\"probability\":");
-                        out.raw(value);
-                        out.raw(b"}");
-                    } else {
-                        if score {
-                            out.string(key);
-                        } else {
-                            out.raw(option.value);
-                        }
-                        out.raw(b":");
-                        out.raw(value);
+                    out.raw(b"{\"value\":");
+                    if score {
+                        out.raw(&digits);
+                        out.raw(b",\"label\":");
                     }
-                }
-                out.raw(if array { b"]" } else { b"}" });
-                if score && !array {
-                    out.raw(b",\"legend\":{");
-                    for (index, option) in options.iter().enumerate() {
-                        if index != 0 {
-                            out.raw(b",");
-                        }
-                        let digits = [b'0' + index as u8];
-                        out.string(core::str::from_utf8(&digits).unwrap_or(""));
-                        out.raw(b":");
-                        out.raw(option.value);
-                    }
+                    out.raw(option.value);
+                    out.raw(b",\"probability\":");
+                    out.raw(value);
                     out.raw(b"}");
                 }
+                out.raw(b"]");
             }
         }
         out.raw(b"}");
     }
-    out.raw(if array { b"]" } else { b"}" });
+    out.raw(b"]");
     if let Some(usage) = doc::member(reply, "usage") {
         let input = doc::member(usage, "total_input_tokens").and_then(token);
         let output = doc::member(usage, "total_output_tokens").and_then(token);
@@ -512,10 +434,6 @@ fn probability(raw: &[u8]) -> Result<f64> {
         .ok()
         .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
         .ok_or("invalid provider probability")
-}
-
-fn probability_member(answer: &[u8], key: &str) -> Result<f64> {
-    probability(member(answer, key)?)
 }
 
 pub(crate) fn token(raw: &[u8]) -> Option<u64> {

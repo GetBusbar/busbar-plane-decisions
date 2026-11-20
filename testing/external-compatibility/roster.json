@@ -1,0 +1,272 @@
+{
+  "judge_commit": "9f861a856ba4a2ae5e792178f649d356c783bc29",
+  "spec_version": "0.1",
+  "requirements": {
+    "http.endpoint": {
+      "level": "MUST",
+      "section": "1",
+      "title": "POST /v1/systemone answers valid requests with 200"
+    },
+    "http.json": {
+      "level": "MUST",
+      "section": "1",
+      "title": "200 bodies are JSON"
+    },
+    "http.content-type": {
+      "level": "SHOULD",
+      "section": "1",
+      "title": "responses declare a JSON media type"
+    },
+    "http.models": {
+      "level": "SHOULD",
+      "section": "1",
+      "title": "GET /v1/models lists models"
+    },
+    "auth.ignored-when-off": {
+      "level": "MUST",
+      "section": "2",
+      "title": "without auth, an Authorization header is accepted"
+    },
+    "auth.bearer": {
+      "level": "MUST",
+      "section": "2",
+      "title": "the key is read from Authorization: Bearer"
+    },
+    "auth.missing": {
+      "level": "SHOULD",
+      "section": "2",
+      "title": "a missing key gets 401/403 with authentication_error"
+    },
+    "auth.invalid": {
+      "level": "SHOULD",
+      "section": "2",
+      "title": "a wrong key gets 401 with authentication_error"
+    },
+    "request.state": {
+      "level": "MUST",
+      "section": "3.1",
+      "title": "state may be a string, object or array"
+    },
+    "request.model-alias": {
+      "level": "MUST",
+      "section": "3.1",
+      "title": "model \"jev-latest\" is accepted"
+    },
+    "request.multi": {
+      "level": "MUST",
+      "section": "3.1",
+      "title": "several questions of mixed types in one request"
+    },
+    "request.question-ids": {
+      "level": "MUST",
+      "section": "3.1",
+      "title": "any non-empty string is a question id"
+    },
+    "request.unicode": {
+      "level": "MUST",
+      "section": "3.1",
+      "title": "non-ASCII text is accepted and option names round-trip"
+    },
+    "request.unknown-fields": {
+      "level": "SHOULD",
+      "section": "3.1",
+      "title": "unknown top-level fields are ignored"
+    },
+    "request.structured-text": {
+      "level": "MUST",
+      "section": "3.1",
+      "title": "instructions and descriptions may be objects or arrays"
+    },
+    "noul.criteria": {
+      "level": "MUST",
+      "section": "3.2",
+      "title": "noul criteria may be absent, null, two- or one-sided"
+    },
+    "noul.no-instructions": {
+      "level": "SHOULD",
+      "section": "3.2",
+      "title": "a noul without instructions is accepted"
+    },
+    "choice.null-description": {
+      "level": "MUST",
+      "section": "3.3",
+      "title": "an option description may be null"
+    },
+    "choice.options": {
+      "level": "MUST",
+      "section": "3.3",
+      "title": "2 to 255 options are accepted"
+    },
+    "score.levels": {
+      "level": "MUST",
+      "section": "3.4",
+      "title": "2 to 10 levels are accepted"
+    },
+    "score.map-rejected": {
+      "level": "SHOULD",
+      "section": "3.4",
+      "title": "map-form score criteria are rejected with 4xx"
+    },
+    "response.envelope": {
+      "level": "MUST",
+      "section": "4.1",
+      "title": "model, answers and usage are present"
+    },
+    "response.usage": {
+      "level": "MUST",
+      "section": "4.1",
+      "title": "token counts are non-negative integers"
+    },
+    "response.answer-ids": {
+      "level": "MUST",
+      "section": "4.1",
+      "title": "one answer per question id, none extra"
+    },
+    "response.answer-type": {
+      "level": "MUST",
+      "section": "4.1",
+      "title": "each answer's type matches its question"
+    },
+    "response.finite": {
+      "level": "MUST",
+      "section": "4.1",
+      "title": "no NaN or Infinity"
+    },
+    "response.extensions": {
+      "level": "SHOULD",
+      "section": "4.1",
+      "title": "extra fields are prefixed x_"
+    },
+    "noul.answer": {
+      "level": "MUST",
+      "section": "4.2",
+      "title": "noul is a probability in [0, 1]"
+    },
+    "choice.answer": {
+      "level": "MUST",
+      "section": "4.3",
+      "title": "choice, probabilities and confidence are present"
+    },
+    "choice.probability-keys": {
+      "level": "MUST",
+      "section": "4.3",
+      "title": "probability keys are exactly the option names"
+    },
+    "choice.distribution": {
+      "level": "MUST",
+      "section": "4.3",
+      "title": "probabilities are in [0, 1] and sum to 1"
+    },
+    "choice.argmax": {
+      "level": "MUST",
+      "section": "4.3",
+      "title": "choice is the most probable option"
+    },
+    "score.answer": {
+      "level": "MUST",
+      "section": "4.4",
+      "title": "score, legend, probabilities and confidence are present"
+    },
+    "score.legend": {
+      "level": "MUST",
+      "section": "4.4",
+      "title": "legend maps \"0\"..\"n-1\" to the level descriptions"
+    },
+    "score.probability-keys": {
+      "level": "MUST",
+      "section": "4.4",
+      "title": "probability keys are \"0\"..\"n-1\""
+    },
+    "score.distribution": {
+      "level": "MUST",
+      "section": "4.4",
+      "title": "probabilities are in [0, 1] and sum to 1"
+    },
+    "score.expectation": {
+      "level": "MUST",
+      "section": "4.4",
+      "title": "score is the expectation of the probabilities"
+    },
+    "confidence.range": {
+      "level": "MUST",
+      "section": "4.5",
+      "title": "confidence is in [0, 1]"
+    },
+    "confidence.formula": {
+      "level": "SHOULD",
+      "section": "4.5",
+      "title": "confidence follows the reference formula"
+    },
+    "errors.json": {
+      "level": "SHOULD",
+      "section": "6",
+      "title": "error bodies are JSON"
+    },
+    "errors.no-5xx": {
+      "level": "MUST",
+      "section": "6",
+      "title": "bad requests never get a 5xx"
+    },
+    "errors.reject-invalid": {
+      "level": "SHOULD",
+      "section": "6",
+      "title": "invalid requests get a 4xx, not an answer"
+    },
+    "errors.validation-shape": {
+      "level": "SHOULD",
+      "section": "6",
+      "title": "validation errors are 422 with detail[]"
+    },
+    "errors.shape": {
+      "level": "SHOULD",
+      "section": "6",
+      "title": "other errors carry detail.error_type and detail.message"
+    },
+    "semantics.question-id": {
+      "level": "MUST",
+      "section": "7",
+      "title": "renaming a question id does not change its answer"
+    },
+    "semantics.batching": {
+      "level": "SHOULD",
+      "section": "7",
+      "title": "other questions in the request do not change an answer"
+    },
+    "semantics.question-order": {
+      "level": "SHOULD",
+      "section": "7",
+      "title": "question order does not change answers"
+    },
+    "dropin.sdk-python": {
+      "level": "MUST",
+      "section": "8",
+      "title": "the official Python SDK parses every answer type"
+    }
+  },
+  "cases": [
+    "models-endpoint",
+    "model-alias",
+    "noul-basic",
+    "noul-criteria",
+    "noul-no-instructions",
+    "choice-basic",
+    "choice-null-description",
+    "choice-options",
+    "score-levels",
+    "choice-ambiguous",
+    "state-types",
+    "structured-text",
+    "multi-question",
+    "question-ids",
+    "unicode",
+    "unknown-fields",
+    "invalid",
+    "out-of-range",
+    "unknown-model",
+    "auth",
+    "semantics-question-id",
+    "semantics-batching",
+    "semantics-question-order",
+    "sdk-python"
+  ]
+}

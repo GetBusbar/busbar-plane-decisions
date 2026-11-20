@@ -97,12 +97,17 @@ struct Usage {
     /// The decision count is required: a success with none bills the plane's floor and raises
     /// 5029 ([`UnreadableUsage`]).
     required: bool,
+    /// The native-token rule ([`integer_tokens`]): only the input and output tokens bill, each only
+    /// as an exact non-negative integer; no decision count, no request fee and no floor.
+    native: bool,
 }
 
 /// Each dialect's [`Usage`], in [`tail::DIALECTS`]' order: `jev` reads `/usage/units` (one decision
 /// when absent) and its tokens; `nanojev` reads the upstream's own billing unit,
 /// `/execution/states`, and a success with no count bills the plane's floor and raises 5029.
-const USAGE: [Usage; 3] = [
+/// `gemini-decisions` and `openai-decisions` bill native tokens; the first count of each (its
+/// total) bills nothing.
+const USAGE: [Usage; 4] = [
     Usage {
         parent: b"usage",
         counted: &[
@@ -111,11 +116,13 @@ const USAGE: [Usage; 3] = [
             (b"output_tokens", PTR_USAGE_OUTPUT_TOKENS),
         ],
         required: false,
+        native: false,
     },
     Usage {
         parent: b"execution",
         counted: &[(b"states", PTR_EXECUTION_STATES)],
         required: true,
+        native: false,
     },
     Usage {
         parent: b"usage",
@@ -125,6 +132,17 @@ const USAGE: [Usage; 3] = [
             (b"total_output_tokens", "/usage/total_output_tokens"),
         ],
         required: true,
+        native: true,
+    },
+    Usage {
+        parent: b"usage",
+        counted: &[
+            (b"total_tokens", "/usage/total_tokens"),
+            (b"input_tokens", PTR_USAGE_INPUT_TOKENS),
+            (b"output_tokens", PTR_USAGE_OUTPUT_TOKENS),
+        ],
+        required: false,
+        native: true,
     },
 ];
 
@@ -265,7 +283,7 @@ impl FarEndReading {
         match slot {
             Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
-                members[i] = if self.dialect == tail::DIALECT_GEMINI {
+                members[i] = if self.usage().native {
                     crate::codec::gemini::token(raw).map_or(Member::Unreadable, Member::Integer)
                 } else if raw == b"null" {
                     Member::Absent
@@ -450,6 +468,12 @@ impl FarEndReading {
             .any(|member| matches!(member, Member::Unreadable))
     }
 
+    /// Whether the answer's dialect bills under the native-token rule: no floor ever stands in.
+    #[must_use]
+    pub fn native(&self) -> bool {
+        self.usage().native
+    }
+
     /// What the answer bills, read at the last piece: a non-success bills nothing; a success bills one `decision` (the plane's floor,
     /// [`Source::Floor`]), or the whole count its
     /// `/usage/units` reports (the hosted provider's count), its `/usage/input_tokens`
@@ -461,19 +485,21 @@ impl FarEndReading {
         }
         let (_, members) = self.settled();
         let usage = self.usage();
-        if self.dialect == tail::DIALECT_GEMINI {
-            for (index, value) in members.iter().enumerate() {
+        if usage.native {
+            // Google's total is judged with its tokens; OpenAI's total bills nothing and is not.
+            let gemini = self.dialect == tail::DIALECT_GEMINI;
+            for (index, value) in members.iter().enumerate().skip(usize::from(!gemini)) {
                 if !matches!(value, Member::Integer(_)) {
                     return Err(UnreadableUsage(usage.counted[index].1));
                 }
             }
-            if !matches!(members[2], Member::Integer(0)) {
+            if gemini && !matches!(members[2], Member::Integer(0)) {
                 return Err(UnreadableUsage(usage.counted[2].1));
             }
-            if members[0] != members[1] {
+            if gemini && members[0] != members[1] {
                 return Err(UnreadableUsage(usage.counted[0].1));
             }
-            return Ok(integer_tokens(members));
+            return Ok(integer_tokens(members, self.dialect));
         }
         if !self.root_object {
             return Err(UnreadableUsage(usage.counted[0].1));
@@ -499,8 +525,8 @@ impl FarEndReading {
             return [None; 4];
         }
         let (_, members) = self.settled();
-        if self.dialect == tail::DIALECT_GEMINI {
-            return integer_tokens(members);
+        if self.usage().native {
+            return integer_tokens(members, self.dialect);
         }
         let mut whole = [None; 3];
         for (i, _) in self.usage().counted.iter().enumerate() {
@@ -526,8 +552,8 @@ impl FarEndReading {
             return [None; 4];
         }
 
-        if self.dialect == tail::DIALECT_GEMINI {
-            return integer_tokens(self.members);
+        if self.usage().native {
+            return integer_tokens(self.members, self.dialect);
         }
         let reported = |class: u32, member: Member| match member {
             Member::Exact(amount) => Some(reported(class, amount)),
@@ -560,8 +586,9 @@ impl FarEndReading {
     }
 }
 
-/// Factual native token counts: no decision floor or provider request fee.
-fn integer_tokens(members: [Member; 3]) -> Counts {
+/// Factual native token counts: no decision floor or provider request fee. Google bills no output
+/// tokens, so only its stated zero settles; OpenAI's output tokens settle as reported.
+fn integer_tokens(members: [Member; 3], dialect: u32) -> Counts {
     let input = match members[1] {
         Member::Integer(amount) => Some(Units {
             class: tail::CLASS_INPUT_TOKENS_INDEX,
@@ -571,10 +598,10 @@ fn integer_tokens(members: [Member; 3]) -> Counts {
         _ => None,
     };
     let output = match members[2] {
-        Member::Integer(0) => Some(Units {
+        Member::Integer(amount) if amount == 0 || dialect != tail::DIALECT_GEMINI => Some(Units {
             class: tail::CLASS_OUTPUT_TOKENS_INDEX,
             source: Source::Reported,
-            amount: 0,
+            amount,
         }),
         _ => None,
     };
@@ -625,7 +652,7 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
         value.checked_mul(10u128.checked_pow(u32::try_from(scale).ok()?)?)?
     } else {
         let divisor = 10u128.checked_pow(u32::try_from(-scale).ok()?)?;
-        if value % divisor != 0 {
+        if !value.is_multiple_of(divisor) {
             return None;
         }
         value / divisor
@@ -640,7 +667,7 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
 /// Preserve the whole-unit ABI for integral quantities; fractional ones declare micro-units.
 pub(crate) fn reported(class: u32, count: Count) -> Units {
     let micros = count.micros();
-    let (source, amount) = if micros % 1_000_000 == 0 {
+    let (source, amount) = if micros.is_multiple_of(1_000_000) {
         (Source::Reported, micros / 1_000_000)
     } else {
         (Source::ReportedMicros, micros)
