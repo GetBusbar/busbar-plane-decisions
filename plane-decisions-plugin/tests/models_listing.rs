@@ -19,9 +19,7 @@ const R_MODELS: u32 = 5;
 /// `RouteRec.methods` GET bit.
 const METHOD_GET: u32 = 1;
 
-/// Where this plane serves its listing: under its own `/busbar/decisions` prefix. `GET /v1/models`
-/// is the LLM plane's catalog route and core mounts one handler per path and verb (a second
-/// declaration of it panics the router at boot), so this plane never declares that path.
+/// Where this plane serves its listing under its own `/busbar/decisions` prefix.
 const LISTING_PATH: &str = "/busbar/decisions/v1/models";
 
 fn host() -> Harness {
@@ -137,11 +135,12 @@ fn a_member_with_no_catalog_entry_is_still_listed_and_none_lists_empty() {
     assert_eq!(document["models"].as_array().map(|m| m.len()), Some(0));
 }
 
-/// A dist/default image carries this plane beside the LLM plane, whose catalog routes are
-/// `/v1/models`, `/v1beta/models` and `/v1/models/{*rest}`: declared by two planes, one path and
-/// verb is a router panic at boot. This plane declares none of them.
+/// TypeSafe's own listing path, `GET /v1/models`, is also this plane's listing route (6): the LLM
+/// plane lists there too, and core arbitrates the shared path by what the caller may see (card
+/// CM-15). The LLM plane's other listing paths (`/v1beta/models`, `/v1/models/{*rest}`) are no
+/// TypeSafe path and this plane declares none of them.
 #[test]
-fn describe_declares_no_route_the_llm_plane_catalog_owns() {
+fn describe_declares_the_jev_listing_at_v1_models_and_no_other_llm_listing_path() {
     let harness = host();
     let described = harness
         .registry()
@@ -157,10 +156,20 @@ fn describe_declares_no_route_the_llm_plane_catalog_owns() {
         paths.iter().any(|path| path == LISTING_PATH),
         "the listing route is declared: {paths:?}"
     );
+    let shared = described
+        .items
+        .iter()
+        .find(|(tag, body)| *tag == p::tag::D_ROUTE && body.get(16..) == Some(b"/v1/models"))
+        .map(|(_, body)| body.clone())
+        .expect("a D_ROUTE item at /v1/models");
+    let word = |at: usize| u32::from_le_bytes(shared[at * 4..at * 4 + 4].try_into().unwrap());
+    assert_eq!(word(0), 6, "the TypeSafe path is its own route");
+    assert_eq!(word(1), METHOD_GET, "a listing is read with GET");
+    assert_eq!(word(2), p::ROUTE_CATALOG, "core answers it with render");
     for path in &paths {
         assert!(
-            path != "/v1/models" && path != "/v1beta/models" && !path.starts_with("/v1/models/"),
-            "{path} is the LLM plane's catalog: {paths:?}"
+            path != "/v1beta/models" && !path.starts_with("/v1/models/"),
+            "{path} is no TypeSafe listing path: {paths:?}"
         );
     }
 }
