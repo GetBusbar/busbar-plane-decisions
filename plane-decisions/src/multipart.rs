@@ -106,13 +106,14 @@ pub(crate) fn read<'t>(
     }
     let boundary = boundary_of(content_type)?;
     let request = request_part(body, &content_type[boundary.clone()])?;
-    let mut kept = Vec::with_capacity(content_type.len());
-    kept.extend_from_slice(content_type);
-    Ok(Some(Form {
-        content_type: kept,
+    // The form owns the document type it was read under: the session keeps it for every attempt.
+    let mut form = Form {
         boundary,
         request,
-    }))
+        ..Form::default()
+    };
+    form.content_type.extend_from_slice(content_type);
+    Ok(Some(form))
 }
 
 /// Whether a document type's media type is `multipart/form-data`.

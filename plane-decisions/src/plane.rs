@@ -6,14 +6,13 @@
 //! usage stated, a hook's rewrite and the sessionless refusal.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::sync::Mutex;
 
 use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::host::{level, Host, HostExt};
+use busbar_plugin_abi::host::{level, Host};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plane::{
-    self, tag, AttemptRec, AuditRec, Forward, PlaneReq, RefusalRec, Respond, Target, UsageRec,
+    self, tag, AttemptRec, Forward, PlaneReq, RefusalRec, Respond, Target, UsageRec,
 };
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{tag as rtag, Out, Records, U32Rec, Writer};
@@ -23,6 +22,7 @@ use busbar_plugin_abi::Plane;
 use crate::classification;
 use crate::codec::{decisions, gemini};
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
+use crate::cold::{self, respond_local};
 use crate::doc;
 use crate::driven::{
     self, tail, At, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage,
@@ -115,7 +115,7 @@ impl Open for Decisions {
         d.methods(METHODS).schema(settings::SCHEMA);
         d.item_text(tag::D_ROOT_TERM, ROOT_TERM);
         for (id, path, ..) in tail::ROUTES {
-            d.item(tag::D_ROUTE, &route_body(*id, path));
+            route_item(d, *id, path);
             d.item(tag::D_ROUTE_CALLER, &caller_body(*id));
             // The route's record: every route states it, so none can be mounted unadmitted.
             d.item(crate::route_record::D_ROUTE_ADMISSION, &DECISION.item(*id));
@@ -133,7 +133,7 @@ impl Open for Decisions {
         // No outbound credential presentation is declared: how an upstream's key travels is the
         // operator's provider `auth` binding in core, never a plane declaration.
         for (class, unit, expected) in tail::BILLABLE_CLASSES {
-            d.item(tag::D_USAGE_CLASS, &class_body(class, *unit, *expected));
+            class_item(d, class, *unit, *expected);
         }
     }
 }
@@ -164,13 +164,16 @@ const CALLER_HOLDER: u32 = 1;
 
 /// One D_ROUTE item: `RouteRec` (route, methods, flags, reserved zero) then the path pattern. Who may
 /// call is the route's D_ROUTE_CALLER item ([`caller_body`]), never a credential mask.
-fn route_body(id: u32, path: &str) -> Vec<u8> {
-    let mut body = Vec::with_capacity(16 + path.len());
-    for word in [id, METHOD_POST, 0, 0] {
-        body.extend_from_slice(&word.to_le_bytes());
-    }
-    body.extend_from_slice(path.as_bytes());
-    body
+fn route_item(d: &mut Describe<'_>, id: u32, path: &str) {
+    d.item_parts(tag::D_ROUTE, &[&route_record(id), path.as_bytes()]);
+}
+
+/// A D_ROUTE item's `RouteRec`: the route, the methods, the flags and a reserved zero.
+fn route_record(id: u32) -> [u8; 16] {
+    let mut record = [0u8; 16];
+    record[..4].copy_from_slice(&id.to_le_bytes());
+    record[4..8].copy_from_slice(&METHOD_POST.to_le_bytes());
+    record
 }
 
 /// One D_ROUTE_CALLER item: `RouteCallerRec` (route, caller class).
@@ -189,13 +192,19 @@ fn envelope_body(id: u32) -> [u8; 8] {
 }
 
 /// One D_USAGE_CLASS item:`UsageClassRec` (unit, reserved, expected units) then the class text.
-fn class_body(class: &str, unit: u32, expected: f64) -> Vec<u8> {
-    let mut body = Vec::with_capacity(16 + class.len());
-    body.extend_from_slice(&unit.to_le_bytes());
-    body.extend_from_slice(&0u32.to_le_bytes());
-    body.extend_from_slice(&expected.to_le_bytes());
-    body.extend_from_slice(class.as_bytes());
-    body
+fn class_item(d: &mut Describe<'_>, class: &str, unit: u32, expected: f64) {
+    d.item_parts(
+        tag::D_USAGE_CLASS,
+        &[&class_record(unit, expected), class.as_bytes()],
+    );
+}
+
+/// A D_USAGE_CLASS item's `UsageClassRec`: the unit, a reserved zero and the expected units.
+fn class_record(unit: u32, expected: f64) -> [u8; 16] {
+    let mut record = [0u8; 16];
+    record[..4].copy_from_slice(&unit.to_le_bytes());
+    record[8..].copy_from_slice(&expected.to_le_bytes());
+    record
 }
 
 impl Plane for Decisions {
@@ -276,14 +285,13 @@ impl Plane for Decisions {
         // The one conversation turn a hook is shown, built before anything is answered: the
         // Gemini ingress bounds it, and refuses a request whose turn outgrows the bound.
         let projected = req.flags & plane::RQ_PROJECT != 0;
-        let mut turn = Vec::new();
         if projected {
             let limit = if op == ops::OP_DECISIONS {
                 decisions::REQUEST_LIMIT
             } else {
                 usize::MAX
             };
-            if let Err(why) = bounded_projection(body, limit, &mut turn) {
+            if let Err(why) = bounded_projection(body, limit, &mut session.encoded) {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
@@ -303,7 +311,8 @@ impl Plane for Decisions {
             out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
         if projected {
-            project(out, model, body, &turn)?;
+            project(out, model, body, &session.encoded)?;
+            session.encoded.clear();
         }
         session.caller = driven::relayed_fields(
             req.headers
@@ -380,22 +389,21 @@ impl Plane for Decisions {
         }
         let upstream = target.model.get();
         let upstream = (!upstream.is_empty()).then_some(upstream);
-        let mut built = Vec::new();
         let sent: &[u8] = match (&s.classification, upstream) {
             _ if dialect == tail::DIALECT_GEMINI => &s.encoded,
             (Some(request), _) => {
-                request.provider_body(dialect, upstream, &mut built);
-                &built
+                request.provider_body(dialect, upstream, &mut s.encoded);
+                &s.encoded
             }
             (None, Some(upstream))
                 if driven::spliced_kept(
                     &s.body,
                     s.named.as_ref().zip(s.model_at),
                     upstream,
-                    &mut built,
+                    &mut s.encoded,
                 ) =>
             {
-                &built
+                &s.encoded
             }
             (None, _) => &s.body,
         };
@@ -498,14 +506,7 @@ impl Plane for Decisions {
                     .char_indices()
                     .nth(64)
                     .map_or(other.named.len(), |(at, _)| at);
-                let mut words = String::new();
-                let _ = write!(
-                    words,
-                    "a request-stage hook's rewrite names another model, `{}`, than the request's; the \
-                     plane refuses the rewrite, never switching the provider",
-                    other.named[..cut].escape_debug()
-                );
-                h.log(level::WARN, &words);
+                cold::rewrite_names_another_model(h, &other.named[..cut]);
                 Err(Fail::refused_because(
                     refused::R_INVALID,
                     "a rewrite may not name another model than the request's",
@@ -629,22 +630,23 @@ impl Decisions {
                 self.gemini_reply(s, out)?;
             }
             if let Some(request) = &s.classification {
-                let mut reply = Vec::new();
+                s.encoded.clear();
                 let normalized = if !s.overflow && s.reading.success(s.status) {
-                    request.normalize(&s.classified, s.far_dialect, &mut reply)
+                    request.normalize(&s.classified, s.far_dialect, &mut s.encoded)
                 } else {
                     Err("classifier unavailable")
                 };
                 let status = if normalized.is_ok() {
                     200
                 } else {
-                    reply.clear();
-                    reply.extend_from_slice(crate::codec::CLASSIFICATION_UNAVAILABLE);
+                    s.encoded.clear();
+                    s.encoded
+                        .extend_from_slice(crate::codec::CLASSIFICATION_UNAVAILABLE);
                     502
                 };
                 out.put_pod(tag::RESPOND, &Respond { status, flags: 0 })?;
                 out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-                out.put(tag::BODY, &reply)?;
+                out.put(tag::BODY, &s.encoded)?;
             }
             out.put(tag::END, &[])?;
         }
@@ -688,25 +690,7 @@ impl Decisions {
         };
         let first = self.first_unreadable(s.far_dialect, pointer);
         let at = if first { level::WARN } else { level::DEBUG };
-        let mut words = String::new();
-        let _ = write!(
-            words,
-            "the far end's answer has no representable count at `{pointer}`: usage is unreadable; \
-             {consequence}"
-        );
-        h.log(at, &words);
-        if refused {
-            const ACTION: &str = "usage.count_refused";
-            let audit = AuditRec {
-                verdict: plane::AUDIT_REJECTED,
-                action_len: ACTION.len() as u32,
-            };
-            let mut tail = Vec::with_capacity(ACTION.len() + pointer.len());
-            tail.extend_from_slice(ACTION.as_bytes());
-            tail.extend_from_slice(pointer.as_bytes());
-            out.put_pod_tail(tag::AUDIT, &audit, &tail)?;
-        }
-        Ok(())
+        cold::unreadable_count(h, at, pointer, consequence, refused, out)
     }
 
     fn gemini_reply(&self, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> {
@@ -850,30 +834,6 @@ fn decline(out: &mut Out<'_>) -> Result<(), Fail> {
     Ok(())
 }
 
-/// RESPOND, the document type, the dialect's error envelope and END: this plane's own answer.
-fn respond_local(out: &mut Out<'_>, dialect: u32, status: u16, text: &str) -> Result<(), Fail> {
-    out.put_pod(
-        tag::RESPOND,
-        &Respond {
-            status: u32::from(status),
-            flags: 0,
-        },
-    )?;
-    out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-    // The envelope goes out as ONE BODY record: `render`'s answer is RESPOND PAIR* BODY? (TRAILERS PAIR*)?
-    // END (busbar-plugin-abi kinds/plane.rs `render`; core's plane adapter faults a second BODY), so it is
-    // built whole first, in a buffer this refusal makes and releases.
-    let mut body = Vec::new();
-    driven::refusal_body(dialect, status, text, &mut |piece: &[u8]| {
-        body.extend_from_slice(piece);
-    });
-    if out.put(tag::BODY, &body).is_err() {
-        return Err(Fail::failed(failed::F_LIMIT));
-    }
-    out.put(tag::END, &[])?;
-    Ok(())
-}
-
 /// The status and text of the one REFUSAL record core handed over (render's arg, or P_EXHAUSTED's).
 fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
     for record in Records::new(bytes) {
@@ -929,7 +889,8 @@ mod tests {
 
     #[test]
     fn a_route_is_its_record_then_its_path() {
-        let body = route_body(2, "/api/evaluate");
+        let mut body = route_record(2).to_vec();
+        body.extend_from_slice(b"/api/evaluate");
         assert_eq!(word(&body, 0), 2);
         assert_eq!(word(&body, 1), METHOD_POST);
         assert_eq!(word(&body, 2), 0);
@@ -939,11 +900,12 @@ mod tests {
 
     #[test]
     fn a_class_is_its_unit_its_default_and_its_text() {
-        let body = class_body("decision", plane::UNIT_COUNT, 1.0);
+        let mut body = class_record(plane::UNIT_COUNT, 1.0).to_vec();
+        body.extend_from_slice(b"decision");
         assert_eq!(word(&body, 0), plane::UNIT_COUNT);
         assert_eq!(f64::from_le_bytes(body[8..16].try_into().unwrap()), 1.0);
         assert_eq!(&body[16..], b"decision");
-        let tokens = class_body("input_tokens", plane::UNIT_TOKENS, f64::NAN);
+        let tokens = class_record(plane::UNIT_TOKENS, f64::NAN);
         assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
     }
 

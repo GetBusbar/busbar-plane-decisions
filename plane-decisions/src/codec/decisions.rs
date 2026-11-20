@@ -15,8 +15,8 @@ pub(crate) struct Question<'a> {
 
 pub(crate) enum Kind<'a> {
     Predicate,
-    Choice(Vec<OptionText<'a>>),
-    Score(Vec<OptionText<'a>>),
+    Choice(Options<'a>),
+    Score(Options<'a>),
 }
 
 pub(crate) struct OptionText<'a> {
@@ -30,7 +30,25 @@ pub(crate) struct Request<'a> {
     /// The `audio` and `videos` members' values, where the request has them.
     pub(crate) audio: Option<&'a [u8]>,
     pub(crate) videos: Option<&'a [u8]>,
-    pub(crate) questions: Vec<Question<'a>>,
+    /// The `questions` member's value: an array judged when the request was read.
+    questions: &'a [u8],
+    /// How many questions it holds.
+    count: usize,
+}
+
+impl<'a> Request<'a> {
+    /// How many questions the request asks.
+    pub(crate) const fn question_count(&self) -> usize {
+        self.count
+    }
+
+    /// The questions, in order, each read from the array as it is reached.
+    pub(crate) fn questions(&self) -> impl Iterator<Item = Result<Question<'a>>> {
+        doc::Elems::new(self.questions)
+            .into_iter()
+            .flatten()
+            .map(parse_question)
+    }
 }
 
 /// The members a request may have, in the order [`Request::parse`] holds them.
@@ -169,21 +187,23 @@ impl<'a> Request<'a> {
         string(model.ok_or(MISSING)?, true)?;
         let input = input.ok_or(MISSING)?;
         let raw = raw.ok_or(MISSING)?;
-        let mut questions = Vec::new();
+        let mut count = 0;
         for question in doc::Elems::new(raw).ok_or("questions must be an array")? {
-            if questions.len() == 128 {
+            if count == MAX_QUESTIONS {
                 return Err("Gemini compatibility accepts at most 128 questions");
             }
-            questions.push(parse_question(question)?);
+            parse_question(question)?;
+            count += 1;
         }
-        if questions.is_empty() {
+        if count == 0 {
             return Err("questions must not be empty");
         }
         Ok(Self {
             input,
             audio,
             videos,
-            questions,
+            questions: raw,
+            count,
         })
     }
 }
@@ -223,10 +243,50 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
     })
 }
 
-fn array_options(raw: &[u8], score: bool) -> Result<Vec<OptionText<'_>>> {
-    let mut options: Vec<OptionText<'_>> = Vec::new();
+/// The most options a choice question has.
+const MAX_CHOICES: usize = 255;
+
+/// The most levels a score question has.
+const MAX_LEVELS: usize = 10;
+
+/// The most questions a request has.
+const MAX_QUESTIONS: usize = 128;
+
+/// The options of a choice or score question, read from the array that states them. The array was
+/// judged when the request was read, so it is walked again here and never held apart.
+#[derive(Clone, Copy)]
+pub(crate) struct Options<'a> {
+    raw: &'a [u8],
+    score: bool,
+    len: usize,
+}
+
+impl<'a> Options<'a> {
+    /// How many options there are.
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The options, in order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Result<OptionText<'a>>> {
+        let field = if self.score { "label" } else { "value" };
+        doc::Elems::new(self.raw).into_iter().flatten().map(
+            move |option| -> Result<OptionText<'a>> {
+                Ok(OptionText {
+                    value: member(option, field)?,
+                    description: doc::member(option, "description"),
+                })
+            },
+        )
+    }
+}
+
+fn array_options(raw: &[u8], score: bool) -> Result<Options<'_>> {
+    let limit = if score { MAX_LEVELS } else { MAX_CHOICES };
+    let mut seen: [&[u8]; MAX_CHOICES] = [<&[u8]>::default(); MAX_CHOICES];
+    let mut len = 0;
     for option in doc::Elems::new(raw).ok_or("options must be an array")? {
-        if options.len() == if score { 10 } else { 255 } {
+        if len == limit {
             return Err("too many decision options");
         }
         let field = if score { "label" } else { "value" };
@@ -235,14 +295,15 @@ fn array_options(raw: &[u8], score: bool) -> Result<Vec<OptionText<'_>>> {
         if score || !matches!(value, b"true" | b"false") {
             string(value, score)?;
         }
-        if !score && options.iter().any(|prior| doc::same(prior.value, value)) {
+        if !score && seen[..len].iter().any(|prior| doc::same(prior, value)) {
             return Err("duplicate typed choice value");
         }
         let description = doc::member(option, "description");
         if let Some(description) = description {
             string(description, false)?;
         }
-        options.push(OptionText { value, description });
+        seen[len] = value;
+        len += 1;
     }
-    Ok(options)
+    Ok(Options { raw, score, len })
 }

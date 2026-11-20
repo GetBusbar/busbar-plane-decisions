@@ -62,10 +62,10 @@ pub mod tail {
     pub const CLASS_REQUEST: &str = "request";
 
     /// The far end's input tokens, where its answer reports them (`/usage/input_tokens`).
-    pub const CLASS_INPUT_TOKENS: &str = "input_tokens";
+    const CLASS_INPUT_TOKENS: &str = "input_tokens";
 
     /// The far end's output tokens, where its answer reports them (`/usage/output_tokens`).
-    pub const CLASS_OUTPUT_TOKENS: &str = "output_tokens";
+    const CLASS_OUTPUT_TOKENS: &str = "output_tokens";
 
     /// The index of [`CLASS_DECISION`] in [`BILLABLE_CLASSES`].
     pub const CLASS_DECISION_INDEX: u32 = 0;
@@ -73,10 +73,10 @@ pub mod tail {
     /// The index of [`CLASS_REQUEST`] in [`BILLABLE_CLASSES`].
     pub const CLASS_FEE_INDEX: u32 = 1;
 
-    /// The index of [`CLASS_INPUT_TOKENS`] in [`BILLABLE_CLASSES`].
+    /// The index of `CLASS_INPUT_TOKENS` in [`BILLABLE_CLASSES`].
     pub const CLASS_INPUT_TOKENS_INDEX: u32 = 2;
 
-    /// The index of [`CLASS_OUTPUT_TOKENS`] in [`BILLABLE_CLASSES`].
+    /// The index of `CLASS_OUTPUT_TOKENS` in [`BILLABLE_CLASSES`].
     pub const CLASS_OUTPUT_TOKENS_INDEX: u32 = 3;
 
     /// The routes this plane declares, `(route id, path, dialect index, op class)`. The id is

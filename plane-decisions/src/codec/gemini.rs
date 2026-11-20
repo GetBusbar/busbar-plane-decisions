@@ -29,7 +29,8 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     out.raw(b",\"input\":[");
     input(request, &mut out)?;
     out.raw(b"],\"questions\":{");
-    for (at, question) in request.questions.iter().enumerate() {
+    for (at, question) in request.questions().enumerate() {
+        let question = question?;
         if at != 0 {
             out.raw(b",");
         }
@@ -46,6 +47,7 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
                     b",\"type\":\"choice\",\"criteria\":{"
                 });
                 for (index, option) in options.iter().enumerate() {
+                    let option = option?;
                     if index != 0 {
                         out.raw(b",");
                     }
@@ -289,14 +291,15 @@ pub(crate) fn normalize(
         }
     }
     let answers = member(reply, "answers")?;
-    if doc::distinct_keys(answers) != Some(request.questions.len()) {
+    if doc::distinct_keys(answers) != Some(request.question_count()) {
         return Err("provider answer count mismatch");
     }
     let mut out = Output::new(bytes, decisions::REPLY_LIMIT);
     out.raw(b"{\"model\":");
     out.string(model);
     out.raw(b",\"answers\":[");
-    for (at, question) in request.questions.iter().enumerate() {
+    for (at, question) in request.questions().enumerate() {
+        let question = question?;
         if at != 0 {
             out.raw(b",");
         }
@@ -356,19 +359,21 @@ pub(crate) fn normalize(
                     out.raw(value);
                 } else {
                     let chosen = member(answer, "choice")?;
-                    let index = options
-                        .iter()
-                        .enumerate()
-                        .find(|(index, _)| doc::names(Some(chosen), id_text(&id(b'c', *index))))
-                        .map(|(index, _)| index)
-                        .ok_or("unknown provider choice")?;
+                    let mut picked = None;
+                    for (index, option) in options.iter().enumerate() {
+                        if doc::names(Some(chosen), id_text(&id(b'c', index))) {
+                            picked = Some(option?.value);
+                            break;
+                        }
+                    }
                     out.raw(b",\"choice\":");
-                    out.raw(options[index].value);
+                    out.raw(picked.ok_or("unknown provider choice")?);
                 }
                 out.raw(b",\"confidence\":");
                 out.raw(confidence);
                 out.raw(b",\"probabilities\":[");
                 for (index, option) in options.iter().enumerate() {
+                    let option = option?;
                     if index != 0 {
                         out.raw(b",");
                     }

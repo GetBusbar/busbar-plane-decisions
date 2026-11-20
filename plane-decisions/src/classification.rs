@@ -7,8 +7,35 @@ use crate::driven::tail::{DIALECT_NANOJEV, DIALECT_OPENAI};
 use serde::Deserialize;
 
 /// A normalized answer's parts: the chosen tier (an index), the confidence, and each tier's
-/// probability as written, in tier order.
-type Answer<'a> = (usize, Option<f64>, Option<Vec<&'a [u8]>>);
+/// probabilities as written.
+type Answer<'a> = (usize, Option<f64>, Option<Probs<'a>>);
+
+/// The probabilities of an answer, kept as the text the provider wrote and read per tier.
+#[derive(Clone, Copy)]
+enum Probs<'a> {
+    /// An object with one member per tier label.
+    Named(&'a [u8]),
+    /// An array of `{value, probability}`, one element per tier.
+    Listed(&'a [u8]),
+}
+
+impl<'a> Probs<'a> {
+    /// The probability text written for `tier`.
+    fn of(self, tier: &Tier) -> Option<&'a [u8]> {
+        match self {
+            Self::Named(map) => doc::member(map, &tier.label),
+            Self::Listed(list) => doc::Elems::new(list)?.find_map(|element| {
+                let value =
+                    doc::member(element, "value").filter(|value| value.first() == Some(&b'"'))?;
+                if tier.label.bytes().eq(Unescaped::of(value)) {
+                    doc::member(element, "probability")
+                } else {
+                    None
+                }
+            }),
+        }
+    }
+}
 
 pub(crate) const MAX_BYTES: usize = 65_536;
 pub(crate) const PATH: &str = "/busbar/decisions/v1/classify";
@@ -248,13 +275,10 @@ impl Request {
                     {
                         return Err("incomplete probabilities");
                     }
-                    agreeing(&self.tiers, chosen, map)?;
-                    Some(
-                        self.tiers
-                            .iter()
-                            .map(|tier| doc::member(map, &tier.label).unwrap_or(NULL))
-                            .collect::<Vec<_>>(),
-                    )
+                    consistent(&self.tiers, chosen, |tier| {
+                        doc::member(map, &tier.label).and_then(probability)
+                    })?;
+                    Some(Probs::Named(map))
                 }
             };
             (chosen, confidence, probabilities)
@@ -275,13 +299,13 @@ impl Request {
             // The names are exactly the tiers' labels, each over a probability: in name order.
             Some(numbers) => {
                 out.push(b'{');
-                for (at, (tier, number)) in self.tiers.iter().zip(numbers).enumerate() {
+                for (at, tier) in self.tiers.iter().enumerate() {
                     if at != 0 {
                         out.push(b',');
                     }
                     doc::push_string(out, tier.label.bytes());
                     out.push(b':');
-                    doc::push_number(out, number);
+                    doc::push_number(out, numbers.of(tier).unwrap_or(NULL));
                 }
                 out.push(b'}');
             }
@@ -327,25 +351,24 @@ impl Request {
         let probabilities = match doc::member(answer, "probabilities") {
             None | Some(NULL) => None,
             Some(list) => {
-                let mut numbers: Vec<Option<&[u8]>> = vec![None; self.tiers.len()];
+                // Every element names a tier and carries a probability; as many elements as
+                // tiers, each tier then found, means each is named exactly once.
+                let mut elements = 0;
                 for element in doc::Elems::new(list).ok_or("incomplete probabilities")? {
-                    let at =
-                        tier_of(doc::member(element, "value")).ok_or("incomplete probabilities")?;
-                    let number =
-                        doc::member(element, "probability").ok_or("invalid probabilities")?;
-                    if numbers[at].replace(number).is_some() {
-                        return Err("incomplete probabilities");
-                    }
+                    tier_of(doc::member(element, "value")).ok_or("incomplete probabilities")?;
+                    doc::member(element, "probability").ok_or("invalid probabilities")?;
+                    elements += 1;
                 }
-                let numbers = numbers
-                    .into_iter()
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or("incomplete probabilities")?;
-                let ps = numbers
-                    .iter()
-                    .map(|n| probability(n).ok_or("invalid probabilities"))
-                    .collect::<Result<Vec<_>, _>>()?;
-                consistent(&ps, chosen)?;
+                let numbers = Probs::Listed(list);
+                if elements != self.tiers.len() {
+                    return Err("incomplete probabilities");
+                }
+                for tier in &self.tiers {
+                    numbers.of(tier).ok_or("incomplete probabilities")?;
+                }
+                consistent(&self.tiers, chosen, |tier| {
+                    numbers.of(tier).and_then(probability)
+                })?;
                 Some(numbers)
             }
         };
@@ -360,31 +383,30 @@ fn only_element(array: &[u8]) -> Option<&[u8]> {
     elems.next().is_none().then_some(first)
 }
 
-/// Whether the answer's probabilities `map` (one key per tier, already counted) agree with the
-/// request's `tiers` and the `chosen` one: every tier has a probability, they sum to one, and none
-/// is above the chosen tier's. The walk is over this request's own tiers, never over state.
-fn agreeing(tiers: &[Tier], chosen: usize, map: &[u8]) -> Result<(), &'static str> {
-    let mut ps = Vec::with_capacity(tiers.len());
-    for tier in tiers {
-        ps.push(
-            doc::member(map, &tier.label)
-                .and_then(probability)
-                .ok_or("invalid probabilities")?,
-        );
+/// Whether the probabilities `of` reads for each of the request's `tiers`, in tier order, are
+/// all present, sum to one, and none is above the `chosen` tier's. The walk is over this
+/// request's own tiers, never over state.
+fn consistent<'t>(
+    tiers: &'t [Tier],
+    chosen: usize,
+    mut of: impl FnMut(&'t Tier) -> Option<f64>,
+) -> Result<(), &'static str> {
+    let mut sum = 0.0_f64;
+    let mut highest = 0.0_f64;
+    let mut selected = None;
+    for (at, tier) in tiers.iter().enumerate() {
+        let p = of(tier).ok_or("invalid probabilities")?;
+        sum += p;
+        highest = highest.max(p);
+        if at == chosen {
+            selected = Some(p);
+        }
     }
-    consistent(&ps, chosen)
-}
-
-/// Whether `ps`, one probability per tier in tier order, sum to one and none is above the
-/// `chosen` tier's.
-fn consistent(ps: &[f64], chosen: usize) -> Result<(), &'static str> {
-    let sum: f64 = ps.iter().sum();
-    let highest = ps.iter().copied().fold(0.0_f64, f64::max);
     if (sum - 1.0_f64).abs() > 1e-6 {
         return Err("unnormalized probabilities");
     }
-    let selected = ps.get(chosen).ok_or("missing selected probability")?;
-    if highest > *selected {
+    let selected = selected.ok_or("missing selected probability")?;
+    if highest > selected {
         return Err("choice contradicts probabilities");
     }
     Ok(())
