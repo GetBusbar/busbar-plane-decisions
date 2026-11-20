@@ -130,8 +130,21 @@ impl Open for Decisions {
         // Where this plane's members sit in its block: every `models` entry is one member, read by
         // core with its member grammar and served on this plane alone (ROOT-TERM-CUT G4).
         d.upstream_path(MEMBER_PATH);
-        // No outbound credential presentation is declared: how an upstream's key travels is the
-        // operator's provider `auth` binding in core, never a plane declaration.
+        // The native outbound credential presentation of each dialect, in core's generic fields:
+        // core picks a keyed provider's style from these rows when it states no `auth:` (a 1.5.5
+        // provider is migrated, never refused: BUSBAR-9007 otherwise). They stay until core's
+        // providers library states that default itself (additive first; STREAM-AUTHSTYLE).
+        for dialect in tail::DIALECTS {
+            d.item_nested(tag::D_DIALECT_AUTH, |n| {
+                n.put_text(rtag::TEXT, dialect)?;
+                n.put_text(rtag::TEXT, PRESENT_HEADER)?;
+                if *dialect == tail::DIALECTS[tail::DIALECT_GEMINI as usize] {
+                    n.put_text(tag::DA_KEY_HEADER, GEMINI_KEY_HEADER)
+                } else {
+                    Ok(())
+                }
+            });
+        }
         for (class, unit, expected) in tail::BILLABLE_CLASSES {
             class_item(d, class, *unit, *expected);
         }
@@ -148,6 +161,13 @@ pub(crate) const DECISION: crate::route_record::Admission =
 /// It is also the walk kind of every route: a key granted `allowed_decisions: [fraud-screen]`
 /// reaches that model and no other.
 pub(crate) const ROOT_TERM: &str = "decisions";
+
+/// The presentation word of a header-carried key (core's `PRESENT_HEADER`).
+const PRESENT_HEADER: &str = "header";
+
+/// The header Gemini's decisions endpoint takes the key in; the other dialects take `Authorization:
+/// Bearer` (no key header).
+const GEMINI_KEY_HEADER: &str = "x-goog-api-key";
 
 /// Where this plane's members sit in its `decisions:` block (D_UPSTREAM_PATH).
 const MEMBER_PATH: &str = "/models/*";
