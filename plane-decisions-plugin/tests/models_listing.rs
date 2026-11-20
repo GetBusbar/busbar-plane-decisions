@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `GET /v1/models` on the jev dialect (TypeSafe OpenAPI 0.2.0, `ModelMetadataList`): the plane
+//! The jev dialect's model listing (TypeSafe OpenAPI 0.2.0, `ModelMetadataList`): the plane
 //! declares the catalog route and renders core's granted members as
 //! `{"models":[{"name","description","release_date"}]}`, never the OpenAI `{"data":[]}` list.
 
@@ -19,6 +19,11 @@ const R_MODELS: u32 = 5;
 /// `RouteRec.methods` GET bit.
 const METHOD_GET: u32 = 1;
 
+/// Where this plane serves its listing: under its own `/busbar/decisions` prefix. `GET /v1/models`
+/// is the LLM plane's catalog route and core mounts one handler per path and verb (a second
+/// declaration of it panics the router at boot), so this plane never declares that path.
+const LISTING_PATH: &str = "/busbar/decisions/v1/models";
+
 fn host() -> Harness {
     Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).expect("the plane admits")
 }
@@ -29,7 +34,7 @@ fn listing_request() -> PlaneIn<'static> {
         flags: 0,
         auth: 1,
         method: "GET",
-        path: "/v1/models",
+        path: LISTING_PATH,
         query: "",
         headers: &[],
         identity: &[],
@@ -68,7 +73,7 @@ fn rendered(config: &[u8], members: &[&str]) -> (Option<u16>, Vec<(String, Vec<u
 }
 
 #[test]
-fn describe_declares_a_catalog_route_at_v1_models() {
+fn describe_declares_a_catalog_route_under_the_decisions_prefix() {
     let harness = host();
     let described = harness
         .registry()
@@ -77,9 +82,11 @@ fn describe_declares_a_catalog_route_at_v1_models() {
     let route = described
         .items
         .iter()
-        .find(|(tag, body)| *tag == p::tag::D_ROUTE && body.get(16..) == Some(b"/v1/models"))
+        .find(|(tag, body)| {
+            *tag == p::tag::D_ROUTE && body.get(16..) == Some(LISTING_PATH.as_bytes())
+        })
         .map(|(_, body)| body.clone())
-        .expect("a D_ROUTE item at /v1/models");
+        .expect("a D_ROUTE item at the listing path");
     let word = |at: usize| u32::from_le_bytes(route[at * 4..at * 4 + 4].try_into().unwrap());
     assert_eq!(word(0), R_MODELS);
     assert_eq!(word(1), METHOD_GET, "a listing is read with GET");
@@ -128,4 +135,32 @@ fn a_member_with_no_catalog_entry_is_still_listed_and_none_lists_empty() {
     assert_eq!(status, Some(200));
     let document: Value = sonic_rs::from_slice(&body).expect("JSON");
     assert_eq!(document["models"].as_array().map(|m| m.len()), Some(0));
+}
+
+/// A dist/default image carries this plane beside the LLM plane, whose catalog routes are
+/// `/v1/models`, `/v1beta/models` and `/v1/models/{*rest}`: declared by two planes, one path and
+/// verb is a router panic at boot. This plane declares none of them.
+#[test]
+fn describe_declares_no_route_the_llm_plane_catalog_owns() {
+    let harness = host();
+    let described = harness
+        .registry()
+        .described(harness.identity())
+        .expect("the admitted image has a describe");
+    let paths: Vec<String> = described
+        .items
+        .iter()
+        .filter(|(tag, _)| *tag == p::tag::D_ROUTE)
+        .map(|(_, body)| String::from_utf8_lossy(&body[16..]).into_owned())
+        .collect();
+    assert!(
+        paths.iter().any(|path| path == LISTING_PATH),
+        "the listing route is declared: {paths:?}"
+    );
+    for path in &paths {
+        assert!(
+            path != "/v1/models" && path != "/v1beta/models" && !path.starts_with("/v1/models/"),
+            "{path} is the LLM plane's catalog: {paths:?}"
+        );
+    }
 }
