@@ -1,53 +1,41 @@
-//! NO DIALECT AUTH (boundary extraction, PL-I-10): this plane states no outbound credential
-//! presentation. How an upstream's key travels (the header it is placed in, the prefix families) is
-//! the operator's provider `auth` binding in core, so a plane never names a vendor's header.
+//! DIALECT AUTH (additive-first, DEC-AUTHSTYLE; precedent STREAM-AUTHSTYLE, ARCH-E15 18:48): a 1.5.5
+//! keyed provider whose `protocol` this plane declares and that states no `auth:` is migrated, never
+//! refused. Core picks its outbound presentation from the admitted image's D_DIALECT_AUTH row for the
+//! dialect (core's auth bindings, BUSBAR-9007 when none), so the image states one row per dialect:
+//! `jev`, `nanojev` and `openai-decisions` present the key as `Authorization: Bearer` (no key header),
+//! `gemini-decisions` in `x-goog-api-key`. The rows go once core's providers library states that
+//! default itself.
 
-use busbar_plugin_abi::plane::tag;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 
-/// The describe items the plane states, as admitted through the safe test host.
-fn described_items() -> Vec<(u16, Vec<u8>)> {
+#[test]
+fn the_admitted_image_states_the_outbound_presentation_of_each_dialect() {
     let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new())
         .unwrap_or_else(|refusal| panic!("the plane is admitted: {refusal:?}"));
-    harness
+    let identity = harness.identity();
+    let rows: Vec<(String, String)> = harness
         .registry()
-        .described(harness.identity())
-        .expect("the admitted image has a describe")
-        .items
-}
-
-/// The numbers of the retired dialect-auth items: `D_DIALECT_AUTH` and its nested `DA_*` fields. The
-/// numbers stay reserved forever, so the check names them and not a constant that may be removed.
-const DIALECT_AUTH_FIRST: u16 = 0x0186;
-const DIALECT_AUTH_LAST: u16 = 0x018D;
-
-#[test]
-fn describe_states_no_dialect_auth_item() {
-    let items = described_items();
-    let dialects = items.iter().filter(|(t, _)| *t == tag::D_DIALECT).count();
-    assert_eq!(
-        dialects, 4,
-        "the plane still declares its four dialects: the check below is not vacuous"
-    );
-    let found: Vec<u16> = items
-        .iter()
-        .map(|(t, _)| *t)
-        .filter(|t| (DIALECT_AUTH_FIRST..=DIALECT_AUTH_LAST).contains(t))
+        .dialect_auth()
+        .into_iter()
+        .filter(|(image, _)| *image == identity)
+        .flat_map(|(_, rows)| rows)
+        .map(|row| (row.dialect.to_string(), format!("{:?}", row.present)))
         .collect();
-    assert!(
-        found.is_empty(),
-        "no D_DIALECT_AUTH or DA_* item may be declared: {found:?}"
+    let mut dialects: Vec<&str> = rows.iter().map(|(dialect, _)| dialect.as_str()).collect();
+    dialects.sort_unstable();
+    assert_eq!(
+        dialects,
+        ["gemini-decisions", "jev", "nanojev", "openai-decisions"],
+        "one row per dialect the plane declares"
     );
-}
-
-#[test]
-fn describe_names_no_vendor_header() {
-    for (item, body) in described_items() {
-        let text = String::from_utf8_lossy(&body);
-        assert!(
-            !text.contains("x-goog-api-key"),
-            "describe item {item:#06x} names a vendor credential header"
-        );
+    for (dialect, present) in &rows {
+        assert!(present.starts_with("Header"), "{dialect}: {present}");
+        let key_header = if dialect == "gemini-decisions" {
+            "key_header: Some(\"x-goog-api-key\")"
+        } else {
+            "key_header: None"
+        };
+        assert!(present.contains(key_header), "{dialect}: {present}");
     }
 }
