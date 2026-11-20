@@ -38,10 +38,19 @@ fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
     out
 }
 
-/// [`spliced`], its request as bytes.
+/// [`read_model`]'s model alone, without where it sits.
+fn readable(body: &[u8]) -> Result<Option<ModelRead>, Unrouted> {
+    read_model(body).map(|model| model.map(|(model, _)| model))
+}
+
+/// The splice as an attempt makes it: at the place the body's one read found its `model`, where
+/// that names another model than `upstream`.
 fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
+    let Ok(Some((ModelRead::Text(named), at))) = read_model(body) else {
+        return None;
+    };
     let mut out = Vec::new();
-    super::spliced(body, upstream, &mut out).then_some(out)
+    (named != upstream && spliced_at(body, at, upstream, &mut out)).then_some(out)
 }
 
 /// `text` as `serde_json` spells it, where it is a document.
@@ -50,8 +59,8 @@ fn canon(text: &str) -> Option<String> {
         return None;
     }
     let mut scratch = Scratch::default();
-    scratch
-        .respell(crate::doc::trimmed(text.as_bytes())?)
+    let (out, entries) = scratch.parts();
+    crate::doc::respell(crate::doc::trimmed(text.as_bytes())?, out, entries)
         .then(|| String::from_utf8_lossy(&scratch.out).into_owned())
 }
 
@@ -74,16 +83,20 @@ fn an_empty_request_body_is_unparsable_and_a_decision_body_is_read() {
 
 #[test]
 fn a_model_that_is_no_name_is_refused_and_a_name_is_stated() {
-    let read = |body: &[u8]| named_in(&readable(body)).map(|n| n.map(str::to_string));
+    let read = |body: &[u8]| named_in(&read_model(body)).map(|n| n.map(str::to_string));
     assert_eq!(read(br#"{"model":"jev"}"#), Ok(Some("jev".to_string())));
     assert_eq!(read(br#"{"state":{"model":"inner"}}"#), Ok(None));
     assert_eq!(read(br#"{"model":""}"#), Err(Unrouted::NotAName));
-    assert_eq!(read(br#"{"model":null}"#), Err(Unrouted::NotAName));
-    assert_eq!(read(br#"{"model":["a"]}"#), Err(Unrouted::NotAName));
+    assert_eq!(read(br#"{"model":null}"#), Err(Unrouted::NotAString));
+    assert_eq!(read(br#"{"model":["a"]}"#), Err(Unrouted::NotAString));
     assert_eq!(read(b"not json"), Err(Unrouted::Unparsable));
     assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_JEV), 422);
     assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_NANOJEV), 400);
     assert_eq!(Unrouted::NotAName.status_in(tail::DIALECT_JEV), 400);
+    // TypeSafe's OpenAPI: a `model` that is no string fails request validation (422).
+    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_JEV), 422);
+    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_NANOJEV), 400);
+    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_GEMINI), 400);
 }
 
 #[test]
@@ -101,6 +114,18 @@ fn a_dialect_is_found_by_its_word() {
     assert_eq!(dialect_of("nanojev"), Some(tail::DIALECT_NANOJEV));
     assert_eq!(dialect_of("openai"), None);
 }
+/// `openai-decisions` is a far-end dialect at OpenAI's own path, with no route of its own: callers
+/// speak its wire on route 4, whose refusals keep the OpenAI-shaped envelope.
+#[test]
+fn openai_decisions_is_a_far_end_dialect_at_its_own_claim() {
+    let dialect = dialect_of("openai-decisions").expect("OpenAI Decisions is advertised");
+    let target = attempt_request(dialect).expect("OpenAI Decisions has a claim");
+    assert_eq!(target.verb, "POST");
+    assert_eq!(target.target, ops::PATH_DECISIONS);
+    assert!(tail::ROUTES.iter().all(|(_, _, d, _)| *d != dialect));
+    assert_eq!(dialect_at(ops::PATH_DECISIONS), Some(tail::DIALECT_GEMINI));
+}
+
 #[test]
 fn a_dialect_no_claim_names_is_never_dialled() {
     let unknown = u32::try_from(tail::DIALECTS.len()).expect("few dialects");
@@ -328,35 +353,30 @@ fn the_counts_never_read_state_or_answers() {
 }
 
 #[test]
-fn nanojev_refusals_keep_the_existing_envelope() {
+fn nanojev_refusals_are_the_servers_error_document() {
+    // NanoJev's serve_decisions.py answers every refusal `{"error": <words>}`, at any status.
     assert_eq!(
-        refusal_body(tail::DIALECT_NANOJEV, 403, "the caller may not perform this operation"),
-        br#"{"error":{"code":"unsupported_operation","message":"the caller may not perform this operation"}}"#
+        refusal_body(
+            tail::DIALECT_NANOJEV,
+            403,
+            "the caller may not perform this operation"
+        ),
+        br#"{"error":"the caller may not perform this operation"}"#
     );
     assert_eq!(
         refusal_body(tail::DIALECT_NANOJEV, 401, "no key"),
-        br#"{"error":{"code":"invalid_request","message":"no key"}}"#
+        br#"{"error":"no key"}"#
     );
     assert_eq!(
         refusal_body(tail::DIALECT_NANOJEV, 404, "no provider"),
-        br#"{"error":{"code":"invalid_params","message":"no provider"}}"#
+        br#"{"error":"no provider"}"#
     );
-    assert_eq!(
-        refusal_body(tail::DIALECT_NANOJEV, 500, "x"),
-        br#"{"error":{"code":"internal","message":"x"}}"#
-    );
-    assert_eq!(
-        refusal_body(tail::DIALECT_NANOJEV, 503, "x"),
-        br#"{"error":{"code":"internal","message":"x"}}"#
-    );
-    assert_eq!(
-        refusal_body(tail::DIALECT_NANOJEV, 429, "x"),
-        br#"{"error":{"code":"rate_limit","message":"x"}}"#
-    );
-    assert_eq!(
-        refusal_body(tail::DIALECT_NANOJEV, 422, "x"),
-        br#"{"error":{"code":"invalid_request","message":"x"}}"#
-    );
+    for status in [422, 429, 500, 503] {
+        assert_eq!(
+            refusal_body(tail::DIALECT_NANOJEV, status, "x\"y"),
+            br#"{"error":"x\"y"}"#
+        );
+    }
 }
 
 #[test]
@@ -1369,12 +1389,29 @@ fn a_malformed_document_is_refused_where_it_breaks() {
     }
 }
 
-/// The string check reads one string only: any other value is not a string that decodes.
+/// A string is valid where every escape is whole and every surrogate is half of a pair, high
+/// half first; an empty container counts toward the depth as a full one does.
 #[test]
-fn only_a_string_span_decodes_as_a_string() {
-    assert!(string_decodes(br#""a\u00e9""#));
-    assert!(!string_decodes(b"1"));
-    assert!(!string_decodes(br#""\ud800""#));
+fn a_string_is_valid_only_with_whole_escapes_and_paired_surrogates() {
+    assert!(valid(br#""a\u00e9""#));
+    assert!(valid(br#""\ud83d\ude00""#));
+    assert!(valid(br#""\ud83d\ude00\u0000""#));
+    for bad in [
+        &br#""\ud800""#[..],
+        br#""\ud800A""#,
+        br#""\ud800\ud800""#,
+        br#""\ude00\ud83d""#,
+        br#""\ud83d \ude00""#,
+        br#""\ud83d\ude0""#,
+    ] {
+        assert!(!valid(bad), "{}", String::from_utf8_lossy(bad));
+    }
+    for (depth, held) in [(127, true), (128, true), (129, false)] {
+        let body = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        assert_eq!(valid(body.as_bytes()), held, "{depth}");
+        let body = format!(r#"{}{{}}{}"#, "[".repeat(depth - 1), "]".repeat(depth - 1));
+        assert_eq!(valid(body.as_bytes()), held, "{depth}");
+    }
 }
 
 /// A repeated member name is found at any depth and under any spelling; every other value reads.
@@ -1568,4 +1605,104 @@ fn the_skipping_piece_reader_is_the_byte_reader() {
             }
         }
     }
+}
+
+/// SINGLE-PATH SP-P11: a unit's body is walked whole once, at `request`. Every attempt after it
+/// (a failover makes more than one) splices the routed `upstream_model` in at the place that one
+/// read kept and searches nothing; each caller field is judged once against `NOT_RELAYED`; the
+/// far end is sent the routed model and every other byte as the caller sent it.
+#[test]
+fn body_walked_once() {
+    use crate::counts::{get, FIELD_JUDGEMENTS, MODEL_FINDS, VALIDITY_WALKS};
+    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
+    let fields: [(&[u8], &[u8]); 3] = [
+        (b"X-Trace", b"t-1"),
+        (b"Host", b"busbar.example"),
+        (b"accept-language", b"en"),
+    ];
+    let (walks, finds, judged) = (
+        get(&VALIDITY_WALKS),
+        get(&MODEL_FINDS),
+        get(&FIELD_JUDGEMENTS),
+    );
+    // What `request` does: the one read, and the caller's fields judged.
+    let (named, at) = super::read_model(body)
+        .expect("a readable body")
+        .expect("a named model");
+    assert_eq!(named, ModelRead::Text("m".into()));
+    let relayed = super::relayed_fields(fields.iter().copied());
+    // What `upstream` does, for each of two attempts.
+    for _ in 0..2 {
+        let mut sent = Vec::new();
+        assert!(super::spliced_kept(
+            body,
+            Some((&named, at)),
+            "up",
+            &mut sent
+        ));
+        assert_eq!(
+            sent,
+            br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
+        );
+        assert_eq!(
+            relayed.iter().count(),
+            2,
+            "Host is the gateway's, not relayed"
+        );
+    }
+    // The same name passes through unchanged, still without a search.
+    let mut same = Vec::new();
+    assert!(!super::spliced_kept(
+        body,
+        Some((&named, at)),
+        "m",
+        &mut same
+    ));
+    assert!(same.is_empty());
+    assert_eq!(
+        get(&VALIDITY_WALKS) - walks,
+        1,
+        "the body is walked whole once, at request"
+    );
+    assert_eq!(
+        get(&MODEL_FINDS) - finds,
+        0,
+        "the splice reads where the one read found the model"
+    );
+    assert_eq!(
+        get(&FIELD_JUDGEMENTS) - judged,
+        fields.len(),
+        "each caller field is judged once"
+    );
+}
+
+/// SINGLE-PATH SP-V1: a unit's entry is resolved once, from the route core matched. A request's
+/// dialect and operation are its route's (`route_of`); no path is looked up for them.
+#[test]
+fn entry_resolved_once() {
+    use crate::counts::{get, DIALECT_LOOKUPS};
+    let lookups = get(&DIALECT_LOOKUPS);
+    for (id, _, dialect, op) in tail::ROUTES {
+        assert_eq!(super::route_of(*id), Some((*dialect, *op)));
+    }
+    assert_eq!(
+        get(&DIALECT_LOOKUPS) - lookups,
+        0,
+        "a request's dialect is its route's"
+    );
+}
+
+/// The plane's `upstream` splices from what `request` kept: it never calls the searching splice.
+/// (The searching splice exists for tests only; a call from the plane would not compile outside
+/// tests, and this states why.)
+#[test]
+fn the_plane_never_searches_a_body_it_already_read() {
+    let plane = include_str!("../plane.rs");
+    assert!(!plane.contains("driven::spliced("));
+    assert!(plane.contains("driven::spliced_kept("));
+    assert_eq!(
+        plane.matches("driven::read_model(").count(),
+        2,
+        "one read at request, one of a hook's rewritten body"
+    );
 }

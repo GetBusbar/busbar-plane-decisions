@@ -33,3 +33,7 @@ busbar-plugin-abi = { workspace = true }
 busbar-plane-decisions-plugin = { path = ".", features = ["dropped-in"] }
 # The safe test host and the conformance suites; the only busbar dev-dependency (IF §15.1b).
 busbar-plugin-test = { workspace = true }
+# The vendor-specification suite (tests/vendor_spec.rs): the pinned documents' SHA-256 (ring, already in
+# this lock through the test host) and the published OpenAPI document read on the fleet's JSON seam.
+ring = { workspace = true }
+sonic-rs = { workspace = true }

@@ -1,5 +1,9 @@
 use super::*;
 
+/// The pointer a request names the model it is routed over at: its top-level `model`. Routing
+/// metadata, never decision content.
+const PTR_MODEL: &str = "/model";
+
 /// The raw bytes at one declared pointer of a body: the crate's tests' reference reader (the plane
 /// reads the far end's answer in one pass instead).
 pub(crate) fn read_raw<'u>(body: &'u [u8], pointer: &str) -> Option<&'u [u8]> {

@@ -24,7 +24,10 @@ use crate::classification;
 use crate::codec::{decisions, gemini};
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::doc;
-use crate::driven::{self, tail, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage};
+use crate::driven::{
+    self, tail, At, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage,
+};
+use crate::multipart;
 use crate::ops;
 use crate::settings;
 
@@ -70,8 +73,13 @@ pub struct Session {
     classification: Option<classification::Request>,
     /// The request body, as the caller sent it (or as a hook's rewrite left it).
     body: Vec<u8>,
+    /// Jev's `multipart/form-data` request: the caller's document type and where the JSON request
+    /// part sits in `body`. `None`: `body` is the JSON request itself.
+    form: Option<multipart::Form>,
     /// The top-level `model` the caller named, as the one read of the body found it.
     named: Option<ModelRead>,
+    /// Where that `model`'s value sits in `body`: the place an attempt splices the member's model.
+    model_at: Option<At>,
     /// The caller's fields the far end receives, kept from `request` for every attempt.
     caller: RelayedFields,
     /// The dialect of the member this attempt goes to.
@@ -86,8 +94,6 @@ pub struct Session {
     overflow: bool,
     /// Bounded serialized body for the current translated attempt.
     encoded: Vec<u8>,
-    /// Configured native model, never a caller credential or endpoint.
-    native_model: String,
     /// Candidate validation failed before egress; rendered if no candidate can serve it.
     invalid: Option<&'static str>,
     /// Native retry advice retained until the bounded response has been validated.
@@ -107,41 +113,82 @@ impl Open for Decisions {
 
     fn describe(d: &mut Describe<'_>) {
         d.methods(METHODS).schema(settings::SCHEMA);
+        d.item_text(tag::D_ROOT_TERM, ROOT_TERM);
         for (id, path, ..) in tail::ROUTES {
             d.item(tag::D_ROUTE, &route_body(*id, path));
+            d.item(tag::D_ROUTE_CALLER, &caller_body(*id));
+            // The route's record: every route states it, so none can be mounted unadmitted.
+            d.item(crate::route_record::D_ROUTE_ADMISSION, &DECISION.item(*id));
+            // Every refusal on the route is rendered in its dialect's error envelope, core's 401 to
+            // an unverified caller included (TypeSafe OpenAPI 0.2.0: `authentication_error`).
+            d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(*id));
         }
         for dialect in tail::DIALECTS {
             d.item_text(tag::D_DIALECT, dialect);
         }
-        // P r17 (b): both dialects present the operator's key in the default `Header{}` form (a bearer).
-        for dialect in tail::DIALECTS {
-            d.item_nested(tag::D_DIALECT_AUTH, |n| {
-                n.put_text(rtag::TEXT, dialect)?;
-                n.put_text(rtag::TEXT, tail::PRESENT_HEADER)?;
-                if *dialect == "gemini-decisions" {
-                    n.put_text(tag::DA_KEY_HEADER, "x-goog-api-key")?;
-                }
-                Ok(())
-            });
-        }
+        d.item_text(tag::D_PROVIDER_SCHEMA, PROVIDER_SCHEMA);
+        // Where this plane's members sit in its block: every `models` entry is one member, read by
+        // core with its member grammar and served on this plane alone (ROOT-TERM-CUT G4).
+        d.upstream_path(MEMBER_PATH);
+        // No outbound credential presentation is declared: how an upstream's key travels is the
+        // operator's provider `auth` binding in core, never a plane declaration.
         for (class, unit, expected) in tail::BILLABLE_CLASSES {
             d.item(tag::D_USAGE_CLASS, &class_body(class, *unit, *expected));
         }
     }
 }
 
-/// One D_ROUTE item: `RouteRec` (route, methods, flags, auth) then the path pattern. The call needs a
-/// verified principal: a decision is billed to someone.
+/// Every route of this plane is one decision call: a principal's, judged in core's walk against
+/// the key's `allowed_decisions` grant, with a unit (a decision is billed to someone). The plane keeps no
+/// state per caller.
+pub(crate) const DECISION: crate::route_record::Admission =
+    crate::route_record::Admission::walk(ROOT_TERM);
+
+/// The one root config key this plane owns: core hands the whole `decisions:` block to it, opaque.
+/// It is also the walk kind of every route: a key granted `allowed_decisions: [fraud-screen]`
+/// reaches that model and no other.
+pub(crate) const ROOT_TERM: &str = "decisions";
+
+/// Where this plane's members sit in its `decisions:` block (D_UPSTREAM_PATH).
+const MEMBER_PATH: &str = "/models/*";
+
+/// The provider keys this plane owns in a `providers:` entry (D_PROVIDER_SCHEMA): none. An attempt
+/// reads only core's projection (`Target.dialect`, `.model`, `.base_path`), so the closed empty
+/// object admits an entry of core's keys alone. Stating it is what makes core build this image a
+/// provider catalog, linked or dropped in alike.
+const PROVIDER_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{}}"#;
+
+/// `CALLER_HOLDER` of the frozen interface names: a credential holder, verified by core. A decision is
+/// billed to someone, so every route admits only a holder.
+const CALLER_HOLDER: u32 = 1;
+
+/// One D_ROUTE item: `RouteRec` (route, methods, flags, reserved zero) then the path pattern. Who may
+/// call is the route's D_ROUTE_CALLER item ([`caller_body`]), never a credential mask.
 fn route_body(id: u32, path: &str) -> Vec<u8> {
     let mut body = Vec::with_capacity(16 + path.len());
-    for word in [id, METHOD_POST, 0, plane::AUTH_PRINCIPAL] {
+    for word in [id, METHOD_POST, 0, 0] {
         body.extend_from_slice(&word.to_le_bytes());
     }
     body.extend_from_slice(path.as_bytes());
     body
 }
 
-/// One D_USAGE_CLASS item: `UsageClassRec` (unit, reserved, expected units) then the class text.
+/// One D_ROUTE_CALLER item: `RouteCallerRec` (route, caller class).
+fn caller_body(id: u32) -> [u8; 8] {
+    let mut body = [0u8; 8];
+    body[..4].copy_from_slice(&id.to_le_bytes());
+    body[4..].copy_from_slice(&CALLER_HOLDER.to_le_bytes());
+    body
+}
+
+/// One D_REFUSAL_ENVELOPE item: `RouteHeaderRec` (route, reserved zero), no tail.
+fn envelope_body(id: u32) -> [u8; 8] {
+    let mut body = [0u8; 8];
+    body[..4].copy_from_slice(&id.to_le_bytes());
+    body
+}
+
+/// One D_USAGE_CLASS item:`UsageClassRec` (unit, reserved, expected units) then the class text.
 fn class_body(class: &str, unit: u32, expected: f64) -> Vec<u8> {
     let mut body = Vec::with_capacity(16 + class.len());
     body.extend_from_slice(&unit.to_le_bytes());
@@ -167,47 +214,82 @@ impl Plane for Decisions {
                 "the request names no route this plane declares",
             ));
         };
-        let body = body.get();
+        let whole = body.get();
         let mut session = Session {
             dialect,
             ..Session::default()
         };
-        if op == ops::OP_DECISIONS {
-            if let Err(why) = decisions::document(body, decisions::REQUEST_LIMIT) {
-                respond_local(out, dialect, 400, why)?;
-                return Ok(session);
-            }
-            if doc::member(body, "model").is_none() {
-                respond_local(out, dialect, 400, driven::MISSING_MODEL)?;
-                return Ok(session);
-            }
-        }
-        if op == ops::OP_CLASSIFY {
-            match classification::Request::parse(body) {
-                Ok(request) => session.classification = Some(request),
+        // Jev's decision call also takes the spec's form: the JSON request is its first part, and
+        // is what the rest of this read judges. A form the plane cannot read as the far end would
+        // is a body the spec does not admit: 422, before anything is forwarded.
+        if op == ops::OP_SYSTEMONE {
+            let types = req
+                .headers
+                .get()
+                .iter()
+                .filter(|pair| pair.name.get().eq_ignore_ascii_case(FIELD_CONTENT_TYPE))
+                .map(|pair| pair.value.get());
+            match multipart::read(types, whole) {
+                Ok(form) => session.form = form,
                 Err(why) => {
-                    respond_local(out, dialect, 400, why)?;
+                    respond_local(out, dialect, 422, why)?;
                     return Ok(session);
                 }
             }
         }
-        // The body is read whole once, here: it is valid, and what model it names.
-        let read = driven::read_model(body).map(|model| model.map(|(model, _)| model));
+        let body = session
+            .form
+            .as_ref()
+            .map_or(whole, |form| form.document(whole));
+        let refused = match op {
+            ops::OP_DECISIONS => decisions::bounded(body, decisions::REQUEST_LIMIT).err(),
+            ops::OP_CLASSIFY => match classification::Request::parse(body) {
+                Ok(request) => {
+                    session.classification = Some(request);
+                    None
+                }
+                Err(why) => Some(why),
+            },
+            _ => None,
+        };
+        if let Some(why) = refused {
+            respond_local(out, dialect, 400, why)?;
+            return Ok(session);
+        }
+        // The body is read whole once, here: it is valid, what model it names, and where. The
+        // Gemini ingress judges its document on the same read: sound, then naming a model.
+        let read = driven::read_model(body);
+        if op == ops::OP_DECISIONS {
+            let missing = matches!(read, Ok(None)).then_some(driven::MISSING_MODEL);
+            if let Some(why) = decisions::distinct(read.is_ok(), body).err().or(missing) {
+                respond_local(out, dialect, 400, why)?;
+                return Ok(session);
+            }
+        }
         let model = match driven::named_in(&read) {
-            Ok(model) => model.map(String::from),
+            Ok(model) => model,
             Err(unrouted) => {
                 respond_local(out, dialect, unrouted.status_in(dialect), unrouted.text())?;
                 return Ok(session);
             }
         };
-        if op == ops::OP_DECISIONS && req.flags & plane::RQ_PROJECT != 0 {
-            if let Err(why) = bounded_projection(body, &mut session.encoded) {
+        // The one conversation turn a hook is shown, built before anything is answered: the
+        // Gemini ingress bounds it, and refuses a request whose turn outgrows the bound.
+        let projected = req.flags & plane::RQ_PROJECT != 0;
+        let mut turn = Vec::new();
+        if projected {
+            let limit = if op == ops::OP_DECISIONS {
+                decisions::REQUEST_LIMIT
+            } else {
+                usize::MAX
+            };
+            if let Err(why) = bounded_projection(body, limit, &mut turn) {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
         }
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
-        if let Some(model) = &model {
+        if let Some(model) = model {
             out.put_fact_text(plane::W_MODEL, model)?;
         }
         // Legacy ingress retains its estimates. The Gemini ingress overrides the declared
@@ -220,13 +302,8 @@ impl Plane for Decisions {
             };
             out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
-        if req.flags & plane::RQ_PROJECT != 0 {
-            project(
-                out,
-                model.as_deref(),
-                body,
-                (op == ops::OP_DECISIONS).then_some(session.encoded.as_slice()),
-            )?;
+        if projected {
+            project(out, model, body, &turn)?;
         }
         session.caller = driven::relayed_fields(
             req.headers
@@ -234,8 +311,14 @@ impl Plane for Decisions {
                 .iter()
                 .map(|pair| (pair.name.get().as_bytes(), pair.value.get())),
         );
-        session.named = read.ok().flatten();
-        session.body.extend_from_slice(body);
+        // The model's place is kept in the whole body: in a form, past the request part's start.
+        let offset = session.form.as_ref().map_or(0, |form| form.request.start);
+        (session.named, session.model_at) = read
+            .ok()
+            .flatten()
+            .map(|(model, at)| (model, shifted(at, offset)))
+            .unzip();
+        session.body.extend_from_slice(whole);
         Ok(session)
     }
 
@@ -252,21 +335,22 @@ impl Plane for Decisions {
         else {
             return decline(out);
         };
-        if !supported_pair(s.dialect, dialect) {
+        // Busbar's classify route (a classification request) also reaches an OpenAI member, which
+        // the adapter translates; `/v1/systemone` and `/api/evaluate` never do.
+        let classify_openai = s.classification.is_some() && dialect == tail::DIALECT_OPENAI;
+        if !classify_openai && !supported_pair(s.dialect, dialect) {
             s.invalid = Some("unsupported Decisions ingress and target profile");
             return decline(out);
         }
         s.encoded.clear();
         if dialect == tail::DIALECT_GEMINI {
-            let translated = decisions::Request::parse(&s.body, shape(s.dialect))
+            let translated = decisions::Request::parse(&s.body)
                 .and_then(|request| gemini::encode(&request, target.model.get(), &mut s.encoded));
             if let Err(why) = translated {
                 s.encoded.clear();
                 s.invalid = Some(why);
                 return decline(out);
             }
-            s.native_model.clear();
-            s.native_model.push_str(target.model.get());
         }
         s.invalid = None;
         // A new attempt starts a new far-end answer.
@@ -277,12 +361,16 @@ impl Plane for Decisions {
         s.overflow = false;
         s.retry_after.clear();
 
-        let mut path = String::with_capacity(target.base_path.len() + request.target.len());
-        path.push_str(target.base_path.get().trim_end_matches('/'));
-        path.push_str(request.target);
+        // The path is the member's base and the claim's target, written as the one record's two parts.
+        let base = target.base_path.get().trim_end_matches('/');
         out.put_text(rtag::H_METHOD, request.verb)?;
-        out.put_text(rtag::H_PATH, &path)?;
+        out.put_parts(rtag::H_PATH, &[base.as_bytes(), request.target.as_bytes()])?;
         for (name, value) in request.fields {
+            // A form goes on under the caller's own document type: its boundary is the form's.
+            let value = match &s.form {
+                Some(form) if name == FIELD_CONTENT_TYPE => form.content_type.as_slice(),
+                _ => value,
+            };
             out.put_pair(rtag::PAIR, name, value)?;
         }
         for (name, value) in s.caller.iter() {
@@ -299,7 +387,16 @@ impl Plane for Decisions {
                 request.provider_body(dialect, upstream, &mut built);
                 &built
             }
-            (None, Some(upstream)) if driven::spliced(&s.body, upstream, &mut built) => &built,
+            (None, Some(upstream))
+                if driven::spliced_kept(
+                    &s.body,
+                    s.named.as_ref().zip(s.model_at),
+                    upstream,
+                    &mut built,
+                ) =>
+            {
+                &built
+            }
             (None, _) => &s.body,
         };
         out.put(tag::UP_BODY, sent)?;
@@ -349,9 +446,14 @@ impl Plane for Decisions {
             Some(ModelRead::Text(name)) => name.as_str(),
             _ => "",
         };
-        let mut scratch = doc::hold();
+        let mut scratch = doc::Scratch::default();
+        // In a form, the hook's document is the request part's: the image parts stay as sent.
+        let document = s
+            .form
+            .as_ref()
+            .map_or(&s.body[..], |form| form.document(&s.body));
         match driven::rewritten_read(
-            &s.body,
+            document,
             s.named.as_ref(),
             conversation.get(),
             routed,
@@ -362,8 +464,27 @@ impl Plane for Decisions {
                     decisions::document(&scratch.out, decisions::REQUEST_LIMIT)
                         .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
                 }
-                s.body.clear();
-                s.body.extend_from_slice(&scratch.out);
+                let offset = match &mut s.form {
+                    Some(form) => {
+                        if !form.replace_request(&mut s.body, &scratch.out) {
+                            return Err(Fail::refused_because(
+                                refused::R_INVALID,
+                                multipart::REWRITE_SPLITS,
+                            ));
+                        }
+                        form.request.start
+                    }
+                    None => {
+                        s.body.clear();
+                        s.body.extend_from_slice(&scratch.out);
+                        0
+                    }
+                };
+                // The rewrite keeps the caller's `model` and moves it: its place is read again.
+                s.model_at = driven::read_model(&scratch.out)
+                    .ok()
+                    .flatten()
+                    .map(|(_, at)| shifted(at, offset));
                 Ok(())
             }
             Ok(Some(driven::Rewrite::Unchanged)) => Ok(()),
@@ -452,6 +573,12 @@ impl Decisions {
                 )?;
                 if let Some(content_type) = head.content_type {
                     out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, content_type)?;
+                }
+                // OpenAI's wait reaches the caller with OpenAI's answer.
+                if s.far_dialect == tail::DIALECT_OPENAI {
+                    if let Some(wait) = head.retry_after {
+                        out.put_pair(rtag::PAIR, crate::codec::FIELD_RETRY_AFTER, wait)?;
+                    }
                 }
             }
             return Ok(());
@@ -552,7 +679,7 @@ impl Decisions {
     ) -> Result<(), Fail> {
         let refused = s.reading.success(s.status)
             && (s.reading.refused_count() || s.far_dialect == tail::DIALECT_GEMINI);
-        let consequence = if s.far_dialect == tail::DIALECT_GEMINI {
+        let consequence = if s.reading.native() {
             "unknown or inconsistent native token usage remains unknown; no floor is substituted"
         } else if refused {
             "a present unreadable count is refused, never replaced by a floor"
@@ -588,8 +715,9 @@ impl Decisions {
         let result = if s.overflow {
             Err("provider decision response exceeds byte limit")
         } else if (200..300).contains(&status) {
-            decisions::Request::parse(&s.body, shape(s.dialect)).and_then(|request| {
-                gemini::normalize(&request, &s.native_model, &s.classified, &mut s.encoded)
+            decisions::Request::parse(&s.body).and_then(|request| {
+                // The one model an attempt at this dialect is encoded for.
+                gemini::normalize(&request, gemini::MODEL, &s.classified, &mut s.encoded)
             })
         } else {
             decisions::document(&s.classified, decisions::REPLY_LIMIT).and_then(|()| {
@@ -634,18 +762,21 @@ impl Decisions {
     }
 }
 
-fn shape(dialect: u32) -> decisions::Shape {
-    if dialect == tail::DIALECT_GEMINI {
-        decisions::Shape::Array
-    } else {
-        decisions::Shape::Keyed
+/// `at`, a place in a form's request part, as a place in the whole body (`offset`: the part's start).
+const fn shifted(at: At, offset: usize) -> At {
+    At {
+        start: at.start + offset,
+        end: at.end + offset,
     }
 }
 
+/// Whether a request that arrived on `ingress` may go to a member of dialect `target`: the
+/// OpenAI Decisions wire (route 4, tagged Gemini) goes to a Gemini member (translated) or an OpenAI
+/// one (relayed), and nothing else does. The legacy keyed ingress keeps its preselection Jev
+/// estimate, so it has no Gemini adapter until the host can select an admission estimate per profile.
 fn supported_pair(ingress: u32, target: u32) -> bool {
-    // The legacy keyed ingress retains its preselection Jev estimate. Its Gemini adapter
-    // remains deferred until the generic host can select profile-specific admission estimates.
-    (ingress == tail::DIALECT_GEMINI) == (target == tail::DIALECT_GEMINI)
+    let wire = |d| d == tail::DIALECT_GEMINI || d == tail::DIALECT_OPENAI;
+    wire(ingress) == wire(target)
 }
 
 /// The far end's head: its status, its document type and the wait it asked for.
@@ -731,14 +862,12 @@ fn respond_local(out: &mut Out<'_>, dialect: u32, status: u16, text: &str) -> Re
     out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
     // The envelope goes out as ONE BODY record: `render`'s answer is RESPOND PAIR* BODY? (TRAILERS PAIR*)?
     // END (busbar-plugin-abi kinds/plane.rs `render`; core's plane adapter faults a second BODY), so it is
-    // built whole in this thread's scratch first.
-    let mut scratch = doc::hold();
-    let body = &mut scratch.out;
-    body.clear();
+    // built whole first, in a buffer this refusal makes and releases.
+    let mut body = Vec::new();
     driven::refusal_body(dialect, status, text, &mut |piece: &[u8]| {
         body.extend_from_slice(piece);
     });
-    if out.put(tag::BODY, body).is_err() {
+    if out.put(tag::BODY, &body).is_err() {
         return Err(Fail::failed(failed::F_LIMIT));
     }
     out.put(tag::END, &[])?;
@@ -763,14 +892,9 @@ fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
     ))
 }
 
-/// RQ_PROJECT: the PJ_* facts and the one CONVERSATION turn, the request document as the caller's text.
+/// RQ_PROJECT: the PJ_* facts and the one CONVERSATION `turn` ([`bounded_projection`]).
 /// The plane reads nothing of the content for itself: no fact is minted from it.
-fn project(
-    out: &mut Out<'_>,
-    model: Option<&str>,
-    body: &[u8],
-    bounded: Option<&[u8]>,
-) -> Result<(), Fail> {
+fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8], turn: &[u8]) -> Result<(), Fail> {
     if let Some(model) = model {
         out.put_fact_text(fact::PJ_MODEL, model)?;
     }
@@ -779,22 +903,15 @@ fn project(
     out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
     out.put_fact(fact::PJ_TEXT_COMPLETE, 1)?;
-    if let Some(turn) = bounded {
-        return out.put(rtag::CONVERSATION, turn).map_err(Fail::from);
-    }
-    let text = String::from_utf8_lossy(body);
-    let mut turn = Vec::with_capacity(body.len() + 48);
-    turn.extend_from_slice(br#"{"messages":[{"role":""#);
-    turn.extend_from_slice(driven::PROJECTED_ROLE.as_bytes());
-    turn.extend_from_slice(br#"","content":"#);
-    doc::push_string(&mut turn, text.bytes());
-    turn.extend_from_slice(b"}]}");
-    out.put(rtag::CONVERSATION, &turn)?;
+    out.put(rtag::CONVERSATION, turn)?;
     Ok(())
 }
 
-fn bounded_projection(body: &[u8], bytes: &mut Vec<u8>) -> decisions::Result<()> {
-    let mut out = decisions::Output::new(bytes, decisions::REQUEST_LIMIT);
+/// The one turn of a projected request, in `bytes`: the request document as the caller's text,
+/// refused where it would outgrow `limit`.
+fn bounded_projection(body: &[u8], limit: usize, bytes: &mut Vec<u8>) -> decisions::Result<()> {
+    bytes.reserve(body.len().min(limit) + 48);
+    let mut out = decisions::Output::new(bytes, limit);
     out.raw(br#"{"messages":[{"role":"user","content":"#);
     out.quoted(|put| put(body));
     out.raw(b"}]}");
@@ -816,7 +933,7 @@ mod tests {
         assert_eq!(word(&body, 0), 2);
         assert_eq!(word(&body, 1), METHOD_POST);
         assert_eq!(word(&body, 2), 0);
-        assert_eq!(word(&body, 3), plane::AUTH_PRINCIPAL);
+        assert_eq!(word(&body, 3), 0);
         assert_eq!(&body[16..], b"/api/evaluate");
     }
 
@@ -852,18 +969,36 @@ mod tests {
         assert!(supported_pair(tail::DIALECT_NANOJEV, tail::DIALECT_JEV));
     }
 
+    /// The OpenAI Decisions wire (route 4) reaches an `openai-decisions` member (relayed) as it
+    /// reaches a Gemini one (translated); `/v1/systemone` and `/api/evaluate` reach neither.
+    #[test]
+    fn the_openai_decisions_wire_alone_reaches_an_openai_decisions_member() {
+        let openai = driven::dialect_of("openai-decisions").expect("openai-decisions is a dialect");
+        let (ingress, _) = driven::route_of(4).expect("route 4 is OpenAI's wire");
+        assert!(supported_pair(ingress, openai));
+        assert!(supported_pair(ingress, tail::DIALECT_GEMINI));
+        for legacy in [tail::DIALECT_JEV, tail::DIALECT_NANOJEV] {
+            assert!(!supported_pair(legacy, openai));
+            assert!(!supported_pair(openai, legacy));
+            assert!(!supported_pair(ingress, legacy));
+        }
+    }
+
     #[test]
     fn gemini_projection_is_bounded_after_json_escaping() {
         let mut bytes = Vec::new();
-        bounded_projection(br#"{"input":"a\"b"}"#, &mut bytes).unwrap();
+        bounded_projection(br#"{"input":"a\"b"}"#, decisions::REQUEST_LIMIT, &mut bytes).unwrap();
         assert_eq!(
             bytes,
             br#"{"messages":[{"role":"user","content":"{\"input\":\"a\\\"b\"}"}]}"#
         );
         let body = format!(r#"{{"input":"{}"}}"#, "\\\\".repeat(8 * 1024 * 1024));
         assert!(body.len() < decisions::REQUEST_LIMIT);
-        assert!(bounded_projection(body.as_bytes(), &mut bytes).is_err());
+        assert!(bounded_projection(body.as_bytes(), decisions::REQUEST_LIMIT, &mut bytes).is_err());
         assert!(bytes.is_empty());
+        // The legacy ingress states no bound: the same turn, whatever its size.
+        assert!(bounded_projection(body.as_bytes(), usize::MAX, &mut bytes).is_ok());
+        assert!(bytes.len() > decisions::REQUEST_LIMIT);
     }
 
     #[test]

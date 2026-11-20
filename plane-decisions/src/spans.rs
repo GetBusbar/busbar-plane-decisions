@@ -7,7 +7,7 @@
 //! at the same grammar) live here, on `sonic-rs` where a string has to be decoded.
 
 /// `i` moved past the JSON whitespace (space, tab, line feed, carriage return) at it.
-fn past_ws(b: &[u8], mut i: usize) -> usize {
+pub(crate) fn past_ws(b: &[u8], mut i: usize) -> usize {
     while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
         i += 1;
     }

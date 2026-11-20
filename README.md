@@ -37,7 +37,7 @@ Off unless the deployment writes a `decisions:` section. The plane has no settin
 section's members (`models`, `hooks`, `upstream_credentials`, `catalog`, `ingress`, `rate_card` and `fees`) are
 core's, read and validated by core, which picks the provider for the model the plane states, prices the
 plane's classes and relays the credential. A model's dialect is its own `protocol`, else its provider's; the
-plane speaks `jev`, `nanojev` and `gemini-decisions`, and core refuses a model naming another. The plane opens on any older
+plane speaks `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`, and core refuses a model naming another. The plane opens on any older
 bag that is one JSON object and writes nothing back: it holds no data, so there is nothing to convert.
 
 ## Diagnostics
@@ -56,8 +56,9 @@ measurement diagnostic; valid sibling token counts still settle.
 Configure the selected model or provider with `protocol: gemini-decisions`, native
 `upstream_model: gemini-decision-1`, and provider origin
 `https://generativelanguage.googleapis.com`. Core owns selection, origin policy, credentials,
-admission, quota and pricing. This plugin declares `x-goog-api-key` header presentation and
-`POST /v1beta/decisions`; it never reads a key or makes its own HTTP calls. A caller cannot override
+admission, quota and pricing. This plugin declares
+`POST /v1beta/decisions`; it never reads a key or makes its own HTTP calls. The key travels as the
+provider's `auth` binding states (for Google, `style: api-key` with `header: x-goog-api-key`). A caller cannot override
 the origin or credential in the request.
 
 ```json
@@ -67,8 +68,12 @@ the origin or credential in the request.
 The public question array accepts predicates, choices with distinct boolean/string values, and
 scores with labelled levels. The response array preserves question order, repeated or omitted
 names, typed choice values and score labels. Native `noul`, choice and score results are validated
-before any success body is sent; confidence values are never synthesized. This is a bounded
-compatibility subset, not a claim of full native OpenAI Decisions support.
+before any success body is sent; confidence values are never synthesized. Toward a Gemini member
+this is a bounded compatibility subset. Toward an `openai-decisions` member (provider origin
+`https://api.openai.com`) the same `POST /v1/decisions` request is relayed whole to OpenAI's own
+endpoint, every member OpenAI admits included, with only `model` spliced; the answer, its status and
+its `Retry-After` come back as sent, and `usage.input_tokens` and `usage.output_tokens` bill as exact
+integers with no decision count, request fee or floor.
 
 Input can be text or ordered user messages containing text and inline image parts. Top-level
 `audio` and `videos` accept base64 data URLs or `{content_type,base64}` objects and follow input
@@ -129,7 +134,7 @@ Apache-2.0. See [LICENSE](LICENSE).
 
 The bounded window must end in a nonempty user message, contain only user/assistant roles and at most 33 messages, and name 2–32 distinct tiers. Jev routes to its native `questions.complexity` Choice; NanoJev routes one `states` item to `/api/evaluate`. NanoJev's strict batch envelope contains only `states`; routing model selection stays in host custody. The plane buffers at most 64 KiB of provider response and returns only `version`, `label`, optional `confidence`/`probabilities`, `source` and `schema`. The result schema is `jev-choice-v1` or `nanojev-choice-v1`. Unknown labels, invalid probabilities, unsupported response shapes and overflow produce a bounded generic 502 response. Reported upstream usage still bills even if normalization fails. Ordinary `/v1/systemone` and `/api/evaluate` requests retain byte-faithful relay behavior.
 
-Jev confidence uses its documented explicit field when supplied; absent confidence stays absent. Native NanoJev has no recognized confidence field, so its normalized confidence remains absent. No formula is inferred from arbitrary scores, and NanoJev probabilities are not claimed to be calibrated. Consumers such as `busbar-hook-complexity` default to abstention on missing confidence.
+Jev confidence uses its documented explicit field when supplied; absent confidence stays absent. Native NanoJev has no recognized confidence field, so its normalized confidence remains absent. No formula is inferred from arbitrary scores, and NanoJev probabilities are not claimed to be calibrated. Consumers should default to abstention on missing confidence.
 
 Provider contracts: [TypeSafe System One API](https://docs.typesafe.ai/api/system-one), [NanoJev inference input and output implementation](https://github.com/TianyuCodings/NanoJev/blob/main/scripts/predict_toy_decisions.py). Fixtures follow the Choice schemas inspected on 10 November 2026; unsupported provider variants fail normalization.
 

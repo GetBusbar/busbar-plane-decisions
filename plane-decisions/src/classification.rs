@@ -3,7 +3,12 @@
 
 //! Versioned, bounded classification adapter. Provider evidence never leaves this adapter.
 use crate::doc::{self, Put, Unescaped};
+use crate::driven::tail::{DIALECT_NANOJEV, DIALECT_OPENAI};
 use serde::Deserialize;
+
+/// A normalized answer's parts: the chosen tier (an index), the confidence, and each tier's
+/// probability as written, in tier order.
+type Answer<'a> = (usize, Option<f64>, Option<Vec<&'a [u8]>>);
 
 pub(crate) const MAX_BYTES: usize = 65_536;
 pub(crate) const PATH: &str = "/busbar/decisions/v1/classify";
@@ -129,10 +134,44 @@ impl Request {
         put(br#","type":"choice"}}"#);
     }
 
+    /// The OpenAI request: the window as `input` messages and the one `choice` question, whose
+    /// choices are the tiers (a value, and the criterion JSON text as its description).
+    fn openai_body(&self, upstream: Option<&str>, put: Put<'_>) {
+        put(br#"{"input":["#);
+        for (at, message) in self.messages.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            put(br#"{"content":"#);
+            doc::put_string(&message.text, &mut *put);
+            put(br#","role":"#);
+            doc::put_string(&message.role, &mut *put);
+            put(br#","type":"message"}"#);
+        }
+        put(br#"],"model":"#);
+        doc::put_string(upstream.unwrap_or(&self.model), &mut *put);
+        put(br#","questions":[{"choices":["#);
+        for (at, tier) in self.tiers.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            put(br#"{"description":""#);
+            tier.criterion(&mut |piece: &[u8]| doc::put_escaped(piece, &mut *put));
+            put(br#"","value":"#);
+            doc::put_string(&tier.label, &mut *put);
+            put(b"}");
+        }
+        put(br#"],"instructions":"#);
+        doc::put_string(INSTRUCTIONS, &mut *put);
+        put(br#","name":"complexity","type":"choice"}]}"#);
+    }
+
     /// The request the provider is sent in `dialect`, appended to `out`.
     pub(crate) fn provider_body(&self, dialect: u32, upstream: Option<&str>, out: &mut Vec<u8>) {
         let mut put = |piece: &[u8]| out.extend_from_slice(piece);
-        if dialect == 1 {
+        if dialect == DIALECT_OPENAI {
+            self.openai_body(upstream, &mut put);
+        } else if dialect == DIALECT_NANOJEV {
             put(br#"{"states":[{"id":"complexity","questions":"#);
             self.questions(&mut put);
             put(br#","state":""#);
@@ -163,52 +202,64 @@ impl Request {
         sonic_rs::from_slice::<serde::de::IgnoredAny>(bytes)
             .map_err(|_| "invalid classifier JSON")?;
         let value = doc::trimmed(bytes).ok_or("invalid classifier JSON")?;
-        let answers = if dialect == 1 {
-            let state = doc::member(value, "states")
-                .and_then(only_element)
-                .ok_or("invalid classifier states")?;
-            if !doc::names(doc::member(state, "id"), "complexity") {
-                return Err("classifier state mismatch");
-            }
-            doc::member(state, "answers")
+        let (chosen, confidence, probabilities) = if dialect == DIALECT_OPENAI {
+            self.openai_answer(value)?
         } else {
-            doc::member(value, "answers")
-        };
-        let answer = answers
-            .and_then(|answers| doc::member(answers, "complexity"))
-            .unwrap_or(NULL);
-        if !doc::names(doc::member(answer, "type"), "choice") {
-            return Err("unsupported classifier answer schema");
-        }
-        let chosen = doc::member(answer, "choice")
-            .filter(|choice| choice.first() == Some(&b'"'))
-            .and_then(|choice| {
-                self.tiers
-                    .binary_search_by(|t| t.label.bytes().cmp(Unescaped::of(choice)))
-                    .ok()
-            })
-            .ok_or("unknown classifier label")?;
-        let label = &self.tiers[chosen].label;
-        // Native NanoJev Choice has probabilities but no confidence field. Do not give an
-        // unknown extension the semantics of Jev's documented confidence field.
-        let confidence = if dialect == 1 {
-            None
-        } else {
-            match doc::member(answer, "confidence") {
-                None | Some(NULL) => None,
-                Some(v) => Some(probability(v).ok_or("invalid confidence")?),
-            }
-        };
-        let probabilities = match doc::member(answer, "probabilities") {
-            None | Some(NULL) => None,
-            Some(map) => {
-                if map.first() != Some(&b'{') || doc::distinct_keys(map) != Some(self.tiers.len()) {
-                    return Err("incomplete probabilities");
+            let answers = if dialect == DIALECT_NANOJEV {
+                let state = doc::member(value, "states")
+                    .and_then(only_element)
+                    .ok_or("invalid classifier states")?;
+                if !doc::names(doc::member(state, "id"), "complexity") {
+                    return Err("classifier state mismatch");
                 }
-                agreeing(&self.tiers, chosen, map)?;
-                Some(map)
+                doc::member(state, "answers")
+            } else {
+                doc::member(value, "answers")
+            };
+            let answer = answers
+                .and_then(|answers| doc::member(answers, "complexity"))
+                .unwrap_or(NULL);
+            if !doc::names(doc::member(answer, "type"), "choice") {
+                return Err("unsupported classifier answer schema");
             }
+            let chosen = doc::member(answer, "choice")
+                .filter(|choice| choice.first() == Some(&b'"'))
+                .and_then(|choice| {
+                    self.tiers
+                        .binary_search_by(|t| t.label.bytes().cmp(Unescaped::of(choice)))
+                        .ok()
+                })
+                .ok_or("unknown classifier label")?;
+            // Native NanoJev Choice has probabilities but no confidence field. Do not give an
+            // unknown extension the semantics of Jev's documented confidence field.
+            let confidence = if dialect == DIALECT_NANOJEV {
+                None
+            } else {
+                match doc::member(answer, "confidence") {
+                    None | Some(NULL) => None,
+                    Some(v) => Some(probability(v).ok_or("invalid confidence")?),
+                }
+            };
+            let probabilities = match doc::member(answer, "probabilities") {
+                None | Some(NULL) => None,
+                Some(map) => {
+                    if map.first() != Some(&b'{')
+                        || doc::distinct_keys(map) != Some(self.tiers.len())
+                    {
+                        return Err("incomplete probabilities");
+                    }
+                    agreeing(&self.tiers, chosen, map)?;
+                    Some(
+                        self.tiers
+                            .iter()
+                            .map(|tier| doc::member(map, &tier.label).unwrap_or(NULL))
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            };
+            (chosen, confidence, probabilities)
         };
+        let label = &self.tiers[chosen].label;
         // No score-to-confidence formula is inferred. NanoJev calibration is not asserted.
         out.extend_from_slice(br#"{"confidence":"#);
         match confidence {
@@ -222,26 +273,83 @@ impl Request {
         out.extend_from_slice(br#","probabilities":"#);
         match probabilities {
             // The names are exactly the tiers' labels, each over a probability: in name order.
-            Some(map) => {
+            Some(numbers) => {
                 out.push(b'{');
-                for (at, tier) in self.tiers.iter().enumerate() {
+                for (at, (tier, number)) in self.tiers.iter().zip(numbers).enumerate() {
                     if at != 0 {
                         out.push(b',');
                     }
                     doc::push_string(out, tier.label.bytes());
                     out.push(b':');
-                    doc::push_number(out, doc::member(map, &tier.label).unwrap_or(NULL));
+                    doc::push_number(out, number);
                 }
                 out.push(b'}');
             }
             None => out.extend_from_slice(NULL),
         }
-        out.extend_from_slice(if dialect == 1 {
-            br#","schema":"nanojev-choice-v1","source":"nanojev","version":1}"#
-        } else {
-            br#","schema":"jev-choice-v1","source":"jev","version":1}"#
-        });
+        let tail: &[u8] = match dialect {
+            DIALECT_NANOJEV => br#","schema":"nanojev-choice-v1","source":"nanojev","version":1}"#,
+            DIALECT_OPENAI => {
+                br#","schema":"openai-choice-v1","source":"openai-decisions","version":1}"#
+            }
+            _ => br#","schema":"jev-choice-v1","source":"jev","version":1}"#,
+        };
+        out.extend_from_slice(tail);
         Ok(())
+    }
+
+    /// An OpenAI Decisions answer read as this adapter's: `answers` holds exactly one `choice`
+    /// whose `choice` is one tier label (a string), `confidence` is absent or a number from 0 to 1,
+    /// and `probabilities` (`[{value, probability}]`), when present, names every tier once and
+    /// nothing else. Returns the chosen tier, the confidence and each tier's probability text.
+    fn openai_answer<'a>(&self, value: &'a [u8]) -> Result<Answer<'a>, &'static str> {
+        const NULL: &[u8] = b"null";
+        let answer = doc::member(value, "answers")
+            .and_then(only_element)
+            .ok_or("invalid classifier answers")?;
+        if !doc::names(doc::member(answer, "type"), "choice") {
+            return Err("unsupported classifier answer schema");
+        }
+        let tier_of = |label: Option<&[u8]>| {
+            label
+                .filter(|label| label.first() == Some(&b'"'))
+                .and_then(|label| {
+                    self.tiers
+                        .binary_search_by(|t| t.label.bytes().cmp(Unescaped::of(label)))
+                        .ok()
+                })
+        };
+        let chosen = tier_of(doc::member(answer, "choice")).ok_or("unknown classifier label")?;
+        let confidence = match doc::member(answer, "confidence") {
+            None | Some(NULL) => None,
+            Some(v) => Some(probability(v).ok_or("invalid confidence")?),
+        };
+        let probabilities = match doc::member(answer, "probabilities") {
+            None | Some(NULL) => None,
+            Some(list) => {
+                let mut numbers: Vec<Option<&[u8]>> = vec![None; self.tiers.len()];
+                for element in doc::Elems::new(list).ok_or("incomplete probabilities")? {
+                    let at =
+                        tier_of(doc::member(element, "value")).ok_or("incomplete probabilities")?;
+                    let number =
+                        doc::member(element, "probability").ok_or("invalid probabilities")?;
+                    if numbers[at].replace(number).is_some() {
+                        return Err("incomplete probabilities");
+                    }
+                }
+                let numbers = numbers
+                    .into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("incomplete probabilities")?;
+                let ps = numbers
+                    .iter()
+                    .map(|n| probability(n).ok_or("invalid probabilities"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                consistent(&ps, chosen)?;
+                Some(numbers)
+            }
+        };
+        Ok((chosen, confidence, probabilities))
     }
 }
 
@@ -256,24 +364,27 @@ fn only_element(array: &[u8]) -> Option<&[u8]> {
 /// request's `tiers` and the `chosen` one: every tier has a probability, they sum to one, and none
 /// is above the chosen tier's. The walk is over this request's own tiers, never over state.
 fn agreeing(tiers: &[Tier], chosen: usize, map: &[u8]) -> Result<(), &'static str> {
-    let mut sum = 0.0;
-    let mut highest = 0.0_f64;
-    let mut selected = None;
-    for (at, tier) in tiers.iter().enumerate() {
-        let p = doc::member(map, &tier.label)
-            .and_then(probability)
-            .ok_or("invalid probabilities")?;
-        sum += p;
-        highest = highest.max(p);
-        if at == chosen {
-            selected = Some(p);
-        }
+    let mut ps = Vec::with_capacity(tiers.len());
+    for tier in tiers {
+        ps.push(
+            doc::member(map, &tier.label)
+                .and_then(probability)
+                .ok_or("invalid probabilities")?,
+        );
     }
+    consistent(&ps, chosen)
+}
+
+/// Whether `ps`, one probability per tier in tier order, sum to one and none is above the
+/// `chosen` tier's.
+fn consistent(ps: &[f64], chosen: usize) -> Result<(), &'static str> {
+    let sum: f64 = ps.iter().sum();
+    let highest = ps.iter().copied().fold(0.0_f64, f64::max);
     if (sum - 1.0_f64).abs() > 1e-6 {
         return Err("unnormalized probabilities");
     }
-    let selected = selected.ok_or("missing selected probability")?;
-    if highest > selected {
+    let selected = ps.get(chosen).ok_or("missing selected probability")?;
+    if highest > *selected {
         return Err("choice contradicts probabilities");
     }
     Ok(())

@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The kind's conformance (IF §14, through `busbar-plugin-test` only): the plane suite over the plugin's own
-//! static and, in CI, its release cdylib through admit (`BUSBAR_PLUGIN_CDYLIB`), with C-DIALECT-AUTH's plugin
-//! arm (both dialects state `Header{}`, the default bearer presentation, in `describe`); and the migrate suite
+//! static and, in CI, its release cdylib through admit (`BUSBAR_PLUGIN_CDYLIB`); and the migrate suite
 //! (round 31: `open` is the whole of this plane's boot, it holds no data, so any older bag opens canonical).
 //!
 //! The cases are the plane's own answers: a body this plane refuses before core is asked for anything. The far
