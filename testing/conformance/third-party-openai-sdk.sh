@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Suite decisions-openai-sdk: the official OpenAI SDK's own test of the Decisions API as a third-party judge, run AS ITS
+# AUTHORS PROVIDE IT on the conformance build machine (line `conf`, /srv/eb/conformance). Third-party suites are exempt
+# from the no-Python rule only there; this launcher is never run on a developer's Mac.
+#
+# Judge: openai/openai-python v3.56.0 (de5720ee96e6b8da24a4b6116e92bb24adda70fd, Apache-2.0; Stainless), the SAME pin
+#   plane-llm's llm-openai-sdk stages (testing/external-compatibility/roster.json `openai_python` here; judges.json there):
+#   no second copy of the SDK. Its own
+#     ./scripts/test tests/api_resources/test_decisions.py -rA
+# with TEST_API_BASE_URL at the address under test. The file (sha256
+# 1a8f859704d9399c4f94da8fd48f5007ee3224f286a7f6688ad125ac4e566970, the same bytes at v3.56.0 and v3.57.0) holds 20 cases:
+# 4 calls (create, create with all params, raw response, streaming response) in 2 sync and 3 async client modes. It was
+# generated from the spec and asks predicate questions only: it checks that the answer parses as `Decision` in the SDK's
+# loose and strict response-validation modes. It has no choice, score, refusal or error case. The create-with-all-params
+# case sends prompt_cache_key, prompt_cache_options and safety_identifier, so it proves the relay passes them.
+# The file is selected by argument, never by an edit. Its upstream is the SDK's own mock server: Steady at the revision
+# scripts/steady/manifest.json pins (installed by the SDK's ./scripts/steady/install, which verifies it), serving the
+# SDK's api_reference/openapi.transformed.yml after the hash check scripts/mock makes, so Steady also validates the
+# request the engine sends upstream. The SDK sends a fixed `Authorization: Bearer My API Key` (tests/conftest.py), so the
+# credential goes in through a harness proxy (the pinned nginx image) that rewrites Authorization to a caller key minted
+# at run time (never printed or logged), granted exactly the decisions model the tests send (`allowed_decisions`).
+# Three legs: CONTROL (the judge against its own Steady), NEGATIVE CONTROL (a peer answering 404 to every call, which must
+# grade red), SUBJECT (the judge through the proxy to the engine, whose one provider, protocol openai-decisions, is that
+# Steady behind a provider-side path map, below).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/third-party-lib.sh"
+tp_setup "${CONFORMANCE_SUITE:-decisions-openai-sdk}"
+
+SDK="$TP_HOME/src/openai-python"
+SDK=$(tp_source openai-python "$SDK" https://github.com/openai/openai-python de5720ee96e6b8da24a4b6116e92bb24adda70fd)
+export PATH="/srv/eb/conformance/uv/bin:$PATH" UV_CACHE_DIR="/srv/eb/conformance/uv/cache"
+# the judge pins its interpreter in .python-version; that exact version is installed and no other is fetched
+( cd "$SDK" && uv python install "$(cat .python-version)" ) > "$CONFORMANCE_OUT/interpreter-install.log" 2>&1
+export UV_PYTHON_DOWNLOADS=never
+( cd "$SDK" && ./scripts/steady/install ) > "$CONFORMANCE_OUT/steady-install.log" 2>&1 || tp_die "the SDK's Steady did not install (log $CONFORMANCE_OUT/steady-install.log)"
+DATA=$TP_PORT_BASE; ADMIN=$((TP_PORT_BASE + 1)); PROXY=$((TP_PORT_BASE + 10)); PEER=$((TP_PORT_BASE + 11)); MOCK=$((TP_PORT_BASE + 12))
+
+# the judge file must be the audited bytes
+R=tests/api_resources
+JUDGE="$R/test_decisions.py"
+have=$(sha256sum "$SDK/$JUDGE" | cut -d' ' -f1)
+[ "$have" = 1a8f859704d9399c4f94da8fd48f5007ee3224f286a7f6688ad125ac4e566970 ] || tp_die "$JUDGE is not the audited file ($have)"
+
+# scripts/mock's own steps on our port (it hard-codes 4010): the spec must match its generation metadata
+SPEC="$SDK/api_reference/openapi.transformed.yml"
+want=$(awk '$1 == "openapi_transformed_spec_hash:" { print $2; exit }' "$SDK/.castiron.stats.yml")
+have=$(md5sum "$SPEC" | cut -d' ' -f1)
+[ -n "$want" ] && [ "$want" = "$have" ] || tp_die "the SDK's spec does not match its generation metadata"
+( cd "$SDK" && exec ./scripts/run-steady --host 127.0.0.1 -p "$MOCK" --validator-query-array-format=brackets \
+  --validator-form-array-format=brackets --validator-query-object-format=brackets --validator-form-object-format=brackets \
+  "$SPEC" ) > "$CONFORMANCE_OUT/steady.log" 2>&1 &
+TP_PIDS="$TP_PIDS $!"
+tp_wait_http "http://127.0.0.1:$MOCK/_x-steady/health" 120 || tp_die "the SDK's mock server did not come up (log $CONFORMANCE_OUT/steady.log)"
+
+leg() { # leg <name> <base url>: the judge's own command, one run
+  ( cd "$SDK" && TEST_API_BASE_URL="$2" ./scripts/test "$JUDGE" -rA ) > "$CONFORMANCE_OUT/$1.log" 2>&1 || true
+  read -r P F S T <<< "$(tp_pytest_count "$CONFORMANCE_OUT/$1.log")"
+  tp_result "$1" "$P" "$F" "$T" "$CONFORMANCE_OUT/$1.log"
+  eval "$1_P=$P $1_F=$F $1_S=$S $1_T=$T"
+}
+
+leg control "http://127.0.0.1:$MOCK"
+tp_nginx_404 "$PEER"
+leg negative "http://127.0.0.1:$PEER/v1"
+
+# The model the tests send (the model= literal of the judge file, read from the pinned source: `model`).
+MODELS=$(cd "$SDK" && grep -ohE 'model="[^"]+"' "$JUDGE" | sed -E 's/^model="([^"]+)"$/\1/' | sort -u)
+[ "$(printf '%s\n' "$MODELS" | wc -l)" -eq 1 ] || tp_die "the judge file's model was not read as one name"
+M=$MODELS
+# PROVIDER-SIDE PATH MAP (as plane-llm's llm-openai-sdk, CF8-LLM-BASEURL-V1): the plane sends /v1/decisions under any
+# base_url while the SDK's Steady serves its spec at the root, so the pinned nginx maps /v1/<path> to /<path> between
+# the engine and Steady. Bodies, headers and answers pass unchanged; the client-facing subject is untouched. Disclosed
+# with every result: "provider-side path map /v1->/ for the SDK mock".
+MAPPED=$((TP_PORT_BASE + 13))
+mconf="$TP_W/nginx-pathmap.conf"
+cat > "$mconf" << EOF
+worker_processes 1;
+pid /tmp/nginx-decisions-sdk-map-$MAPPED.pid;
+events { worker_connections 256; }
+http {
+  access_log off;
+  client_max_body_size 64m;
+  server {
+    listen 127.0.0.1:$MAPPED;
+    location /v1/ {
+      proxy_pass http://127.0.0.1:$MOCK/;
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_buffering off;
+      proxy_request_buffering off;
+      proxy_read_timeout 120s;
+    }
+    location / { return 404; }
+  }
+}
+EOF
+tp_nginx pathmap "$mconf"
+tp_wait_http "http://127.0.0.1:$MAPPED/" 30 || tp_die "the provider-side path map did not come up"
+tp_engine decisions "$DATA" "$ADMIN" \
+  "openai-decisions:
+  protocol: openai-decisions
+  base_url: \"http://127.0.0.1:$MAPPED\"
+  error_map: {}" \
+  "providers:
+  openai-decisions:
+    api_key: none
+decisions:
+  insecure_transport: { accept: plaintext, reason: \"loopback conformance upstream\" }
+  models:
+    \"$M\":
+      provider: openai-decisions"
+KEY=$(tp_mint "$ADMIN" "{\"name\":\"conformance\",\"group\":\"conformance\",\"allowed_decisions\":[\"$M\"]}")
+[ -n "$KEY" ] || tp_die "the admin API minted no caller key"
+nconf="$TP_W/nginx-subject.conf"
+( umask 077
+  cat > "$nconf" << EOF
+worker_processes 1;
+pid /tmp/nginx-decisions-sdk-$PROXY.pid;
+events { worker_connections 256; }
+http {
+  access_log off;
+  client_max_body_size 64m;
+  server {
+    listen 127.0.0.1:$PROXY;
+    location / {
+      proxy_pass http://127.0.0.1:$DATA;
+      proxy_http_version 1.1;
+      proxy_set_header Host \$http_host;
+      proxy_set_header Authorization "Bearer $KEY";
+      proxy_set_header Connection "";
+      proxy_buffering off;
+      proxy_request_buffering off;
+      proxy_read_timeout 120s;
+    }
+  }
+}
+EOF
+)
+tp_nginx subject "$nconf"
+tp_wait_http "http://127.0.0.1:$PROXY/" 30 || tp_die "the harness proxy did not come up"
+leg subject "http://127.0.0.1:$PROXY/v1"
+docker logs "tp-engine-decisions-$DATA" > "$CONFORMANCE_OUT/engine.log" 2>&1 || true
+if grep -rqF "$KEY" "$CONFORMANCE_OUT"/*.log 2> /dev/null; then tp_die "the caller key appears in a log"; fi
+
+# Published as run: control 20 of 20, negative 0 of 20, subject passed/failed/total. A red is a NEEDS row for DD-1.
+if [ "$control_F" -ne 0 ] || [ "$control_P" -ne 20 ]; then
+  tp_verdict fail true "the control (the judge against its own mock) did not pass 20 of 20: $control_P passed $control_F failed"
+elif [ "$negative_P" -ne 0 ]; then
+  tp_verdict fail true "the negative control (a peer answering 404) was not red: $negative_P passed"
+elif [ "$subject_F" -ne 0 ] || [ "$subject_S" -ne 0 ] || [ "$subject_T" -ne "$control_T" ]; then
+  tp_verdict fail true "subject $subject_P of $subject_T passed ($subject_F failed, $subject_S skipped), control $control_P of $control_T"
+else
+  tp_verdict pass true "subject $subject_P of $subject_T passed"
+fi
+echo "JUDGE-DONE $TP_SUITE subject=$subject_P/$subject_T control=$control_P/$control_T log=$CONFORMANCE_OUT/subject.log"

@@ -1,6 +1,16 @@
 {
   "judge_commit": "9f861a856ba4a2ae5e792178f649d356c783bc29",
   "spec_version": "0.1",
+  "openai_python": {
+    "repository": "https://github.com/openai/openai-python",
+    "tag": "v3.56.0",
+    "commit": "de5720ee96e6b8da24a4b6116e92bb24adda70fd",
+    "archive_sha256": "9e8b15126c8221244667f3a48a384c107c294cbb937c03b900940e795e3aac44",
+    "license": "Apache-2.0",
+    "judge_file": "tests/api_resources/test_decisions.py",
+    "judge_file_sha256": "1a8f859704d9399c4f94da8fd48f5007ee3224f286a7f6688ad125ac4e566970",
+    "note": "The same pin plane-llm's judges.json stages for llm-openai-sdk; no second copy. 20 cases, predicate questions only. Launcher: testing/conformance/third-party-openai-sdk.sh (suite decisions-openai-sdk)."
+  },
   "requirements": {
     "http.endpoint": {
       "level": "MUST",
