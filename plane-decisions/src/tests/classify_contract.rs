@@ -215,7 +215,7 @@ fn openai_tiers_fit_the_published_choice_bounds() {
         let r = request(n).unwrap();
         let mut out = Vec::new();
         r.provider_body(tail::DIALECT_OPENAI, None, &mut out);
-        use sonic_rs::{JsonContainerTrait, JsonValueTrait};
+        use sonic_rs::JsonContainerTrait;
         let sent: sonic_rs::Value = sonic_rs::from_slice(&out).unwrap();
         let choices = sent["questions"][0]["choices"].as_array().unwrap().len();
         assert_eq!(choices, n);

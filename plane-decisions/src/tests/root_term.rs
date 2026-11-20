@@ -111,8 +111,8 @@ fn every_route_states_its_refusal_envelope() {
         "a refusal envelope item is one route id and a reserved zero"
     );
     let mut declared: Vec<u32> = envelopes.iter().map(|b| word(b, 0)).collect();
-    declared.sort_unstable();
+    declared.sort();
     let mut expected = routes;
-    expected.sort_unstable();
+    expected.sort();
     assert_eq!(declared, expected, "exactly one per route");
 }
