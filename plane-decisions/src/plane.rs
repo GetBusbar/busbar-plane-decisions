@@ -44,7 +44,7 @@ const METHODS: u64 = plane::M_REQUEST
     | plane::M_RENDER;
 
 /// The words an attempt is declined in when the member speaks a dialect this plane does not.
-const FOREIGN_DIALECT: &str = "the member speaks a dialect the decisions plane does not";
+pub(crate) const FOREIGN_DIALECT: &str = "the member speaks a dialect the decisions plane does not";
 
 /// One opened instance. It holds no data; the only state is which unreadable counts it has warned of.
 #[derive(Debug, Default)]

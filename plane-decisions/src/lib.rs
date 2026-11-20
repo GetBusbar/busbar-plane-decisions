@@ -198,3 +198,8 @@ mod root_term;
 #[cfg(test)]
 #[path = "tests/session_ceiling.rs"]
 mod session_ceiling;
+
+/// A model that names a provider states no protocol; the plane reads `Target.dialect` alone (PV-8).
+#[cfg(test)]
+#[path = "tests/model_protocol.rs"]
+mod model_protocol;

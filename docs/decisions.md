@@ -53,15 +53,19 @@ A refused pair is not sent: the model is passed over, and when no model is left 
 The model name the application uses maps to a provider connection and, optionally, an upstream model name:
 
 ```yaml
+providers:
+  decision-service:
+    protocol: jev
+    base_url: https://decisions.example.com
+
 decisions:
   models:
     classifier:
       provider: decision-service
       upstream_model: classifier-v1
-      protocol: jev
 ```
 
-This is a section fragment: define `decision-service` under `providers:` with the service's base URL and credentials in the complete configuration. A model can inherit its protocol from its provider. Unknown keys and unsupported decision dialects are refused.
+This is a section fragment: the `decision-service` entry carries the service's credentials in the complete configuration. A model that names a `provider:` states no protocol: the provider entry states the protocol, and a model that restates it is refused. A model that writes its connection inline states its protocol there. Unknown keys and unsupported decision dialects are refused.
 
 Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, the request can select the sole model for that dialect; several matching models require an explicit name.
 
