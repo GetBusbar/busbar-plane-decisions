@@ -14,25 +14,39 @@
 pub(crate) const D_ROUTE_ADMISSION: u16 = 0x019A;
 
 const SCOPE_WALK: u32 = 2;
+const MONEY_NONE: u32 = 1;
 const MONEY_UNIT: u32 = 2;
 const CALLERS_SHARED: u32 = 1;
 
-/// One route's admission: judged under `kind` in core's walk, with a unit, callers shared.
+/// One route's admission: judged under `kind` in core's walk, callers shared, with a unit or none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Admission {
     kind: &'static str,
+    money: u32,
 }
 
 impl Admission {
     /// A principal's request that core's walk judges under `kind` and that opens a unit.
     pub(crate) const fn walk(kind: &'static str) -> Self {
-        Self { kind }
+        Self {
+            kind,
+            money: MONEY_UNIT,
+        }
+    }
+
+    /// A listing core answers with `render` over the members the caller's grant reaches under
+    /// `kind`: judged in core's walk, no unit and no money.
+    pub(crate) const fn listing(kind: &'static str) -> Self {
+        Self {
+            kind,
+            money: MONEY_NONE,
+        }
     }
 
     /// The body of this route's `D_ROUTE_ADMISSION` item.
     pub(crate) fn item(&self, route: u32) -> Vec<u8> {
         let mut body = Vec::with_capacity(16 + self.kind.len());
-        for word in [route, SCOPE_WALK, MONEY_UNIT, CALLERS_SHARED] {
+        for word in [route, SCOPE_WALK, self.money, CALLERS_SHARED] {
             body.extend_from_slice(&word.to_le_bytes());
         }
         body.extend_from_slice(self.kind.as_bytes());
