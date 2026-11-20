@@ -1,0 +1,35 @@
+{
+  "id": "classify-jev",
+  "op": "classify",
+  "caller": {"classify": {
+      "error": {"kind": "/detail/error_type", "words": "/detail/message"},
+      "whole": {
+        "path": "/busbar/decisions/v1/classify",
+        "content_type": "application/json",
+        "body": {
+          "version": 1,
+          "model": "m-{upstream}",
+          "messages": [{"role": "user", "text": "Plan the database migration for our three regions."}],
+          "tiers": [
+            {"label": "easy", "description": "A short factual answer"},
+            {"label": "hard", "description": "Multi-step reasoning across sources", "examples": ["Plan a migration"]}
+          ]
+        }
+      }
+    }},
+  "upstream": {
+    "jev": {"whole": {"route": "POST /v1/systemone", "answer": {"status": 200, "body":
+      {"model": "jev-latest", "answers": {"complexity": {"type": "choice", "choice": "hard", "confidence": 0.8, "probabilities": {"easy": 0.2, "hard": 0.8}}}, "usage": {"input_tokens": 40, "output_tokens": 2}}}}},
+    "gemini-decisions": {}
+  },
+  "facts": [
+    {"id": "version", "on": "request", "at": {"classify": "/body/version", "jev": "@route"}, "value": {"jev": "/v1/systemone"}},
+    {"id": "model", "on": "request", "at": {"classify": "/body/model", "jev": "/body/model"}},
+    {"id": "messages", "on": "request", "at": {"classify": "/body/messages", "jev": "/body/state"}},
+    {"id": "tiers", "on": "request", "at": {"classify": "/body/tiers", "jev": "/body/questions"}, "value": {"jev": {"complexity": {"criteria": {"easy": "{\"description\":\"A short factual answer\",\"examples\":[]}", "hard": "{\"description\":\"Multi-step reasoning across sources\",\"examples\":[\"Plan a migration\"]}"}, "instructions": "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.", "type": "choice"}}}},
+    {"id": "label", "on": "answer", "at": {"jev": "/body/answers/complexity/choice", "classify": "/body/label"}},
+    {"id": "confidence", "on": "answer", "at": {"jev": "/body/answers/complexity/confidence", "classify": "/body/confidence"}},
+    {"id": "probabilities", "on": "answer", "at": {"jev": "/body/answers/complexity/probabilities", "classify": "/body/probabilities"}}
+  ],
+  "units": {"decision": 1, "input_tokens": 40, "output_tokens": 2, "request": 1}
+}

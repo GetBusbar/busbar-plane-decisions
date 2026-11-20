@@ -1,0 +1,32 @@
+{
+  "id": "nanojev-score",
+  "op": "decide",
+  "caller": {
+    "nanojev": {
+      "error": {"kind": "/kind", "words": "/error"},
+      "whole": {
+        "path": "/api/evaluate",
+        "content_type": "application/json",
+        "body": {
+          "states": [
+            {"id": "s1", "state": "I was charged twice for my subscription this month. Please refund the extra charge.", "questions": {"urgency": {"type": "score", "instructions": "How urgent is this message?", "criteria": ["Can wait", "Needs attention today"]}}}
+          ]
+        }
+      }
+    }
+  },
+  "upstream": {
+    "nanojev": {
+      "whole": {
+        "route": "POST /api/evaluate",
+        "answer": {"status": 200, "body": {"schema_version": "openjev-toy-inference-v1", "execution": {"states": 1, "questions": 1}, "states": [{"id": "s1", "answers": {"urgency": {"type": "score", "probabilities": {"0": 0.3, "1": 0.7}, "score": 0.7, "level": 1, "value": 0.7}}}]}}
+      }
+    }
+  },
+  "facts": [
+    {"id": "states", "on": "request", "at": {"nanojev": "/body/states"}},
+    {"id": "answers", "on": "answer", "at": {"nanojev": "/body/states/0/answers"}},
+    {"id": "execution", "on": "answer", "at": {"nanojev": "/body/execution"}}
+  ],
+  "units": {"decision": 1, "request": 1}
+}

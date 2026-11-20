@@ -37,6 +37,17 @@ The decisions plane gives applications a stable model name for a decision servic
 
 A dialect's endpoint is served only while a configured model uses it. No `decisions:` models means no active decision route.
 
+Which endpoint reaches which model's dialect:
+
+| Endpoint | `jev` model | `nanojev` model | `gemini-decisions` model | `openai-decisions` model |
+|---|---|---|---|---|
+| `POST /v1/systemone` | relayed | refused | refused | refused |
+| `POST /api/evaluate` | refused | relayed | refused | refused |
+| `POST /busbar/decisions/v1/classify` | translated | translated | refused | translated |
+| `POST /v1/decisions` | refused | refused | translated | relayed |
+
+A refused pair is not sent: the model is passed over, and when no model is left the caller reads 400 `unsupported Decisions ingress and target profile` in the endpoint's own error document, with nothing billed. A `jev` body is not a NanoJev request and the plane translates neither way, so `/v1/systemone` never reaches a `nanojev` model, nor `/api/evaluate` a `jev` one. The table every pair is proven against is `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
+
 ## Configure a model
 
 The model name the application uses maps to a provider connection and, optionally, an upstream model name:
@@ -88,7 +99,7 @@ A dialect is a far end's wire: the word a provider entry's `protocol` names, the
 1. Pin the vendor's published document under `plane-decisions-plugin/tests/vendor_spec/`: the verbatim file, its sha256 and its fetch date, with any machine-readable source recorded by commit and sha256. Write the cases from it, each first asserting the pinned line it rests on, and push them red before the fix.
 2. In `plane-decisions/src/driven.rs`, add the word to `tail::DIALECTS`, its index constant, and its claim in `tail::CLAIMS` (verb and far-end path). Add a route only if callers speak a new wire: `openai-decisions` has none, since callers already speak OpenAI's wire on `POST /v1/decisions`.
 3. In `plane-decisions/src/reading.rs`, add its `USAGE` row: the member holding the counts, the counts in decision, input-token and output-token order, and whether the native-token rule applies (tokens only, each an exact non-negative integer, no decision count, no request fee, no floor). Declare a new billable class only for a unit the vendor bills that the plane does not have.
-4. In `plane-decisions/src/plane.rs`, state its pair rule in `supported_pair`: a relay (the same wire on both sides, the body sent as it came with only `model` spliced) or a translation (a codec with `encode` and `normalize`). Check which head fields the far end's answer must keep: the relay passes the status, the document type and the body, so OpenAI's `Retry-After` needed one line of its own.
+4. In `plane-decisions/src/plane.rs`, state its pair rule in `supported_pair` (and `classify_reaches`), and add its column to the table above and its rows to `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv` (the guard `tests/xdialect_table.rs` fails until every new pair is a row): a relay (the same wire on both sides, the body sent as it came with only `model` spliced) or a translation (a codec with `encode` and `normalize`). Check which head fields the far end's answer must keep: the relay passes the status, the document type and the body, so OpenAI's `Retry-After` needed one line of its own.
 5. For a new caller wire only: its refusal envelope in `driven::refusal_body`.
 6. Add the catalog entry (name, `protocol`, `base_url`, `auth`) to the engine's `providers.yaml` and its row to the engine's provider docs, and the dialect's row to the table above.
 7. Register the vendor's own test suite if it publishes one; otherwise say that none exists.

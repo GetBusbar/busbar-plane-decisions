@@ -1,0 +1,48 @@
+# The decisions plane's pair table (card XD-3; DESIGN-REFINE 24.1.2): every (caller route) x (declared
+# dialect) pair is a row, served or refused; read by busbar_plugin_test::spec and run on the real
+# binary by the engine's e2e_xdialect_decisions. OUR OWN TEST, never called conformance.
+# Callers: jev (POST /v1/systemone), nanojev (POST /api/evaluate), classify (POST
+# /busbar/decisions/v1/classify, Busbar's own contract) and openai-decisions (POST /v1/decisions,
+# OpenAI's wire). Upstreams: the plane's four dialects. A dialect a DD-* card adds is one more
+# column of every caller and, where it has a route, one more caller: xdialect_table.rs fails until
+# each new pair is a row.
+# The billing row (case billing) is held red for the owner's ruling (design flag 5, PS-9).
+caller	upstream	op	mode	case	expect	refusal	audit
+jev	jev	decide	whole	jev-predicate	served	-	-
+jev	jev	decide	whole	jev-choice	served	-	-
+jev	jev	decide	whole	jev-score	served	-	-
+jev	jev	decide	whole	jev-image	served	-	-
+jev	jev	decide	whole	jev-error	served	-	-
+jev	jev	decide	whole	jev-unreadable	served	-	-
+jev	nanojev	decide	whole	jev-predicate	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
+jev	gemini-decisions	decide	whole	jev-predicate	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
+jev	openai-decisions	decide	whole	jev-predicate	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
+nanojev	nanojev	decide	whole	nanojev-predicate	served	-	-
+nanojev	nanojev	decide	whole	nanojev-choice	served	-	-
+nanojev	nanojev	decide	whole	nanojev-score	served	-	-
+nanojev	nanojev	decide	whole	nanojev-error	served	-	-
+nanojev	nanojev	decide	whole	nanojev-unreadable	served	-	-
+nanojev	jev	decide	whole	nanojev-routed	refused	400 - unsupported Decisions ingress and target profile	-
+nanojev	gemini-decisions	decide	whole	nanojev-routed	refused	400 - unsupported Decisions ingress and target profile	-
+nanojev	openai-decisions	decide	whole	nanojev-routed	refused	400 - unsupported Decisions ingress and target profile	-
+openai-decisions	gemini-decisions	decide	whole	openai-predicate	served	-	-
+openai-decisions	gemini-decisions	decide	whole	openai-choice	served	-	-
+openai-decisions	gemini-decisions	decide	whole	openai-score	served	-	-
+openai-decisions	gemini-decisions	decide	whole	openai-image	served	-	-
+openai-decisions	gemini-decisions	decide	whole	openai-error	served	-	-
+openai-decisions	gemini-decisions	decide	whole	openai-unreadable	served	-	-
+openai-decisions	openai-decisions	decide	whole	openai-predicate	served	-	-
+openai-decisions	openai-decisions	decide	whole	openai-choice	served	-	-
+openai-decisions	openai-decisions	decide	whole	openai-score	served	-	-
+openai-decisions	openai-decisions	decide	whole	openai-image	served	-	-
+openai-decisions	openai-decisions	decide	whole	openai-error	served	-	-
+openai-decisions	openai-decisions	decide	whole	openai-unreadable	served	-	-
+openai-decisions	jev	decide	whole	openai-predicate	refused	400 invalid_request_error unsupported Decisions ingress and target profile	-
+openai-decisions	nanojev	decide	whole	openai-predicate	refused	400 invalid_request_error unsupported Decisions ingress and target profile	-
+classify	jev	classify	whole	classify-jev	served	-	-
+classify	nanojev	classify	whole	classify-nanojev	served	-	-
+classify	openai-decisions	classify	whole	classify-openai	served	-	-
+classify	gemini-decisions	classify	whole	classify-jev	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
+jev	jev	decide	whole	billing	served	-	-
+nanojev	nanojev	decide	whole	billing	served	-	-
+openai-decisions	gemini-decisions	decide	whole	billing	served	-	-

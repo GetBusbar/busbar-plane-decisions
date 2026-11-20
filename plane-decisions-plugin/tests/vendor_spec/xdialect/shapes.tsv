@@ -1,0 +1,38 @@
+# Where each message of the decisions table is defined (busbar_plugin_test::spec shapes.tsv).
+# typesafe-openapi.json is TypeSafe's published OpenAPI 0.2.0, read as it is. The xdialect/*.schema.json
+# files transcribe a vendor's prose or source (NanoJev d087a108, OpenAI and Google references) or
+# state Busbar's own contract (busbar-decisions.schema.json: the classify caller, design flag 7); each
+# names the pinned lines it rests on (x-rests-on), checked by xdialect_table.rs. A jev, nanojev,
+# OpenAI or Google answer row that names an error document is the operation's documented non-2xx
+# answer, relayed whole (docs/decisions.md: a far end's error is relayed whole with its status).
+dialect	op	kind	document	sha256	reader	pointer
+jev	decide	request	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/SystemOneRequest
+jev	decide	answer	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/SystemOneResponse
+jev	decide	answer	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/HTTPBadRequestError
+jev	decide	answer	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/HTTPValidationError
+jev	decide	error	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/HTTPBadRequestError
+jev	decide	error	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/HTTPValidationError
+nanojev	decide	request	xdialect/nanojev.schema.json	10ffd60f0e15ac7e4190e6436d9749c94b817f22ce4c848173b9f68c35cf5dea	schema	#/$defs/Request
+nanojev	decide	request	xdialect/busbar-decisions.schema.json	14c5f062600f92b0006a58cdac66d445b9f6cba793d17c14994fe01041b5dd8f	schema	#/$defs/NanojevRoutedRequest
+nanojev	decide	answer	xdialect/nanojev.schema.json	10ffd60f0e15ac7e4190e6436d9749c94b817f22ce4c848173b9f68c35cf5dea	schema	#/$defs/Answer
+nanojev	decide	answer	xdialect/nanojev.schema.json	10ffd60f0e15ac7e4190e6436d9749c94b817f22ce4c848173b9f68c35cf5dea	schema	#/$defs/Error
+nanojev	decide	error	xdialect/nanojev.schema.json	10ffd60f0e15ac7e4190e6436d9749c94b817f22ce4c848173b9f68c35cf5dea	schema	#/$defs/Error
+openai-decisions	decide	request	xdialect/openai-decisions.schema.json	cbe316c0ccfc20f25cafdb39f365997c236c1826f63b4ab6ba72ff8c5cc1dcb4	schema	#/$defs/DecisionRequest
+openai-decisions	decide	answer	xdialect/openai-decisions.schema.json	cbe316c0ccfc20f25cafdb39f365997c236c1826f63b4ab6ba72ff8c5cc1dcb4	schema	#/$defs/Decision
+openai-decisions	decide	answer	xdialect/openai-decisions.schema.json	cbe316c0ccfc20f25cafdb39f365997c236c1826f63b4ab6ba72ff8c5cc1dcb4	schema	#/$defs/ErrorResponse
+openai-decisions	decide	error	xdialect/openai-decisions.schema.json	cbe316c0ccfc20f25cafdb39f365997c236c1826f63b4ab6ba72ff8c5cc1dcb4	schema	#/$defs/ErrorResponse
+gemini-decisions	decide	request	xdialect/google-decisions.schema.json	b2e44611a0f82addb5f35b3c05ccc3222664bf818f981deb45520d3bb0994826	schema	#/$defs/Request
+gemini-decisions	decide	answer	xdialect/google-decisions.schema.json	b2e44611a0f82addb5f35b3c05ccc3222664bf818f981deb45520d3bb0994826	schema	#/$defs/Answer
+gemini-decisions	decide	answer	xdialect/google-decisions.schema.json	b2e44611a0f82addb5f35b3c05ccc3222664bf818f981deb45520d3bb0994826	schema	#/$defs/Error
+classify	classify	request	xdialect/busbar-decisions.schema.json	14c5f062600f92b0006a58cdac66d445b9f6cba793d17c14994fe01041b5dd8f	schema	#/$defs/ClassifyRequest
+classify	classify	answer	xdialect/busbar-decisions.schema.json	14c5f062600f92b0006a58cdac66d445b9f6cba793d17c14994fe01041b5dd8f	schema	#/$defs/ClassifyAnswer
+classify	classify	answer	xdialect/busbar-decisions.schema.json	14c5f062600f92b0006a58cdac66d445b9f6cba793d17c14994fe01041b5dd8f	schema	#/$defs/ClassifyUnavailable
+classify	classify	error	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/HTTPBadRequestError
+classify	classify	error	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/HTTPValidationError
+classify	classify	error	xdialect/busbar-decisions.schema.json	14c5f062600f92b0006a58cdac66d445b9f6cba793d17c14994fe01041b5dd8f	schema	#/$defs/ClassifyUnavailable
+jev	classify	request	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/SystemOneRequest
+jev	classify	answer	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/SystemOneResponse
+nanojev	classify	request	xdialect/nanojev.schema.json	10ffd60f0e15ac7e4190e6436d9749c94b817f22ce4c848173b9f68c35cf5dea	schema	#/$defs/Request
+nanojev	classify	answer	xdialect/nanojev.schema.json	10ffd60f0e15ac7e4190e6436d9749c94b817f22ce4c848173b9f68c35cf5dea	schema	#/$defs/Answer
+openai-decisions	classify	request	xdialect/openai-decisions.schema.json	cbe316c0ccfc20f25cafdb39f365997c236c1826f63b4ab6ba72ff8c5cc1dcb4	schema	#/$defs/DecisionRequest
+openai-decisions	classify	answer	xdialect/openai-decisions.schema.json	cbe316c0ccfc20f25cafdb39f365997c236c1826f63b4ab6ba72ff8c5cc1dcb4	schema	#/$defs/Decision

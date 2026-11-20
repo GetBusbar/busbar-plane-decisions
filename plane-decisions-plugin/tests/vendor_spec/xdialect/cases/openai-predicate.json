@@ -1,0 +1,40 @@
+{
+  "id": "openai-predicate",
+  "op": "decide",
+  "caller": {
+    "openai-decisions": {
+      "error": {"kind": "/error/type", "words": "/error/message"},
+      "whole": {
+        "path": "/v1/decisions",
+        "status": 200,
+        "content_type": "application/json",
+        "body": {"model": "m-{upstream}", "input": "The package arrived with a broken screen.", "questions": [{"type": "predicate", "name": "damaged", "instructions": "Does the customer report a damaged item?"}]}
+      }
+    }
+  },
+  "upstream": {
+    "gemini-decisions": {
+      "whole": {
+        "route": "POST /v1beta/decisions",
+        "answer": {"status": 200, "body": {"answers": {"q000": {"type": "noul", "confidence": 0.97, "noul": 0.97}}, "usage": {"input_tokens_by_modality": [{"modality": "text", "tokens": 152}], "total_input_tokens": 152, "total_output_tokens": 0, "total_tokens": 152}}}
+      }
+    },
+    "openai-decisions": {
+      "whole": {
+        "route": "POST /v1/decisions",
+        "answer": {"status": 200, "body": {"model": "gpt-6-luna", "answers": [{"name": "damaged", "type": "predicate", "probability": 0.97}], "usage": {"input_tokens": 152, "output_tokens": 0, "total_tokens": 152}}}
+      }
+    },
+    "jev": {},
+    "nanojev": {}
+  },
+  "facts": [
+    {"id": "model", "on": "request", "at": {"openai-decisions": "/body/model", "gemini-decisions": "@route"}, "value": {"gemini-decisions": "m-gemini-decisions"}},
+    {"id": "input", "on": "request", "at": {"openai-decisions": "/body/input", "gemini-decisions": "/body/input"}, "value": {"gemini-decisions": [{"type": "text", "text": "The package arrived with a broken screen."}]}},
+    {"id": "questions", "on": "request", "at": {"openai-decisions": "/body/questions", "gemini-decisions": "/body/questions"}, "value": {"gemini-decisions": {"q000": {"instructions": "Does the customer report a damaged item?", "type": "noul"}}}},
+    {"id": "answers", "on": "answer", "at": {"gemini-decisions": "/body/answers", "openai-decisions": "/body/answers"}, "value": {"openai-decisions": [{"name": "damaged", "type": "predicate", "probability": 0.97}]}},
+    {"id": "input_tokens", "on": "answer", "at": {"gemini-decisions": "/body/usage/total_input_tokens", "openai-decisions": "/body/usage/input_tokens"}}
+  ],
+  "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
+  "units": {"input_tokens": 152, "output_tokens": 0}
+}

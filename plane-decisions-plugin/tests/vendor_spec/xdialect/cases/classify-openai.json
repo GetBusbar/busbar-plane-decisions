@@ -1,0 +1,34 @@
+{
+  "id": "classify-openai",
+  "op": "classify",
+  "caller": {"classify": {
+      "error": {"kind": "/detail/error_type", "words": "/detail/message"},
+      "whole": {
+        "path": "/busbar/decisions/v1/classify",
+        "content_type": "application/json",
+        "body": {
+          "version": 1,
+          "model": "m-{upstream}",
+          "messages": [{"role": "user", "text": "Plan the database migration for our three regions."}],
+          "tiers": [
+            {"label": "easy", "description": "A short factual answer"},
+            {"label": "hard", "description": "Multi-step reasoning across sources", "examples": ["Plan a migration"]}
+          ]
+        }
+      }
+    }},
+  "upstream": {
+    "openai-decisions": {"whole": {"route": "POST /v1/decisions", "answer": {"status": 200, "body":
+      {"model": "gpt-6-luna", "answers": [{"name": "complexity", "type": "choice", "choice": "hard", "confidence": 0.8, "probabilities": [{"value": "easy", "probability": 0.2}, {"value": "hard", "probability": 0.8}]}], "usage": {"input_tokens": 40, "output_tokens": 2, "total_tokens": 42}}}}}
+  },
+  "facts": [
+    {"id": "version", "on": "request", "at": {"classify": "/body/version", "openai-decisions": "@route"}, "value": {"openai-decisions": "/v1/decisions"}},
+    {"id": "model", "on": "request", "at": {"classify": "/body/model", "openai-decisions": "/body/model"}},
+    {"id": "messages", "on": "request", "at": {"classify": "/body/messages", "openai-decisions": "/body/input"}, "value": {"openai-decisions": [{"content": "Plan the database migration for our three regions.", "role": "user", "type": "message"}]}},
+    {"id": "tiers", "on": "request", "at": {"classify": "/body/tiers", "openai-decisions": "/body/questions"}, "value": {"openai-decisions": [{"choices": [{"description": "{\"description\":\"A short factual answer\",\"examples\":[]}", "value": "easy"}, {"description": "{\"description\":\"Multi-step reasoning across sources\",\"examples\":[\"Plan a migration\"]}", "value": "hard"}], "instructions": "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.", "name": "complexity", "type": "choice"}]}},
+    {"id": "label", "on": "answer", "at": {"openai-decisions": "/body/answers/0/choice", "classify": "/body/label"}},
+    {"id": "confidence", "on": "answer", "at": {"openai-decisions": "/body/answers/0/confidence", "classify": "/body/confidence"}},
+    {"id": "probabilities", "on": "answer", "at": {"openai-decisions": "/body/answers/0/probabilities", "classify": "/body/probabilities"}, "value": {"classify": {"easy": 0.2, "hard": 0.8}}}
+  ],
+  "units": {"input_tokens": 40, "output_tokens": 2}
+}

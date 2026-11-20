@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Google POST /v1beta/decisions, transcribed",
+  "description": "Google's Decisions API reference and guide (vendor_spec/google-create-decision.md and google-decisions-guide.md, fetched 19 Nov 2026) as a JSON Schema: the request, the answer and the error document. Google publishes no machine-readable decisions resource, so this file transcribes the pinned prose; every member rests on a pinned line named in x-rests-on (checked by plane-decisions-plugin/tests/xdialect_table.rs). Content blocks are held to their documented members for text and image; other content types to their type word.",
+  "x-rests-on": [
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `model` | string | yes | Model ID: `gemini-decision-1`."},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `input` | string, `Content`, or `Content[]` | yes |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `questions` | map of string to `Question` | yes | 1 to 1,000 questions. You choose the keys (`[A-Za-z0-9_-]+`, up to 64 characters)."},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `type` | `noul`, `choice`, or `score` | yes | Question type. |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `criteria` | depends on type | choice and score: yes. noul: no. |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `text` | `text` | n/a |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `image` | `data` or `uri`, `mime_type`, optional `resolution` |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| Check whether a statement holds | `noul` (0.01 to 0.99), `confidence` |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| Pick one option from a fixed list | `choice`, `probabilities`, `confidence` |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| Rate input against ordered rubric levels | `score`, `probabilities`, `legend`, `confidence` |"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `answers` | map of string to `Answer` | One answer per question, under the same keys as `questions`."},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-create-decision.md", "says": "**total_input_tokens**: `integer`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-create-decision.md", "says": "**input_tokens_by_modality**: `ModalityTokens array`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-create-decision.md", "says": "**total_output_tokens**: `integer`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-create-decision.md", "says": "**total_tokens**: `integer`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "a `message` and a `code` (`safety`, `prohibited_content`, `blocklist`,"}
+  ],
+  "$defs": {
+    "Request": {
+      "type": "object",
+      "required": ["model", "input", "questions"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "input": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/Content"}, {"type": "array", "items": {"$ref": "#/$defs/Content"}}]},
+        "questions": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1000,
+          "propertyNames": {"pattern": "^[A-Za-z0-9_-]{1,64}$"},
+          "additionalProperties": {"$ref": "#/$defs/Question"}
+        }
+      }
+    },
+    "Content": {
+      "type": "object",
+      "required": ["type"],
+      "oneOf": [
+        {"required": ["text"], "additionalProperties": false,
+         "properties": {"type": {"const": "text"}, "text": {"type": "string"}, "annotations": {"type": "array"}}},
+        {"required": ["mime_type"], "additionalProperties": false,
+         "properties": {"type": {"const": "image"}, "data": {"type": "string"}, "uri": {"type": "string"},
+                        "mime_type": {"enum": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/gif", "image/bmp", "image/tiff"]},
+                        "resolution": true}},
+        {"properties": {"type": {"enum": ["audio", "video", "document"]}}}
+      ]
+    },
+    "Question": {
+      "type": "object",
+      "required": ["type", "instructions"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["noul", "choice", "score"]},
+        "instructions": {"anyOf": [{"type": "string"}, {"type": "object"}, {"type": "array"}]},
+        "criteria": {"anyOf": [{"type": "object", "additionalProperties": {"type": "string"}}, {"type": "array", "items": {"type": "string"}}]}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "choice"}}}, "then": {"required": ["criteria"], "properties": {"criteria": {"type": "object", "minProperties": 2, "maxProperties": 255}}}},
+        {"if": {"properties": {"type": {"const": "score"}}}, "then": {"required": ["criteria"], "properties": {"criteria": {"type": "array", "minItems": 2, "maxItems": 255}}}}
+      ]
+    },
+    "Answer": {
+      "type": "object",
+      "required": ["answers"],
+      "properties": {
+        "answers": {"type": "object", "additionalProperties": {"$ref": "#/$defs/QuestionAnswer"}},
+        "usage": {
+          "type": "object",
+          "properties": {
+            "total_input_tokens": {"type": "integer"},
+            "initial_input_tokens": {"type": "integer"},
+            "input_tokens_by_modality": {"type": "array", "items": {"type": "object", "properties": {"modality": {"type": "string"}, "tokens": {"type": "integer"}}}},
+            "total_cached_tokens": {"type": "integer"},
+            "total_output_tokens": {"type": "integer"},
+            "total_tool_use_tokens": {"type": "integer"},
+            "total_thought_tokens": {"type": "integer"},
+            "total_tokens": {"type": "integer"}
+          }
+        },
+        "prompt_feedback": {"type": "object"}
+      }
+    },
+    "QuestionAnswer": {
+      "type": "object",
+      "required": ["type", "confidence"],
+      "properties": {
+        "type": {"enum": ["noul", "choice", "score"]},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "noul": {"type": "number", "minimum": 0.01, "maximum": 0.99},
+        "choice": {"type": "string"},
+        "score": {"type": "number"},
+        "legend": {"type": "object", "additionalProperties": {"type": "string"}},
+        "probabilities": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "noul"}}}, "then": {"required": ["noul"]}},
+        {"if": {"properties": {"type": {"const": "choice"}}}, "then": {"required": ["choice", "probabilities"]}},
+        {"if": {"properties": {"type": {"const": "score"}}}, "then": {"required": ["score", "probabilities", "legend"]}}
+      ]
+    },
+    "Error": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {"type": "object", "required": ["message", "code"], "properties": {"message": {"type": "string"}, "code": true}}
+      }
+    }
+  }
+}

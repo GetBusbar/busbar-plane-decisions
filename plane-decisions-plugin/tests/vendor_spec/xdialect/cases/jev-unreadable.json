@@ -1,0 +1,37 @@
+{
+  "id": "jev-unreadable",
+  "op": "decide",
+  "caller": {
+    "jev": {
+      "error": {"kind": "/detail/error_type", "words": "/detail/message"},
+      "whole": {
+        "path": "/v1/systemone",
+        "content_type": "application/json",
+        "body": {
+          "model": "m-{upstream}",
+          "state": "I was charged twice for my subscription this month. Please refund the extra charge.",
+          "questions": {"billing": {"type": "noul", "instructions": "Is this message about billing?"}}
+        }
+      }
+    }
+  },
+  "upstream": {
+    "jev": {
+      "whole": {
+        "route": "POST /v1/systemone",
+        "answer": {"status": 200, "body": {"model": "jev-latest", "answers": {"billing": {"type": "noul", "noul": 0.98}}, "usage": {"input_tokens": 10000000000000, "output_tokens": 12}}}
+      }
+    },
+    "nanojev": {},
+    "gemini-decisions": {},
+    "openai-decisions": {}
+  },
+  "facts": [
+    {"id": "model", "on": "request", "at": {"jev": "/body/model"}},
+    {"id": "state", "on": "request", "at": {"jev": "/body/state"}},
+    {"id": "questions", "on": "request", "at": {"jev": "/body/questions"}},
+    {"id": "answers", "on": "answer", "at": {"jev": "/body/answers"}},
+    {"id": "usage", "on": "answer", "at": {"jev": "/body/usage"}}
+  ],
+  "units": {"decision": 1, "output_tokens": 12, "request": 1}
+}

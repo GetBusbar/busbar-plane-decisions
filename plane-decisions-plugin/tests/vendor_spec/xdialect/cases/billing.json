@@ -1,0 +1,235 @@
+{
+  "id": "billing",
+  "op": "decide",
+  "x-why": "DESIGN-REFINE 24.5 design flag 5 (billing identity), PS-9: one yes/no decision served by a jev, a nanojev and a gemini-decisions member bills the same classes. Written red and held for the owner ruling: jev bills decision, request and tokens, nanojev decision and request, gemini tokens only.",
+  "caller": {
+    "jev": {
+      "error": {
+        "kind": "/detail/error_type",
+        "words": "/detail/message"
+      },
+      "whole": {
+        "path": "/v1/systemone",
+        "content_type": "application/json",
+        "body": {
+          "model": "m-{upstream}",
+          "state": "I was charged twice for my subscription this month. Please refund the extra charge.",
+          "questions": {
+            "billing": {
+              "type": "noul",
+              "instructions": "Is this message about billing?"
+            }
+          }
+        }
+      }
+    },
+    "nanojev": {
+      "error": {
+        "kind": "/kind",
+        "words": "/error"
+      },
+      "whole": {
+        "path": "/api/evaluate",
+        "content_type": "application/json",
+        "body": {
+          "states": [
+            {
+              "id": "s1",
+              "state": "I was charged twice for my subscription this month. Please refund the extra charge.",
+              "questions": {
+                "billing": {
+                  "type": "boolean",
+                  "instructions": "Is this message about billing?"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "openai-decisions": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/decisions",
+        "status": 200,
+        "content_type": "application/json",
+        "body": {
+          "model": "m-{upstream}",
+          "input": "The package arrived with a broken screen.",
+          "questions": [
+            {
+              "type": "predicate",
+              "name": "damaged",
+              "instructions": "Does the customer report a damaged item?"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "upstream": {
+    "jev": {
+      "whole": {
+        "route": "POST /v1/systemone",
+        "answer": {
+          "status": 200,
+          "body": {
+            "model": "jev-latest",
+            "answers": {
+              "billing": {
+                "type": "noul",
+                "noul": 0.98
+              }
+            },
+            "usage": {
+              "input_tokens": 120,
+              "output_tokens": 12
+            }
+          }
+        }
+      }
+    },
+    "nanojev": {
+      "whole": {
+        "route": "POST /api/evaluate",
+        "answer": {
+          "status": 200,
+          "body": {
+            "schema_version": "openjev-toy-inference-v1",
+            "execution": {
+              "states": 1,
+              "questions": 1
+            },
+            "states": [
+              {
+                "id": "s1",
+                "answers": {
+                  "billing": {
+                    "type": "boolean",
+                    "probabilities": {
+                      "false": 0.1,
+                      "true": 0.9
+                    },
+                    "p_true": 0.9,
+                    "value": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "gemini-decisions": {
+      "whole": {
+        "route": "POST /v1beta/decisions",
+        "answer": {
+          "status": 200,
+          "body": {
+            "answers": {
+              "q000": {
+                "type": "noul",
+                "confidence": 0.97,
+                "noul": 0.97
+              }
+            },
+            "usage": {
+              "input_tokens_by_modality": [
+                {
+                  "modality": "text",
+                  "tokens": 152
+                }
+              ],
+              "total_input_tokens": 152,
+              "total_output_tokens": 0,
+              "total_tokens": 152
+            }
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "jev": "/body/model",
+        "openai-decisions": "/body/model",
+        "gemini-decisions": "@route"
+      },
+      "value": {
+        "gemini-decisions": "m-gemini-decisions"
+      }
+    },
+    {
+      "id": "jev_state",
+      "on": "request",
+      "at": {
+        "jev": "/body/state"
+      }
+    },
+    {
+      "id": "jev_questions",
+      "on": "request",
+      "at": {
+        "jev": "/body/questions"
+      }
+    },
+    {
+      "id": "states",
+      "on": "request",
+      "at": {
+        "nanojev": "/body/states"
+      }
+    },
+    {
+      "id": "input",
+      "on": "request",
+      "at": {
+        "openai-decisions": "/body/input",
+        "gemini-decisions": "/body/input"
+      },
+      "value": {
+        "gemini-decisions": [
+          {
+            "type": "text",
+            "text": "The package arrived with a broken screen."
+          }
+        ]
+      }
+    },
+    {
+      "id": "questions",
+      "on": "request",
+      "at": {
+        "openai-decisions": "/body/questions",
+        "gemini-decisions": "/body/questions"
+      },
+      "value": {
+        "gemini-decisions": {
+          "q000": {
+            "instructions": "Does the customer report a damaged item?",
+            "type": "noul"
+          }
+        }
+      }
+    }
+  ],
+  "set": {
+    "gemini-decisions": [
+      {
+        "at": "/body/model",
+        "value": "gemini-decision-1",
+        "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"
+      }
+    ]
+  },
+  "units": {
+    "decision": 1,
+    "request": 1
+  }
+}

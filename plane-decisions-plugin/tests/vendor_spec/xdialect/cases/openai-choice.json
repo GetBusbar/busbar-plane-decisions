@@ -1,0 +1,40 @@
+{
+  "id": "openai-choice",
+  "op": "decide",
+  "caller": {
+    "openai-decisions": {
+      "error": {"kind": "/error/type", "words": "/error/message"},
+      "whole": {
+        "path": "/v1/decisions",
+        "status": 200,
+        "content_type": "application/json",
+        "body": {"model": "m-{upstream}", "input": "I was charged twice this month.", "questions": [{"type": "choice", "name": "route", "instructions": "Which team should handle this ticket?", "choices": [{"value": "billing", "description": "Charges and refunds"}, {"value": "technical_support"}]}]}
+      }
+    }
+  },
+  "upstream": {
+    "gemini-decisions": {
+      "whole": {
+        "route": "POST /v1beta/decisions",
+        "answer": {"status": 200, "body": {"answers": {"q000": {"type": "choice", "choice": "c000", "confidence": 0.9, "probabilities": {"c000": 0.9, "c001": 0.1}}}, "usage": {"input_tokens_by_modality": [{"modality": "text", "tokens": 152}], "total_input_tokens": 152, "total_output_tokens": 0, "total_tokens": 152}}}
+      }
+    },
+    "openai-decisions": {
+      "whole": {
+        "route": "POST /v1/decisions",
+        "answer": {"status": 200, "body": {"model": "gpt-6-luna", "answers": [{"name": "route", "type": "choice", "choice": "billing", "confidence": 0.9, "probabilities": [{"value": "billing", "probability": 0.9}, {"value": "technical_support", "probability": 0.1}]}], "usage": {"input_tokens": 152, "output_tokens": 0, "total_tokens": 152}}}
+      }
+    },
+    "jev": {},
+    "nanojev": {}
+  },
+  "facts": [
+    {"id": "model", "on": "request", "at": {"openai-decisions": "/body/model", "gemini-decisions": "@route"}, "value": {"gemini-decisions": "m-gemini-decisions"}},
+    {"id": "input", "on": "request", "at": {"openai-decisions": "/body/input", "gemini-decisions": "/body/input"}, "value": {"gemini-decisions": [{"type": "text", "text": "I was charged twice this month."}]}},
+    {"id": "questions", "on": "request", "at": {"openai-decisions": "/body/questions", "gemini-decisions": "/body/questions"}, "value": {"gemini-decisions": {"q000": {"instructions": "Which team should handle this ticket?", "type": "choice", "criteria": {"c000": "{\"value\":\"billing\",\"description\":\"Charges and refunds\"}", "c001": "{\"value\":\"technical_support\"}"}}}}},
+    {"id": "answers", "on": "answer", "at": {"gemini-decisions": "/body/answers", "openai-decisions": "/body/answers"}, "value": {"openai-decisions": [{"name": "route", "type": "choice", "choice": "billing", "confidence": 0.9, "probabilities": [{"value": "billing", "probability": 0.9}, {"value": "technical_support", "probability": 0.1}]}]}},
+    {"id": "input_tokens", "on": "answer", "at": {"gemini-decisions": "/body/usage/total_input_tokens", "openai-decisions": "/body/usage/input_tokens"}}
+  ],
+  "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
+  "units": {"input_tokens": 152, "output_tokens": 0}
+}

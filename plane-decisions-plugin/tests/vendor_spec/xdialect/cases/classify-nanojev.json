@@ -1,0 +1,34 @@
+{
+  "id": "classify-nanojev",
+  "op": "classify",
+  "caller": {"classify": {
+      "error": {"kind": "/detail/error_type", "words": "/detail/message"},
+      "whole": {
+        "path": "/busbar/decisions/v1/classify",
+        "content_type": "application/json",
+        "body": {
+          "version": 1,
+          "model": "m-{upstream}",
+          "messages": [{"role": "user", "text": "Plan the database migration for our three regions."}],
+          "tiers": [
+            {"label": "easy", "description": "A short factual answer"},
+            {"label": "hard", "description": "Multi-step reasoning across sources", "examples": ["Plan a migration"]}
+          ]
+        }
+      }
+    }},
+  "upstream": {
+    "nanojev": {"whole": {"route": "POST /api/evaluate", "answer": {"status": 200, "body":
+      {"schema_version": "openjev-toy-inference-v1", "execution": {"states": 1, "questions": 1}, "states": [{"id": "complexity", "answers": {"complexity": {"type": "choice", "probabilities": {"easy": 0.2, "hard": 0.8}, "choice": "hard", "value": "hard"}}}]}}}}
+  },
+  "facts": [
+    {"id": "version", "on": "request", "at": {"classify": "/body/version", "nanojev": "@route"}, "value": {"nanojev": "/api/evaluate"}},
+    {"id": "model", "on": "request", "at": {"classify": "/body/model", "nanojev": "@route"}, "value": {"nanojev": "m-nanojev"}},
+    {"id": "messages", "on": "request", "at": {"classify": "/body/messages", "nanojev": "/body/states/0/state"}, "value": {"nanojev": "[{\"role\":\"user\",\"text\":\"Plan the database migration for our three regions.\"}]"}},
+    {"id": "tiers", "on": "request", "at": {"classify": "/body/tiers", "nanojev": "/body/states/0/questions"}, "value": {"nanojev": {"complexity": {"criteria": {"easy": "{\"description\":\"A short factual answer\",\"examples\":[]}", "hard": "{\"description\":\"Multi-step reasoning across sources\",\"examples\":[\"Plan a migration\"]}"}, "instructions": "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.", "type": "choice"}}}},
+    {"id": "label", "on": "answer", "at": {"nanojev": "/body/states/0/answers/complexity/choice", "classify": "/body/label"}},
+    {"id": "probabilities", "on": "answer", "at": {"nanojev": "/body/states/0/answers/complexity/probabilities", "classify": "/body/probabilities"}}
+  ],
+  "set": {"nanojev": [{"at": "/body/states/0/id", "value": "complexity", "why": "the classify adapter names its one state complexity (plane-decisions/src/classification.rs provider_body)"}]},
+  "units": {"decision": 1, "request": 1}
+}

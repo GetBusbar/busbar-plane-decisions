@@ -1,0 +1,23 @@
+{
+  "id": "nanojev-routed",
+  "op": "decide",
+  "caller": {
+    "nanojev": {
+      "error": {"kind": "/kind", "words": "/error"},
+      "whole": {
+        "path": "/api/evaluate",
+        "content_type": "application/json",
+        "body": {
+          "model": "m-{upstream}",
+          "states": [{"id": "s1", "state": "I was charged twice.", "questions": {"billing": {"type": "boolean", "instructions": "Is this message about billing?"}}}]
+        }
+      }
+    }
+  },
+  "upstream": {"jev": {}, "gemini-decisions": {}, "openai-decisions": {}},
+  "facts": [
+    {"id": "model", "on": "request", "at": {"nanojev": "/body/model"}},
+    {"id": "states", "on": "request", "at": {"nanojev": "/body/states"}}
+  ],
+  "units": {}
+}

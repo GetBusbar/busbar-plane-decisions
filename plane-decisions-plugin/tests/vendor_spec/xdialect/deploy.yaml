@@ -1,0 +1,31 @@
+# The decisions table's node (busbar_plugin_test::spec deploy.yaml): one far end and one model per
+# upstream dialect. A caller names its member as `m-<upstream dialect>`; the nanojev caller that
+# names none selects the sole nanojev model. Loopback far ends take no credential.
+far_ends:
+  jev: {transport: http}
+  nanojev: {transport: http}
+  gemini-decisions: {transport: http}
+  openai-decisions: {transport: http}
+providers:
+  xd-jev: {protocol: jev, far_end: jev}
+  xd-nanojev: {protocol: nanojev, far_end: nanojev}
+  xd-gemini: {protocol: gemini-decisions, far_end: gemini-decisions}
+  xd-openai: {protocol: openai-decisions, far_end: openai-decisions}
+config: |
+  decisions:
+    insecure_transport: { accept: plaintext, reason: "loopback xdialect far ends" }
+    catalog:
+      m-jev: { description: "xdialect jev far end (not a provider model)", release_date: "2026-11-20" }
+      m-nanojev: { description: "xdialect nanojev far end (not a provider model)", release_date: "2026-11-20" }
+      m-gemini-decisions: { description: "xdialect gemini-decisions far end (not a provider model)", release_date: "2026-11-20" }
+      m-openai-decisions: { description: "xdialect openai-decisions far end (not a provider model)", release_date: "2026-11-20" }
+    models:
+      m-jev: { provider: xd-jev }
+      m-nanojev: { provider: xd-nanojev }
+      m-gemini-decisions: { provider: xd-gemini, upstream_model: gemini-decision-1 }
+      m-openai-decisions: { provider: xd-openai }
+    rate_card:
+      m-jev: { units: { decision: 1, request: 1, input_tokens: 1, output_tokens: 1 } }
+      m-nanojev: { units: { decision: 1, request: 1, input_tokens: 1, output_tokens: 1 } }
+      m-gemini-decisions: { units: { decision: 1, request: 1, input_tokens: 1, output_tokens: 1 } }
+      m-openai-decisions: { units: { decision: 1, request: 1, input_tokens: 1, output_tokens: 1 } }

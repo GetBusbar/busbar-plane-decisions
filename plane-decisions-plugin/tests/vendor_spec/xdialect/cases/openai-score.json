@@ -1,0 +1,40 @@
+{
+  "id": "openai-score",
+  "op": "decide",
+  "caller": {
+    "openai-decisions": {
+      "error": {"kind": "/error/type", "words": "/error/message"},
+      "whole": {
+        "path": "/v1/decisions",
+        "status": 200,
+        "content_type": "application/json",
+        "body": {"model": "m-{upstream}", "input": "The checkout page is down for every customer.", "questions": [{"type": "score", "name": "urgency", "instructions": "How urgent is this ticket?", "levels": [{"label": "Can wait"}, {"label": "Needs attention today", "description": "Customers are blocked"}]}]}
+      }
+    }
+  },
+  "upstream": {
+    "gemini-decisions": {
+      "whole": {
+        "route": "POST /v1beta/decisions",
+        "answer": {"status": 200, "body": {"answers": {"q000": {"type": "score", "confidence": 0.8, "score": 0.8, "legend": {"0": "Can wait", "1": "Needs attention today"}, "probabilities": {"0": 0.2, "1": 0.8}}}, "usage": {"input_tokens_by_modality": [{"modality": "text", "tokens": 152}], "total_input_tokens": 152, "total_output_tokens": 0, "total_tokens": 152}}}
+      }
+    },
+    "openai-decisions": {
+      "whole": {
+        "route": "POST /v1/decisions",
+        "answer": {"status": 200, "body": {"model": "gpt-6-luna", "answers": [{"name": "urgency", "type": "score", "score": 0.8, "confidence": 0.8, "probabilities": [{"value": 0, "label": "Can wait", "probability": 0.2}, {"value": 1, "label": "Needs attention today", "probability": 0.8}]}], "usage": {"input_tokens": 152, "output_tokens": 0, "total_tokens": 152}}}
+      }
+    },
+    "jev": {},
+    "nanojev": {}
+  },
+  "facts": [
+    {"id": "model", "on": "request", "at": {"openai-decisions": "/body/model", "gemini-decisions": "@route"}, "value": {"gemini-decisions": "m-gemini-decisions"}},
+    {"id": "input", "on": "request", "at": {"openai-decisions": "/body/input", "gemini-decisions": "/body/input"}, "value": {"gemini-decisions": [{"type": "text", "text": "The checkout page is down for every customer."}]}},
+    {"id": "questions", "on": "request", "at": {"openai-decisions": "/body/questions", "gemini-decisions": "/body/questions"}, "value": {"gemini-decisions": {"q000": {"instructions": "How urgent is this ticket?", "type": "score", "criteria": ["{\"label\":\"Can wait\"}", "{\"label\":\"Needs attention today\",\"description\":\"Customers are blocked\"}"]}}}},
+    {"id": "answers", "on": "answer", "at": {"gemini-decisions": "/body/answers", "openai-decisions": "/body/answers"}, "value": {"openai-decisions": [{"name": "urgency", "type": "score", "score": 0.8, "confidence": 0.8, "probabilities": [{"value": 0, "label": "Can wait", "probability": 0.2}, {"value": 1, "label": "Needs attention today", "probability": 0.8}]}]}},
+    {"id": "input_tokens", "on": "answer", "at": {"gemini-decisions": "/body/usage/total_input_tokens", "openai-decisions": "/body/usage/input_tokens"}}
+  ],
+  "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
+  "units": {"input_tokens": 152, "output_tokens": 0}
+}

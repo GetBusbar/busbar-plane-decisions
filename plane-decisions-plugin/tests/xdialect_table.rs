@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE GUARD OF THE DECISIONS PAIR TABLE (card XD-3; DESIGN-REFINE 24.1.2, 24.2 G6 and G7). OUR OWN
+//! TEST, never called conformance. The table (`tests/vendor_spec/xdialect/`) is run on the real
+//! binary by the engine's `e2e_xdialect_decisions`; this guard keeps it whole in the plane's own CI:
+//!
+//! 1. it reads (every pinned document verified by its digest, every case a cell names);
+//! 2. every caller route the plane declares, against every dialect it declares, has a row, and no
+//!    row names a caller or a dialect the plane does not have: a dialect a DD-* card adds fails here
+//!    until each new pair is decided, served or refused;
+//! 3. every row's caller spelling is the caller's documented request, every served row's scripted
+//!    far-end answer the upstream's documented answer, and every refused row's caller has a
+//!    documented error shape;
+//! 4. every transcribed document (`xdialect/*.schema.json`) is a shape the table reads, and every
+//!    line it says it rests on is in the pinned source it names;
+//! 5. the plane agrees with the table: each row driven through the safe test host is declined at
+//!    the attempt exactly when the row says refused (a refused pair dials nothing).
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use busbar_plugin_abi::plane as p;
+use busbar_plugin_test::spec::{self, Expect, MessageKind, Mode, Table};
+use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
+use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
+use sonic_rs::{JsonValueTrait, Value};
+
+/// The plane's caller routes, as the table names them: the caller, its route id and path
+/// (`tail::ROUTES`), and the table's operation. A route the plane adds fails
+/// [`every_declared_route_is_a_caller_of_the_table`] until it is a caller here and in the table.
+const CALLERS: &[(&str, u32, &str, &str)] = &[
+    ("jev", 1, "/v1/systemone", "decide"),
+    ("nanojev", 2, "/api/evaluate", "decide"),
+    ("classify", 3, "/busbar/decisions/v1/classify", "classify"),
+    ("openai-decisions", 4, "/v1/decisions", "decide"),
+];
+
+/// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.model`).
+fn member_model(dialect: &str) -> String {
+    if dialect == "gemini-decisions" {
+        "gemini-decision-1".to_owned()
+    } else {
+        format!("m-{dialect}")
+    }
+}
+
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vendor_spec/xdialect")
+}
+
+fn table() -> Table {
+    Table::load(&dir()).unwrap_or_else(|why| panic!("the decisions table is refused:\n{why}"))
+}
+
+fn host() -> Harness {
+    Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).expect("the plane admits")
+}
+
+/// The dialects the plane declares (D_DIALECT) and the paths of its routes (D_ROUTE: a 16-byte
+/// `RouteRec`, then the path).
+fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
+    let harness = host();
+    let described = harness
+        .registry()
+        .described(harness.identity())
+        .expect("the admitted image has a describe");
+    let dialects = described
+        .paths(p::tag::D_DIALECT)
+        .map(str::to_owned)
+        .collect();
+    let routes = described
+        .items
+        .iter()
+        .filter(|(tag, _)| *tag == p::tag::D_ROUTE)
+        .filter_map(|(_, body)| body.get(16..))
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    (dialects, routes)
+}
+
+/// A spelling with the cell's dialects written in for `{upstream}` and `{caller}`.
+fn expanded(value: &Value, caller: &str, upstream: &str) -> Value {
+    let text = sonic_rs::to_string(value).expect("a spelling serializes");
+    let text = text
+        .replace("{upstream}", upstream)
+        .replace("{caller}", caller);
+    sonic_rs::from_str(&text).expect("an expanded spelling is JSON")
+}
+
+#[test]
+fn the_table_reads_and_every_pinned_document_is_verified() {
+    let table = table();
+    assert!(!table.cells.is_empty(), "the table has rows");
+    assert!(
+        table.shapes.documents() >= 5,
+        "TypeSafe's OpenAPI and the four transcriptions are verified"
+    );
+}
+
+#[test]
+fn every_declared_route_is_a_caller_of_the_table() {
+    let (_, routes) = declared();
+    let callers: BTreeSet<String> = CALLERS.iter().map(|c| c.2.to_owned()).collect();
+    assert_eq!(
+        routes, callers,
+        "every route the plane declares is a caller of the pair table, and nothing else is"
+    );
+}
+
+#[test]
+fn every_caller_has_a_row_for_every_declared_dialect() {
+    let (dialects, _) = declared();
+    let table = table();
+    let mut missing = Vec::new();
+    for (caller, _, _, op) in CALLERS {
+        for dialect in &dialects {
+            if !table
+                .cells
+                .iter()
+                .any(|c| c.caller == *caller && c.upstream == *dialect && c.op == *op)
+            {
+                missing.push(format!("{caller}->{dialect} {op}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "pairs with no row (decide each, served or refused): {missing:?}"
+    );
+    for cell in &table.cells {
+        assert!(
+            CALLERS
+                .iter()
+                .any(|(c, _, _, op)| *c == cell.caller && *op == cell.op),
+            "cells.tsv:{}: `{} {}` is no caller route of the plane",
+            cell.line,
+            cell.caller,
+            cell.op
+        );
+        assert!(
+            dialects.contains(&cell.upstream),
+            "cells.tsv:{}: `{}` is no dialect the plane declares ({dialects:?})",
+            cell.line,
+            cell.upstream
+        );
+        // The plane streams no answer: every row is a whole one.
+        assert_eq!(cell.mode, Mode::Whole, "cells.tsv:{}", cell.line);
+    }
+}
+
+#[test]
+fn every_spelling_is_its_dialects_documented_message() {
+    let table = table();
+    let mut faults = Vec::new();
+    for cell in &table.cells {
+        let case = &table.cases[&cell.case];
+        let at = format!(
+            "cells.tsv:{} ({}, case {})",
+            cell.line,
+            cell.label(),
+            case.id
+        );
+        let caller = expanded(&case.caller[&cell.caller], &cell.caller, &cell.upstream);
+        match caller.get("whole").and_then(|w| w.get("body")) {
+            Some(body) => {
+                if let Err(why) =
+                    table
+                        .shapes
+                        .check(&cell.caller, &cell.op, MessageKind::Request, body)
+                {
+                    faults.push(format!("{at}: the caller's request: {why}"));
+                }
+            }
+            None => faults.push(format!("{at}: the caller spells no whole body")),
+        }
+        match &cell.expect {
+            Expect::Served => {
+                let upstream = &case.upstream[&cell.upstream];
+                match upstream.get("whole").and_then(|w| w.get("answer")) {
+                    Some(answer) => {
+                        let body = answer.get("body").cloned().unwrap_or_else(Value::new_null);
+                        if let Err(why) =
+                            table
+                                .shapes
+                                .check(&cell.upstream, &cell.op, MessageKind::Answer, &body)
+                        {
+                            faults.push(format!("{at}: the scripted far-end answer: {why}"));
+                        }
+                    }
+                    None => faults.push(format!("{at}: a served row scripts no far-end answer")),
+                }
+            }
+            Expect::Refused(_) => {
+                if !table.shapes.has(&cell.caller, &cell.op, MessageKind::Error) {
+                    faults.push(format!(
+                        "{at}: no error shape for {} {}",
+                        cell.caller, cell.op
+                    ));
+                }
+                if caller.get("error").is_none() {
+                    faults.push(format!(
+                        "{at}: the case states where {}'s error holds its kind and words",
+                        cell.caller
+                    ));
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[test]
+fn every_transcription_is_read_and_rests_on_pinned_lines() {
+    let dir = dir();
+    let root = spec::plane_root(&dir).expect("the plane repository holds the table");
+    let shapes = std::fs::read_to_string(dir.join("shapes.tsv")).expect("shapes.tsv");
+    let mut faults = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("the table's directory")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".schema.json"))
+        })
+        .collect();
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "the table transcribes its prose documents"
+    );
+    for file in files {
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if !shapes.contains(&format!("xdialect/{name}")) {
+            faults.push(format!("{name} is no document shapes.tsv reads"));
+        }
+        let document: Value =
+            sonic_rs::from_slice(&std::fs::read(&file).expect("the transcription"))
+                .expect("a transcription is JSON");
+        let rests = document
+            .get("x-rests-on")
+            .and_then(|r| r.as_array())
+            .map(|r| r.iter().cloned().collect::<Vec<Value>>())
+            .unwrap_or_default();
+        if rests.is_empty() {
+            faults.push(format!("{name} names no pinned line it rests on"));
+        }
+        for rest in rests {
+            let (Some(source), Some(says)) = (
+                rest.get("document").and_then(|d| d.as_str()),
+                rest.get("says").and_then(|s| s.as_str()),
+            ) else {
+                faults.push(format!(
+                    "{name}: a rests-on entry names a document and its words"
+                ));
+                continue;
+            };
+            match std::fs::read_to_string(root.join(source)) {
+                Ok(text) => {
+                    if let Err(why) = spec::named_line(source, &text, says) {
+                        faults.push(format!("{name}: {why}"));
+                    }
+                }
+                Err(error) => faults.push(format!("{name}: {source}: {error}")),
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// A caller's request on its route, as core hands it to the plane.
+fn plane_in(route: u32, path: &'static str) -> PlaneIn<'static> {
+    PlaneIn {
+        route,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path,
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    }
+}
+
+/// THE PLANE AGREES WITH THE TABLE (finding G6, design flag 6): each row's request, offered to a
+/// member of the row's upstream dialect, is declined exactly when the row is refused. Before card
+/// XD-3 a jev request was sent untranslated to a nanojev member, and back.
+#[test]
+fn the_plane_declines_exactly_the_refused_rows() {
+    let table = table();
+    let harness = host();
+    let port = harness
+        .open_plane("xdialect-guard", b"{}")
+        .expect("the plane opens");
+    let mut faults = Vec::new();
+    for cell in &table.cells {
+        let case = &table.cases[&cell.case];
+        let (_, route, path, _) = CALLERS
+            .iter()
+            .find(|(c, _, _, op)| *c == cell.caller && *op == cell.op)
+            .expect("every row's caller is a route (checked above)");
+        let caller = expanded(&case.caller[&cell.caller], &cell.caller, &cell.upstream);
+        let body = caller
+            .get("whole")
+            .and_then(|w| w.get("body"))
+            .map(|b| sonic_rs::to_vec(b).expect("a body serializes"))
+            .unwrap_or_default();
+        let mut answered = false;
+        let mut session = match port.request(&plane_in(*route, *path), &body, &mut |out| {
+            if matches!(out, PlaneOut::Respond { .. }) {
+                answered = true;
+            }
+        }) {
+            Ok(session) => session,
+            Err(error) => {
+                faults.push(format!(
+                    "cells.tsv:{}: the request failed: {error:?}",
+                    cell.line
+                ));
+                continue;
+            }
+        };
+        if answered {
+            faults.push(format!(
+                "cells.tsv:{} ({}): the plane answered the caller before any attempt",
+                cell.line,
+                cell.label()
+            ));
+            port.end(session, &mut |_| {}).ok();
+            continue;
+        }
+        let model = member_model(&cell.upstream);
+        let target = TargetIn {
+            attempt: 1,
+            flags: 0,
+            dialect: &cell.upstream,
+            model: &model,
+            base_path: "",
+            upstream: "http://127.0.0.1:9",
+            provider: "xdialect-guard",
+            params: &[],
+            admission: &[],
+        };
+        let mut declined = false;
+        if let Err(error) = port.upstream(&mut session, &target, &mut |out| {
+            if let PlaneOut::Attempt { verdict, .. } = out {
+                declined |= verdict == p::ATT_DECLINE;
+            }
+        }) {
+            faults.push(format!(
+                "cells.tsv:{}: the attempt failed: {error:?}",
+                cell.line
+            ));
+        }
+        let refused = matches!(cell.expect, Expect::Refused(_));
+        if declined != refused {
+            faults.push(format!(
+                "cells.tsv:{} ({}): the table says {}, the plane {} the member",
+                cell.line,
+                cell.label(),
+                if refused { "refused" } else { "served" },
+                if declined { "declined" } else { "dialled" }
+            ));
+        }
+        port.end(session, &mut |_| {}).ok();
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

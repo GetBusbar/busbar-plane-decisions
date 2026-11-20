@@ -1,0 +1,32 @@
+{
+  "id": "nanojev-choice",
+  "op": "decide",
+  "caller": {
+    "nanojev": {
+      "error": {"kind": "/kind", "words": "/error"},
+      "whole": {
+        "path": "/api/evaluate",
+        "content_type": "application/json",
+        "body": {
+          "states": [
+            {"id": "s1", "state": "I was charged twice for my subscription this month. Please refund the extra charge.", "questions": {"tone": {"type": "choice", "instructions": "What is the tone of this message?", "criteria": {"angry": "An upset or hostile message", "calm": "A neutral or polite message"}}}}
+          ]
+        }
+      }
+    }
+  },
+  "upstream": {
+    "nanojev": {
+      "whole": {
+        "route": "POST /api/evaluate",
+        "answer": {"status": 200, "body": {"schema_version": "openjev-toy-inference-v1", "execution": {"states": 1, "questions": 1}, "states": [{"id": "s1", "answers": {"tone": {"type": "choice", "probabilities": {"angry": 0.2, "calm": 0.8}, "choice": "calm", "value": "calm"}}}]}}
+      }
+    }
+  },
+  "facts": [
+    {"id": "states", "on": "request", "at": {"nanojev": "/body/states"}},
+    {"id": "answers", "on": "answer", "at": {"nanojev": "/body/states/0/answers"}},
+    {"id": "execution", "on": "answer", "at": {"nanojev": "/body/execution"}}
+  ],
+  "units": {"decision": 1, "request": 1}
+}

@@ -1,0 +1,28 @@
+{
+  "id": "nanojev-error",
+  "op": "decide",
+  "caller": {
+    "nanojev": {
+      "error": {"kind": "/kind", "words": "/error"},
+      "whole": {
+        "path": "/api/evaluate",
+        "status": 400,
+        "content_type": "application/json",
+        "body": {"states": [{"id": "s1", "state": "I was charged twice.", "questions": {"billing": {"type": "boolean", "instructions": "Is this message about billing?"}}}]}
+      }
+    }
+  },
+  "upstream": {
+    "nanojev": {
+      "whole": {
+        "route": "POST /api/evaluate",
+        "answer": {"status": 400, "body": {"error": "Local demo limit:32 states,96 questions,256 candidate paths per request"}}
+      }
+    }
+  },
+  "facts": [
+    {"id": "states", "on": "request", "at": {"nanojev": "/body/states"}},
+    {"id": "error", "on": "answer", "at": {"nanojev": "/body/error"}}
+  ],
+  "units": {}
+}

@@ -1,0 +1,39 @@
+{
+  "id": "openai-error",
+  "op": "decide",
+  "caller": {
+    "openai-decisions": {
+      "error": {"kind": "/error/type", "words": "/error/message"},
+      "whole": {
+        "path": "/v1/decisions",
+        "status": 400,
+        "content_type": "application/json",
+        "body": {"model": "m-{upstream}", "input": "The package arrived with a broken screen.", "questions": [{"type": "predicate", "name": "damaged", "instructions": "Does the customer report a damaged item?"}]}
+      }
+    }
+  },
+  "upstream": {
+    "gemini-decisions": {
+      "whole": {
+        "route": "POST /v1beta/decisions",
+        "answer": {"status": 400, "body": {"error": {"code": "safety", "message": "Request blocked due to safety violations (harmful content). Please modify your input and retry."}}}
+      }
+    },
+    "openai-decisions": {
+      "whole": {
+        "route": "POST /v1/decisions",
+        "answer": {"status": 400, "body": {"error": {"message": "Invalid value for model.", "type": "invalid_request_error", "param": "model", "code": "invalid_value"}}}
+      }
+    },
+    "jev": {},
+    "nanojev": {}
+  },
+  "facts": [
+    {"id": "model", "on": "request", "at": {"openai-decisions": "/body/model", "gemini-decisions": "@route"}, "value": {"gemini-decisions": "m-gemini-decisions"}},
+    {"id": "input", "on": "request", "at": {"openai-decisions": "/body/input", "gemini-decisions": "/body/input"}, "value": {"gemini-decisions": [{"type": "text", "text": "The package arrived with a broken screen."}]}},
+    {"id": "questions", "on": "request", "at": {"openai-decisions": "/body/questions", "gemini-decisions": "/body/questions"}, "value": {"gemini-decisions": {"q000": {"instructions": "Does the customer report a damaged item?", "type": "noul"}}}},
+    {"id": "message", "on": "answer", "at": {"gemini-decisions": "/body/error/message", "openai-decisions": "/body/error/message"}}
+  ],
+  "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
+  "units": {}
+}

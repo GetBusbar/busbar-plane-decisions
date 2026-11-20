@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NanoJev /api/evaluate, transcribed",
+  "description": "NanoJev publishes no schema document: its server source is its contract (NanoJev d087a10834a307b972b2062172325beb7d9d3d41, MIT). This file transcribes the request validate_request admits, the answer DecisionPredictor.predict writes and the error document the server sends, and nothing else. Every rule rests on a pinned source line named in x-rests-on; the guard (plane-decisions-plugin/tests/xdialect_table.rs) fails when a named line is not in the pinned source. A non-empty text is a string that is not all white space (nonempty_text).",
+  "x-rests-on": [
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(payload, dict) or set(payload) != {\"states\"}:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(states, list) or not states:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(state, dict) or set(state) != {\"id\", \"state\", \"questions\"}:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(state[\"state\"], (str, dict, list)):"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(questions, dict) or not questions:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if set(question) - {\"type\", \"instructions\", \"criteria\"}:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if typ not in {\"boolean\", \"choice\", \"score\"} or not nonempty_text(question.get(\"instructions\")):"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(criteria, dict) or set(criteria) - {\"false\", \"true\"}:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(criteria, dict) or not 2 <= len(criteria) <= 255:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(criteria, list) or not 2 <= len(criteria) <= 10:"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "outputs = {state[\"id\"]: {\"id\": state[\"id\"], \"answers\": {}} for state in states}"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "result = {\"type\": example[\"type\"], \"probabilities\": dict(zip(ids, probabilities))}"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "result.update(p_true=probabilities[1], value=bool(best))"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "result.update(choice=ids[best], value=ids[best])"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "result.update(score=score, level=best, value=score)"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "\"states\": len(states), \"questions\": len(examples),"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "\"states\": list(outputs.values()),"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-serve_decisions.txt", "says": "self.send_json(400,{'error':str(exc)})"}
+  ],
+  "$defs": {
+    "Text": {"type": "string", "pattern": "\\S"},
+    "Request": {
+      "type": "object",
+      "required": ["states"],
+      "additionalProperties": false,
+      "properties": {
+        "states": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/State"}}
+      }
+    },
+    "State": {
+      "type": "object",
+      "required": ["id", "state", "questions"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/Text"},
+        "state": {
+          "anyOf": [
+            {"type": "string", "minLength": 1},
+            {"type": "object", "minProperties": 1},
+            {"type": "array", "minItems": 1}
+          ]
+        },
+        "questions": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "\\S"},
+          "additionalProperties": {"$ref": "#/$defs/Question"}
+        }
+      }
+    },
+    "Question": {
+      "type": "object",
+      "required": ["type", "instructions"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["boolean", "choice", "score"]},
+        "instructions": {"$ref": "#/$defs/Text"},
+        "criteria": true
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"type": {"const": "boolean"}}},
+          "then": {"properties": {"criteria": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"false": {"$ref": "#/$defs/Text"}, "true": {"$ref": "#/$defs/Text"}}
+          }}}
+        },
+        {
+          "if": {"properties": {"type": {"const": "choice"}}},
+          "then": {"required": ["criteria"], "properties": {"criteria": {
+            "type": "object",
+            "minProperties": 2,
+            "maxProperties": 255,
+            "propertyNames": {"pattern": "\\S"},
+            "additionalProperties": {"$ref": "#/$defs/Text"}
+          }}}
+        },
+        {
+          "if": {"properties": {"type": {"const": "score"}}},
+          "then": {"required": ["criteria"], "properties": {"criteria": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 10,
+            "items": {"$ref": "#/$defs/Text"}
+          }}}
+        }
+      ]
+    },
+    "Answer": {
+      "type": "object",
+      "required": ["execution", "states"],
+      "properties": {
+        "execution": {
+          "type": "object",
+          "required": ["states"],
+          "properties": {"states": {"type": "integer", "minimum": 0}}
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "answers"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string"},
+              "answers": {"type": "object", "additionalProperties": {"$ref": "#/$defs/StateAnswer"}}
+            }
+          }
+        }
+      }
+    },
+    "StateAnswer": {
+      "type": "object",
+      "required": ["type", "probabilities", "value"],
+      "properties": {
+        "type": {"enum": ["boolean", "choice", "score"]},
+        "probabilities": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}},
+        "p_true": {"type": "number"},
+        "choice": {"type": "string"},
+        "score": {"type": "number"},
+        "level": {"type": "integer"},
+        "value": true
+      },
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "required": ["error"],
+      "additionalProperties": false,
+      "properties": {"error": {"type": "string"}}
+    }
+  }
+}

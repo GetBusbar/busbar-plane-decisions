@@ -1,0 +1,37 @@
+{
+  "id": "jev-image",
+  "op": "decide",
+  "caller": {
+    "jev": {
+      "error": {"kind": "/detail/error_type", "words": "/detail/message"},
+      "whole": {
+        "path": "/v1/systemone",
+        "headers": {"TypeSafe-Danger-Zone-Images": "true"},
+        "content_type": "application/json",
+        "body": {
+          "model": "m-{upstream}",
+          "state": "photo",
+          "questions": {"red_rectangle": {"type": "box", "instructions": "Locate the red rectangle."}},
+          "assets": {"photo": {"type": "image", "format": "png", "data_base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHElEQVR4nGP4TyJgoKcGBgbsaFQDfTUQB4aDBgDAen2fpitsVAAAAABJRU5ErkJggg=="}}
+        }
+      }
+    }
+  },
+  "upstream": {
+    "jev": {
+      "whole": {
+        "route": "POST /v1/systemone",
+        "answer": {"status": 200, "body": {"model": "jev-preview", "answers": {"red_rectangle": {"type": "box", "box": {"top": 0.2, "bottom": 0.66, "left": 0.19, "right": 0.68}, "confidence": null}}, "usage": {"input_tokens": 285, "output_tokens": 20}}}
+      }
+    }
+  },
+  "facts": [
+    {"id": "model", "on": "request", "at": {"jev": "/body/model"}},
+    {"id": "state", "on": "request", "at": {"jev": "/body/state"}},
+    {"id": "questions", "on": "request", "at": {"jev": "/body/questions"}},
+    {"id": "image", "on": "request", "at": {"jev": "/body/assets"}},
+    {"id": "answers", "on": "answer", "at": {"jev": "/body/answers"}},
+    {"id": "usage", "on": "answer", "at": {"jev": "/body/usage"}}
+  ],
+  "units": {"decision": 1, "input_tokens": 285, "output_tokens": 20, "request": 1}
+}

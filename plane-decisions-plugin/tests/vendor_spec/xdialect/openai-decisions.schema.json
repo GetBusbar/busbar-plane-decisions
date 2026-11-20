@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenAI POST /v1/decisions, transcribed",
+  "description": "The members of OpenAI's API reference 'Create a decision' (vendor_spec/openai-create-decision.md, fetched 19 Nov 2026) as a JSON Schema: the request's Body Parameters and the Decision object it Returns. The reference is prose, which the harness's readers do not read, so this file transcribes it; every member rests on a pinned line named in x-rests-on (checked by plane-decisions-plugin/tests/xdialect_table.rs). The error document is OpenAI's API-wide ErrorResponse/Error from openai/openai-openapi openapi.yaml at the commit vendor_spec.rs pins (quoted there as OPENAI_ERROR_SCHEMA); that document is not vendored. A request is held at its top level and its question shapes; input content parts are held to their types.",
+  "x-rests-on": [
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `input: string or array of DecisionInputMessage"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `model: string`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `questions: array of Predicate { instructions, type, name }  or Choice { choices, instructions, type, name }  or Score { instructions, levels, type, name }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `prompt_cache_key: optional string or null`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `prompt_cache_options: optional object { mode, ttl }  or null`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `safety_identifier: optional string or null`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `choices: array of object { value, description }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `levels: array of object { label, description }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputText object { text, type, prompt_cache_breakpoint }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputImage object { image_url, type, detail, prompt_cache_breakpoint }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Decision object { answers, model, usage }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Predicate object { name, probability, type }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Choice object { choice, confidence, name, 2 more }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Score object { confidence, name, probabilities, 2 more }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `probabilities: array of object { label, probability, value }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Refusal object { name, type }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `usage: object { input_tokens, input_tokens_details, output_tokens, 2 more }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec.rs", "says": "const OPENAI_ERROR_SCHEMA: &str = r##\"    Error:"}
+  ],
+  "$defs": {
+    "DecisionRequest": {
+      "type": "object",
+      "required": ["model", "input", "questions"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "input": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"anyOf": [{"$ref": "#/$defs/InputMessage"}, {"type": "object", "required": ["type"], "properties": {"type": {"not": {"const": "message"}}}}]}}]},
+        "questions": {"type": "array", "minItems": 1, "maxItems": 400, "items": {"$ref": "#/$defs/Question"}},
+        "prompt_cache_key": {"type": ["string", "null"]},
+        "prompt_cache_options": {"type": ["object", "null"]},
+        "safety_identifier": {"type": ["string", "null"]}
+      }
+    },
+    "InputMessage": {
+      "type": "object",
+      "required": ["content", "role"],
+      "properties": {
+        "content": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#/$defs/InputPart"}}]},
+        "role": {"type": "string"},
+        "type": {"const": "message"}
+      }
+    },
+    "InputPart": {
+      "oneOf": [
+        {"type": "object", "required": ["text", "type"], "additionalProperties": false,
+         "properties": {"text": {"type": "string"}, "type": {"const": "input_text"}, "prompt_cache_breakpoint": {"type": ["object", "null"]}}},
+        {"type": "object", "required": ["image_url", "type"], "additionalProperties": false,
+         "properties": {"image_url": {"type": "string", "pattern": "^(data:|https?://)"}, "type": {"const": "input_image"},
+                        "detail": {"enum": ["low", "high", "auto", "original", null]}, "prompt_cache_breakpoint": {"type": ["object", "null"]}}},
+        {"type": "object", "required": ["data", "type"], "properties": {"type": {"const": "input_json"}}}
+      ]
+    },
+    "Instructions": {"anyOf": [{"type": "string"}, {"type": "array", "minItems": 1}]},
+    "Question": {
+      "oneOf": [
+        {"type": "object", "required": ["instructions", "type"], "additionalProperties": false,
+         "properties": {"instructions": {"$ref": "#/$defs/Instructions"}, "type": {"const": "predicate"}, "name": {"type": "string"}}},
+        {"type": "object", "required": ["choices", "instructions", "type"], "additionalProperties": false,
+         "properties": {"instructions": {"$ref": "#/$defs/Instructions"}, "type": {"const": "choice"}, "name": {"type": "string"},
+                        "choices": {"type": "array", "minItems": 2, "maxItems": 255, "items": {
+                          "type": "object", "required": ["value"], "additionalProperties": false,
+                          "properties": {"value": {"type": ["string", "boolean"]}, "description": {"type": "string"}}}}}},
+        {"type": "object", "required": ["instructions", "levels", "type"], "additionalProperties": false,
+         "properties": {"instructions": {"$ref": "#/$defs/Instructions"}, "type": {"const": "score"}, "name": {"type": "string"},
+                        "levels": {"type": "array", "minItems": 2, "maxItems": 10, "items": {
+                          "type": "object", "required": ["label"], "additionalProperties": false,
+                          "properties": {"label": {"type": "string"}, "description": {"type": "string"}}}}}}
+      ]
+    },
+    "Decision": {
+      "type": "object",
+      "required": ["answers", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "answers": {"type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/Answer"}},
+        "model": {"type": "string"},
+        "usage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "input_tokens": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+            "input_tokens_details": {"type": "object", "additionalProperties": false, "properties": {
+              "cache_write_tokens": {"type": "integer"}, "cached_tokens": {"type": "integer"}}},
+            "output_tokens": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+            "output_tokens_details": {"type": "object", "additionalProperties": false, "properties": {
+              "reasoning_tokens": {"type": "integer"}}},
+            "total_tokens": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
+          }
+        }
+      }
+    },
+    "Answer": {
+      "oneOf": [
+        {"type": "object", "required": ["probability", "type"], "additionalProperties": false,
+         "properties": {"name": {"type": ["string", "null"]}, "probability": {"type": "number"}, "type": {"const": "predicate"}}},
+        {"type": "object", "required": ["choice", "confidence", "probabilities", "type"], "additionalProperties": false,
+         "properties": {"name": {"type": ["string", "null"]}, "choice": {"type": ["string", "boolean"]}, "confidence": {"type": "number"},
+                        "type": {"const": "choice"},
+                        "probabilities": {"type": "array", "items": {"type": "object", "required": ["probability", "value"], "additionalProperties": false,
+                          "properties": {"probability": {"type": "number"}, "value": {"type": ["string", "boolean"]}}}}}},
+        {"type": "object", "required": ["confidence", "probabilities", "score", "type"], "additionalProperties": false,
+         "properties": {"name": {"type": ["string", "null"]}, "confidence": {"type": "number"}, "score": {"type": "number"},
+                        "type": {"const": "score"},
+                        "probabilities": {"type": "array", "items": {"type": "object", "required": ["label", "probability", "value"], "additionalProperties": false,
+                          "properties": {"label": {"type": "string"}, "probability": {"type": "number"}, "value": {"type": "integer"}}}}}},
+        {"type": "object", "required": ["type"], "additionalProperties": false,
+         "properties": {"name": {"type": ["string", "null"]}, "type": {"const": "refusal"}}}
+      ]
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["type", "message", "param", "code"],
+          "properties": {
+            "code": {"type": ["string", "null"]},
+            "message": {"type": "string"},
+            "param": {"type": ["string", "null"]},
+            "type": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}
