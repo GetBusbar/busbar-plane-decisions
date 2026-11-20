@@ -927,8 +927,17 @@ mod tests {
             assert!(!supported_pair(tail::DIALECT_GEMINI, legacy));
             assert!(supported_pair(legacy, legacy));
         }
-        assert!(supported_pair(tail::DIALECT_JEV, tail::DIALECT_NANOJEV));
-        assert!(supported_pair(tail::DIALECT_NANOJEV, tail::DIALECT_JEV));
+    }
+
+    /// A legacy ingress reaches only a member of its own dialect (card XD-3, design flag 6): the
+    /// plane relays its body with only `model` spliced, and a jev body (TypeSafe OpenAPI 0.2.0
+    /// `SystemOneRequest`, `{model, state, questions}`) is no NanoJev request (NanoJev d087a108
+    /// `validate_request`: exactly `{"states": [...]}`), nor the other way round. The pair is
+    /// declined, nothing is dialled, and the caller reads 400 in its own envelope.
+    #[test]
+    fn a_legacy_ingress_reaches_no_member_of_the_other_legacy_dialect() {
+        assert!(!supported_pair(tail::DIALECT_JEV, tail::DIALECT_NANOJEV));
+        assert!(!supported_pair(tail::DIALECT_NANOJEV, tail::DIALECT_JEV));
     }
 
     /// The OpenAI Decisions wire (route 4) reaches an `openai-decisions` member (relayed) as it
