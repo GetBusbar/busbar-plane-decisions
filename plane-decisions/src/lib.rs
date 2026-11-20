@@ -179,7 +179,7 @@ mod classify_contract;
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
 
-/// The describe states no outbound credential presentation (PL-I-10).
+/// The describe states the outbound credential presentation of each dialect (DEC-AUTHSTYLE).
 #[cfg(test)]
 #[path = "tests/no_dialect_auth.rs"]
 mod no_dialect_auth;
