@@ -36,9 +36,8 @@
 //! The spec's `multipart/form-data` request (the JSON request as the first part, named `request`,
 //! then each image as its own uniquely named part) is relayed byte for byte (card CF-DECMULTI).
 //!
-//! Not covered here, and why: the spec's `GET /v1/models` is not this plane's route. Core mounts
-//! one plane per path and `/v1/models` is the model listing core already serves; this plane declares
-//! no route there (D/DECISIONS-LOG.md, cards CF-DEC and CF-DECMULTI).
+//! `GET /v1/models` (the spec's `ModelMetadataList`) is this plane's catalog route: see
+//! `models_listing.rs` (card DEC-MODELS-SHAPE).
 
 use busbar_plugin_abi::{
     plane as p,
