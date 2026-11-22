@@ -33,7 +33,8 @@ pub(crate) fn write_request(
 pub(crate) fn read_answer(far: u32, body: &[u8], reply: &[u8], bytes: &mut Vec<u8>) -> Result<()> {
     match far {
         tail::DIALECT_GEMINI => openai_decisions::read::request(body).and_then(|request| {
-            gemini_decisions::read::normalize(&request, gemini_decisions::MODEL, reply, bytes)
+            let answer = gemini_decisions::read::answer(&request, reply)?;
+            openai_decisions::write::answer(&request, &answer, bytes)
         }),
         _ => Err("the member's dialect relays its answer as it is"),
     }
