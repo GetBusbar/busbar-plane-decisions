@@ -12,6 +12,26 @@ pub(crate) mod openai_decisions;
 use crate::driven::tail;
 use crate::ir::classify;
 use crate::ir::decision::Result;
+use crate::ir::usage::Usage;
+
+/// A caller's request sent as a form: the JSON request is one part of it, the rest relayed as
+/// sent. Only the `jev` dialect has one ([`read_form`]).
+pub(crate) use jev::form::{Form, REWRITE_SPLITS};
+
+/// The form a caller's request of the `ingress` dialect is sent in ([`Form`]), read from its
+/// document types (`types`) and its `body`: `Ok(None)` where the request is the JSON document
+/// itself (a dialect with no form, or a request that is none), else the reason the plane refuses
+/// it (a 422: a form the plane cannot read as the far end would).
+pub(crate) fn read_form<'t>(
+    ingress: u32,
+    types: impl Iterator<Item = &'t [u8]>,
+    body: &[u8],
+) -> core::result::Result<Option<Form>, &'static str> {
+    match ingress {
+        tail::DIALECT_JEV => jev::form::read(types, body),
+        _ => Ok(None),
+    }
+}
 
 /// The far end's request for an attempt at a member of the `target` dialect, in `bytes`: `None`
 /// where the attempt relays the caller's bytes as they are; else the caller's typed-question
@@ -39,6 +59,17 @@ pub(crate) fn read_answer(far: u32, body: &[u8], reply: &[u8], bytes: &mut Vec<u
             gemini_decisions::read::normalize(&request, gemini_decisions::MODEL, reply, bytes)
         }),
         _ => Err("the member's dialect relays its answer as it is"),
+    }
+}
+
+/// Where an answer of a member of the `far` dialect states what it bills; a dialect this plane
+/// does not name is read as System One's.
+pub(crate) const fn usage(far: u32) -> &'static Usage {
+    match far {
+        tail::DIALECT_NANOJEV => &nanojev::USAGE,
+        tail::DIALECT_GEMINI => &gemini_decisions::USAGE,
+        tail::DIALECT_OPENAI => &openai_decisions::USAGE,
+        _ => &jev::USAGE,
     }
 }
 

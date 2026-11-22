@@ -26,7 +26,6 @@ use crate::driven::{
     self, tail, At, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage,
 };
 use crate::ir::{classify, decision};
-use crate::multipart;
 use crate::ops;
 use crate::settings;
 
@@ -74,7 +73,7 @@ pub struct Session {
     body: Vec<u8>,
     /// Jev's `multipart/form-data` request: the caller's document type and where the JSON request
     /// part sits in `body`. `None`: `body` is the JSON request itself.
-    form: Option<multipart::Form>,
+    form: Option<crate::dialect::Form>,
     /// The top-level `model` the caller named, as the one read of the body found it.
     named: Option<ModelRead>,
     /// Where that `model`'s value sits in `body`: the place an attempt splices the member's model.
@@ -247,17 +246,18 @@ impl Plane for Decisions {
             dialect,
             ..Session::default()
         };
-        // Jev's decision call also takes the spec's form: the JSON request is its first part, and
-        // is what the rest of this read judges. A form the plane cannot read as the far end would
-        // is a body the spec does not admit: 422, before anything is forwarded.
-        if op == ops::OP_SYSTEMONE {
+        // A dialect's decision call may also take its spec's form: the JSON request is one part,
+        // and is what the rest of this read judges. A form the plane cannot read as the far end
+        // would is a body the spec does not admit: 422, before anything is forwarded. Busbar's
+        // own classify contract is no dialect's and takes none.
+        if op != ops::OP_CLASSIFY {
             let types = req
                 .headers
                 .get()
                 .iter()
                 .filter(|pair| pair.name.get().eq_ignore_ascii_case(FIELD_CONTENT_TYPE))
                 .map(|pair| pair.value.get());
-            match multipart::read(types, whole) {
+            match crate::dialect::read_form(dialect, types, whole) {
                 Ok(form) => session.form = form,
                 Err(why) => {
                     respond_local(out, dialect, 422, why)?;
@@ -501,7 +501,7 @@ impl Plane for Decisions {
                         if !form.replace_request(&mut s.body, &scratch.out) {
                             return Err(Fail::refused_because(
                                 refused::R_INVALID,
-                                multipart::REWRITE_SPLITS,
+                                crate::dialect::REWRITE_SPLITS,
                             ));
                         }
                         form.request.start

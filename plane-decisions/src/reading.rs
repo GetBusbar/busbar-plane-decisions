@@ -5,10 +5,8 @@
 //! reports, the request fee) and whether it is a success. One streaming pass over the pieces, in any
 //! split, keeping nothing of the document ([`FarEndReading`]).
 
-use crate::codec::{
-    PTR_EXECUTION_STATES, PTR_USAGE_INPUT_TOKENS, PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS,
-};
 use crate::driven::tail;
+use crate::ir::usage::Usage;
 
 /// A non-negative decimal count, held exactly as micro-units (millionths of a unit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,66 +87,6 @@ enum Slot {
     Count(usize),
 }
 
-/// Where a dialect's answer states its counts: the top-level member holding them, and the members
-/// under it, `(name, pointer)`, in [`Counts`]' order (decision, input tokens, output tokens).
-struct Usage {
-    parent: &'static [u8],
-    counted: &'static [(&'static [u8], &'static str)],
-    /// The decision count is required: a success with none bills the plane's floor and raises
-    /// 5029 ([`UnreadableUsage`]).
-    required: bool,
-    /// The native-token rule ([`integer_tokens`]): only the input and output tokens bill, each only
-    /// as an exact non-negative integer; no decision count, no request fee and no floor.
-    native: bool,
-}
-
-/// Each dialect's [`Usage`], in [`tail::DIALECTS`]' order: `jev` reads `/usage/units` (one decision
-/// when absent) and its tokens; `nanojev` reads the upstream's own billing unit,
-/// `/execution/states`, and a success with no count bills the plane's floor and raises 5029.
-/// `gemini-decisions` and `openai-decisions` bill native tokens; the first count of each (its
-/// total) bills nothing.
-const USAGE: [Usage; 4] = [
-    Usage {
-        parent: b"usage",
-        counted: &[
-            (b"units", PTR_USAGE_UNITS),
-            (b"input_tokens", PTR_USAGE_INPUT_TOKENS),
-            (b"output_tokens", PTR_USAGE_OUTPUT_TOKENS),
-        ],
-        required: false,
-        native: false,
-    },
-    Usage {
-        parent: b"execution",
-        counted: &[(b"states", PTR_EXECUTION_STATES)],
-        required: true,
-        native: false,
-    },
-    Usage {
-        parent: b"usage",
-        counted: &[
-            (b"total_tokens", "/usage/total_tokens"),
-            (b"total_input_tokens", "/usage/total_input_tokens"),
-            (b"total_output_tokens", "/usage/total_output_tokens"),
-        ],
-        required: true,
-        native: true,
-    },
-    Usage {
-        parent: b"usage",
-        counted: &[
-            (b"total_tokens", "/usage/total_tokens"),
-            (b"input_tokens", PTR_USAGE_INPUT_TOKENS),
-            (b"output_tokens", PTR_USAGE_OUTPUT_TOKENS),
-        ],
-        required: false,
-        native: true,
-    },
-];
-
-// Every dialect has its usage row: a dialect added without one fails to build.
-const _: () = assert!(USAGE.len() == tail::DIALECTS.len());
-
 /// The longest member name compared ("output_tokens"), with room.
 const KEY_CAP: usize = 24;
 /// What a member name's escape that names no ASCII character decodes to in the name read: a byte
@@ -194,7 +132,8 @@ pub struct FarEndReading {
     pub(crate) error: Option<bool>,
     /// The counts, in the dialect's [`Usage::counted`] order.
     pub(crate) members: [Member; 3],
-    /// The dialect the answer is in ([`USAGE`]'s index).
+    /// The dialect the answer is in: its [`Usage`] is read through the registry
+    /// ([`crate::dialect::usage`]).
     dialect: u32,
     /// The answer's first significant byte was read, and it opened an object: an answer whose
     /// top-level value is no object states no usage a reading can find.
@@ -214,7 +153,7 @@ impl FarEndReading {
 
     /// The dialect's [`Usage`].
     fn usage(&self) -> &'static Usage {
-        USAGE.get(self.dialect as usize).unwrap_or(&USAGE[0])
+        crate::dialect::usage(self.dialect)
     }
 
     /// Read one far-end piece (relayed to the caller as it is, by the door), as far as the reading
@@ -486,20 +425,21 @@ impl FarEndReading {
         let (_, members) = self.settled();
         let usage = self.usage();
         if usage.native {
-            // Google's total is judged with its tokens; OpenAI's total bills nothing and is not.
-            let gemini = self.dialect == tail::DIALECT_GEMINI;
-            for (index, value) in members.iter().enumerate().skip(usize::from(!gemini)) {
+            // A total is judged with its tokens where the far end bills input tokens alone; else
+            // it bills nothing and is not.
+            let input_only = usage.input_only;
+            for (index, value) in members.iter().enumerate().skip(usize::from(!input_only)) {
                 if !matches!(value, Member::Integer(_)) {
                     return Err(UnreadableUsage(usage.counted[index].1));
                 }
             }
-            if gemini && !matches!(members[2], Member::Integer(0)) {
+            if input_only && !matches!(members[2], Member::Integer(0)) {
                 return Err(UnreadableUsage(usage.counted[2].1));
             }
-            if gemini && members[0] != members[1] {
+            if input_only && members[0] != members[1] {
                 return Err(UnreadableUsage(usage.counted[0].1));
             }
-            return Ok(integer_tokens(members, self.dialect));
+            return Ok(integer_tokens(members, usage));
         }
         if !self.root_object {
             return Err(UnreadableUsage(usage.counted[0].1));
@@ -525,11 +465,12 @@ impl FarEndReading {
             return [None; 4];
         }
         let (_, members) = self.settled();
-        if self.usage().native {
-            return integer_tokens(members, self.dialect);
+        let usage = self.usage();
+        if usage.native {
+            return integer_tokens(members, usage);
         }
         let mut whole = [None; 3];
-        for (i, _) in self.usage().counted.iter().enumerate() {
+        for (i, _) in usage.counted.iter().enumerate() {
             whole[i] = match members[i] {
                 Member::Exact(n) => Some(n),
                 Member::Absent | Member::Unreadable | Member::Integer(_) => None,
@@ -553,7 +494,7 @@ impl FarEndReading {
         }
 
         if self.usage().native {
-            return integer_tokens(self.members, self.dialect);
+            return integer_tokens(self.members, self.usage());
         }
         let reported = |class: u32, member: Member| match member {
             Member::Exact(amount) => Some(reported(class, amount)),
@@ -586,9 +527,10 @@ impl FarEndReading {
     }
 }
 
-/// Factual native token counts: no decision floor or provider request fee. Google bills no output
-/// tokens, so only its stated zero settles; OpenAI's output tokens settle as reported.
-fn integer_tokens(members: [Member; 3], dialect: u32) -> Counts {
+/// Factual native token counts: no decision floor or provider request fee. A far end that bills
+/// input tokens alone ([`Usage::input_only`]) bills no output tokens, so only its stated zero
+/// settles; any other far end's output tokens settle as reported.
+fn integer_tokens(members: [Member; 3], usage: &Usage) -> Counts {
     let input = match members[1] {
         Member::Integer(amount) => Some(Units {
             class: tail::CLASS_INPUT_TOKENS_INDEX,
@@ -598,7 +540,7 @@ fn integer_tokens(members: [Member; 3], dialect: u32) -> Counts {
         _ => None,
     };
     let output = match members[2] {
-        Member::Integer(amount) if amount == 0 || dialect != tail::DIALECT_GEMINI => Some(Units {
+        Member::Integer(amount) if amount == 0 || !usage.input_only => Some(Units {
             class: tail::CLASS_OUTPUT_TOKENS_INDEX,
             source: Source::Reported,
             amount,
