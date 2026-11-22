@@ -25,7 +25,7 @@ use busbar_plugin_abi::{
 use busbar_plugin_test::spec::{Case, Expect, Table};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
-use sonic_rs::{JsonValueTrait, Value};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The plane's caller routes, as the table names them (the same rows as `xdialect_table.rs`).
 const CALLERS: &[(&str, u32, &str, &str)] = &[
