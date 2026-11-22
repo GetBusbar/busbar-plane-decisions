@@ -6,7 +6,7 @@
 # OpenAI's wire). Upstreams: the plane's four dialects. A dialect a DD-* card adds is one more
 # column of every caller and, where it has a route, one more caller: xdialect_table.rs fails until
 # each new pair is a row.
-# The billing row (case billing) is held red for the owner's ruling (design flag 5, PS-9).
+# The billing row (case billing) asserts each upstream's exact billed classes (owner ruling D330, closing design flag 5, PS-9).
 caller	upstream	op	mode	case	expect	refusal	audit
 jev	jev	decide	whole	jev-predicate	served	-	-
 jev	jev	decide	whole	jev-choice	served	-	-

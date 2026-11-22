@@ -35,5 +35,5 @@
     {"id": "answers", "on": "answer", "at": {"gemini-decisions": "/body/answers", "openai-decisions": "/body/answers"}, "value": {"openai-decisions": [{"name": "damaged", "type": "predicate", "probability": 0.97}]}}
   ],
   "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
-  "units": {"output_tokens": 0}
+  "units": {}
 }
