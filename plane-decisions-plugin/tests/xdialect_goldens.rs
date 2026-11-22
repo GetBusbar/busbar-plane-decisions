@@ -25,7 +25,7 @@ use busbar_plugin_abi::{
 use busbar_plugin_test::spec::{Case, Expect, Table};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
-use sonic_rs::{JsonValueTrait, Value};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The plane's caller routes, as the table names them (the same rows as `xdialect_table.rs`).
 const CALLERS: &[(&str, u32, &str, &str)] = &[
@@ -78,7 +78,7 @@ fn drive(caller: &str, upstream: &str, case: &Case) -> Vec<String> {
     if let Some(content_type) = whole.get("content_type").and_then(JsonValueTrait::as_str) {
         names.push(("content-type".to_owned(), content_type.to_owned()));
     }
-    if let Some(headers) = whole.get("headers").and_then(|headers| headers.as_object()) {
+    if let Some(headers) = whole.get("headers").and_then(JsonContainerTrait::as_object) {
         for (name, value) in headers.iter() {
             let value = value.as_str().expect("a caller header is a string");
             names.push((name.to_owned(), value.to_owned()));
