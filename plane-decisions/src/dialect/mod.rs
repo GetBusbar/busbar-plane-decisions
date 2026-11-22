@@ -33,6 +33,55 @@ pub(crate) fn read_form<'t>(
     }
 }
 
+/// Why a request of one legacy dialect reaches no member of the other: jev and nanojev are
+/// customer dialects with no published mapping between them, and the plane invents none.
+const NO_LEGACY_MAPPING: &str = "jev and nanojev have no published mapping between them";
+
+/// Why a legacy request reaches no typed-question member: the legacy keyed ingress keeps its
+/// preselection jev admission estimate, so a member of another dialect waits for the host to
+/// select an admission estimate per profile (a host change, not the plane's).
+const LEGACY_ADMISSION: &str = "a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile";
+
+/// Why an OpenAI Decisions request reaches no legacy member: no published mapping renders the
+/// decision IR as a System One or a NanoJev request, and the plane invents none.
+const NO_LEGACY_WRITER: &str =
+    "an OpenAI Decisions request has no published mapping to a legacy Decisions dialect";
+
+/// Why the classify contract reaches no Gemini member: no writer renders it as a native request.
+const NO_CLASSIFY_WRITER: &str = "the classify contract has no gemini-decisions request writer";
+
+/// Whether a request that arrived on the `ingress` dialect is represented to a member of the
+/// `target` dialect, else the reason the caller's 400 names. The OpenAI Decisions wire (route 4,
+/// tagged `gemini-decisions`) is relayed to an `openai-decisions` member and read into the
+/// decision IR for Gemini's writer ([`write_request`]); a legacy request is relayed, `model`
+/// alone spliced, to a member of its own dialect. Every other pair is refused: the pair table
+/// `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv` states each reason.
+pub(crate) const fn reaches(ingress: u32, target: u32) -> Result<()> {
+    match (ingress, target) {
+        (
+            tail::DIALECT_GEMINI | tail::DIALECT_OPENAI,
+            tail::DIALECT_GEMINI | tail::DIALECT_OPENAI,
+        )
+        | (tail::DIALECT_JEV, tail::DIALECT_JEV)
+        | (tail::DIALECT_NANOJEV, tail::DIALECT_NANOJEV) => Ok(()),
+        (tail::DIALECT_GEMINI | tail::DIALECT_OPENAI, _) => Err(NO_LEGACY_WRITER),
+        (tail::DIALECT_JEV, tail::DIALECT_NANOJEV) | (tail::DIALECT_NANOJEV, tail::DIALECT_JEV) => {
+            Err(NO_LEGACY_MAPPING)
+        }
+        _ => Err(LEGACY_ADMISSION),
+    }
+}
+
+/// Whether the classify contract is represented to a member of the `target` dialect: the
+/// dialects whose writer renders it ([`classify_request`]) and whose reader reads the answer
+/// ([`classify_answer`]), else the reason the caller's 400 names.
+pub(crate) const fn classify_reaches(target: u32) -> Result<()> {
+    match target {
+        tail::DIALECT_JEV | tail::DIALECT_NANOJEV | tail::DIALECT_OPENAI => Ok(()),
+        _ => Err(NO_CLASSIFY_WRITER),
+    }
+}
+
 /// The far end's request for an attempt at a member of the `target` dialect, in `bytes`: `None`
 /// where the attempt relays the caller's bytes as they are; else the caller's typed-question
 /// `body` read into the IR and rendered for `model`, or the reason it cannot be.
@@ -107,3 +156,7 @@ pub(crate) fn classify_answer(
 #[cfg(test)]
 #[path = "../tests/gemini.rs"]
 mod pair_tests;
+
+#[cfg(test)]
+#[path = "../tests/reaches.rs"]
+mod reaches_tests;

@@ -46,7 +46,14 @@ Which endpoint reaches which model's dialect:
 | `POST /busbar/decisions/v1/classify` | translated | translated | refused | translated |
 | `POST /v1/decisions` | refused | refused | translated | relayed |
 
-A refused pair is not sent: the model is passed over, and when no model is left the caller reads 400 `unsupported Decisions ingress and target profile` in the endpoint's own error document, with nothing billed. A `jev` body is not a NanoJev request and the plane translates neither way, so `/v1/systemone` never reaches a `nanojev` model, nor `/api/evaluate` a `jev` one. The table every pair is proven against is `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
+A refused pair is not sent: the model is passed over, and when no model is left the caller reads 400 in the endpoint's own error document, with nothing billed, naming why the pair is refused:
+
+- `/v1/systemone` to a `nanojev` model, `/api/evaluate` to a `jev` one: `jev and nanojev have no published mapping between them`. A `jev` body is not a NanoJev request and the plane invents no translation either way.
+- `/v1/systemone` or `/api/evaluate` to a `gemini-decisions` or `openai-decisions` model: `a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile`.
+- `/v1/decisions` to a `jev` or `nanojev` model: `an OpenAI Decisions request has no published mapping to a legacy Decisions dialect`.
+- The classify route to a `gemini-decisions` model: `the classify contract has no gemini-decisions request writer`.
+
+The table every pair is proven against is `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
 
 ## Configure a model
 
