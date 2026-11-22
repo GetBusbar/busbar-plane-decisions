@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! BYTE GOLDENS OF THE SERVED PAIRS (card DECISIONS-IR; review 21 Nov: "CI-recorded byte goldens of
+//! the served cells before any move"). Every served row of `xdialect/cells.tsv` is driven through the
+//! safe test host as the engine's runner drives it on the real binary: the caller's request, the
+//! attempt at a member of the row's upstream dialect, the scripted far-end answer. What the far end
+//! is sent (method, path, headers, body) and what the caller is answered (status, headers, body,
+//! billed usage) is held byte for byte in `xdialect/goldens.tsv`, so moving the plane onto its IR
+//! (core <> IR <> dialects) is proven to change no byte on any served pair.
+//!
+//! The goldens were recorded by CI on the code before the move: when the file is missing or differs,
+//! the test writes what it saw to `$CARGO_TARGET_TMPDIR/xdialect-goldens.tsv` and prints it whole
+//! between `--- goldens ---` markers. A change that is meant to move bytes (a card that changes a
+//! served pair) records the new lines and says why in its notes.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use busbar_plugin_abi::{
+    plane as p,
+    records::{tag, Reply, U32Rec, Writer},
+    types::{Bytes, Pair, Str},
+};
+use busbar_plugin_test::spec::{Case, Expect, Table};
+use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
+use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
+use sonic_rs::{JsonValueTrait, Value};
+
+/// The plane's caller routes, as the table names them (the same rows as `xdialect_table.rs`).
+const CALLERS: &[(&str, u32, &str, &str)] = &[
+    ("jev", 1, "/v1/systemone", "decide"),
+    ("nanojev", 2, "/api/evaluate", "decide"),
+    ("classify", 3, "/busbar/decisions/v1/classify", "classify"),
+    ("openai-decisions", 4, "/v1/decisions", "decide"),
+];
+
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vendor_spec/xdialect")
+}
+
+/// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.model`).
+fn member_model(dialect: &str) -> String {
+    if dialect == "gemini-decisions" {
+        "gemini-decision-1".to_owned()
+    } else {
+        format!("m-{dialect}")
+    }
+}
+
+/// A spelling with the cell's dialects written in for `{upstream}` and `{caller}`.
+fn expanded(value: &Value, caller: &str, upstream: &str) -> Value {
+    let text = sonic_rs::to_string(value).expect("a spelling serializes");
+    let text = text
+        .replace("{upstream}", upstream)
+        .replace("{caller}", caller);
+    sonic_rs::from_str(&text).expect("an expanded spelling is JSON")
+}
+
+/// Bytes as one TSV-safe field: printable ASCII as it is, everything else escaped.
+fn field(bytes: &[u8]) -> String {
+    bytes.escape_ascii().to_string()
+}
+
+/// One served row, driven whole: the lines of its golden.
+fn drive(caller: &str, upstream: &str, case: &Case) -> Vec<String> {
+    let (_, route, path, _) = CALLERS
+        .iter()
+        .find(|(c, ..)| *c == caller)
+        .expect("every row's caller is a route (xdialect_table.rs)");
+    let spelling = expanded(&case.caller[caller], caller, upstream);
+    let whole = &spelling["whole"];
+    let body = whole
+        .get("body")
+        .map(|b| sonic_rs::to_vec(b).expect("a body serializes"))
+        .unwrap_or_default();
+    let mut names: Vec<(String, String)> = Vec::new();
+    if let Some(content_type) = whole.get("content_type").and_then(JsonValueTrait::as_str) {
+        names.push(("content-type".to_owned(), content_type.to_owned()));
+    }
+    if let Some(headers) = whole.get("headers").and_then(JsonValueTrait::as_object) {
+        for (name, value) in headers.iter() {
+            let value = value.as_str().expect("a caller header is a string");
+            names.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    let headers: Vec<Pair<'_>> = names
+        .iter()
+        .map(|(name, value)| Pair {
+            name: Str::new(name),
+            value: Bytes::new(value.as_bytes()),
+        })
+        .collect();
+    let answer = expanded(
+        &case.upstream[upstream]["whole"]["answer"],
+        caller,
+        upstream,
+    );
+    let status = answer
+        .get("status")
+        .and_then(JsonValueTrait::as_u64)
+        .and_then(|s| u32::try_from(s).ok())
+        .expect("a served row scripts the far end's status");
+    let answer_body = answer
+        .get("body")
+        .map(|b| sonic_rs::to_vec(b).expect("an answer serializes"))
+        .unwrap_or_default();
+
+    let mut lines = vec![format!("cell\t{caller}\t{upstream}\t{}", case.id)];
+    // One host per row, as the runner gives each row its own unit.
+    let harness = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new())
+        .expect("the plane admits");
+    let port = harness
+        .open_plane("xdialect-goldens", b"{}")
+        .expect("the plane opens");
+    let request = PlaneIn {
+        route: *route,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path,
+        query: "",
+        headers: &headers,
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let mut down = Vec::new();
+    let mut session = port
+        .request(&request, &body, &mut |out| take(&mut down, out))
+        .expect("the request is taken");
+    let model = member_model(upstream);
+    let target = TargetIn {
+        attempt: 1,
+        flags: 0,
+        dialect: upstream,
+        model: &model,
+        base_path: "",
+        upstream: "http://127.0.0.1:9",
+        provider: "xdialect-goldens",
+        params: &[],
+        admission: &[],
+    };
+    let mut up_body = Vec::new();
+    port.upstream(&mut session, &target, &mut |out| match out {
+        PlaneOut::UpMethod(value) => lines.push(format!("up\tmethod\t{value}")),
+        PlaneOut::UpPath(value) => lines.push(format!("up\tpath\t{value}")),
+        PlaneOut::UpBody(value) => up_body.extend_from_slice(value),
+        PlaneOut::Header(name, value) => {
+            lines.push(format!("up\theader\t{name}\t{}", field(value)));
+        }
+        PlaneOut::Attempt { verdict, .. } => lines.push(format!("up\tverdict\t{verdict}")),
+        _ => {}
+    })
+    .expect("the attempt is written");
+    lines.push(format!("up\tbody\t{}", field(&up_body)));
+    let mut head = Reply::new();
+    head.put_pod(
+        tag::H_STATUS,
+        &U32Rec {
+            value: status,
+            _r: 0,
+        },
+    )
+    .expect("a status");
+    head.put_pair(tag::PAIR, "content-type", b"application/json")
+        .expect("a document type");
+    let none: &[u8] = &[];
+    let pieces = [
+        (p::P_HEAD, head.as_bytes()),
+        (p::P_BODY, answer_body.as_slice()),
+        (p::P_END, none),
+    ];
+    for (flags, bytes) in pieces {
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            flags,
+            bytes,
+            &mut |out| {
+                take(&mut down, out);
+            },
+        )
+        .expect("the far end's answer is read");
+    }
+    port.end(session, &mut |out| take(&mut down, out))
+        .expect("the request ends");
+    lines.extend(down);
+    lines
+}
+
+/// What the caller is answered, the unit bills and the plane audits, one line each; the body whole
+/// on one line.
+fn take(down: &mut Vec<String>, out: PlaneOut<'_>) {
+    match out {
+        PlaneOut::Respond { status } => down.push(format!("down\tstatus\t{status}")),
+        PlaneOut::Header(name, value) => {
+            down.push(format!("down\theader\t{name}\t{}", field(value)));
+        }
+        PlaneOut::Body(piece) => match down.last_mut() {
+            Some(last) if last.starts_with("down\tbody\t") => {
+                last.push_str(&field(piece));
+            }
+            _ => down.push(format!("down\tbody\t{}", field(piece))),
+        },
+        PlaneOut::Usage {
+            class,
+            amount,
+            scale,
+            source,
+        } => down.push(format!("down\tusage\t{class}\t{amount}\t{scale}\t{source}")),
+        PlaneOut::Audit {
+            verdict,
+            action,
+            resource,
+        } => down.push(format!(
+            "down\taudit\t{verdict}\t{action}\t{}",
+            field(resource.as_bytes())
+        )),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_served_pair_is_byte_for_byte_its_golden() {
+    let table = Table::load(&dir()).unwrap_or_else(|why| panic!("the table is refused:\n{why}"));
+    let mut seen = String::new();
+    let mut served = 0usize;
+    let served_cells = table
+        .cells
+        .iter()
+        .filter(|cell| !matches!(cell.expect, Expect::Refused(_)));
+    for cell in served_cells {
+        served += 1;
+        let case = &table.cases[&cell.case];
+        for line in drive(&cell.caller, &cell.upstream, case) {
+            writeln!(seen, "{line}").expect("a string takes a line");
+        }
+    }
+    assert!(served > 0, "the table serves no pair");
+    let golden_path = dir().join("goldens.tsv");
+    let golden = std::fs::read_to_string(&golden_path).unwrap_or_default();
+    if golden != seen {
+        let recorded = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xdialect-goldens.tsv");
+        std::fs::write(&recorded, &seen).expect("the recording is written");
+        let first = golden
+            .lines()
+            .zip(seen.lines())
+            .enumerate()
+            .find(|(_, (want, got))| want != got)
+            .map_or_else(
+                || "one side is longer".to_owned(),
+                |(n, (want, got))| format!("line {}:\n  golden: {want}\n  seen:   {got}", n + 1),
+            );
+        panic!(
+            "{} served rows differ from {} (or it is missing); first difference at {first}\n\
+             recorded at {}\n--- goldens ---\n{seen}--- end goldens ---",
+            served,
+            golden_path.display(),
+            recorded.display()
+        );
+    }
+}

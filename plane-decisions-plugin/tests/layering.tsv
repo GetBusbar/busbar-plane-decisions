@@ -1,0 +1,14 @@
+# Known layering violations of the decisions plane (tests/layering.rs): a file of the core or the IR
+# (plane-decisions/src, outside src/dialect/ and test code) and how many identifiers or string
+# literals in it name a dialect today. The list only shrinks: each move of dialect code into
+# src/dialect/<dialect>/ (reached through the registry src/dialect/mod.rs) lowers or removes a row.
+# Recorded on dev 189e0f7 before any move (card DECISIONS-IR part 1).
+classification.rs	24
+codec/decisions.rs	2
+codec/gemini.rs	5
+codec/mod.rs	4
+driven.rs	23
+ops.rs	4
+plane.rs	53
+reading.rs	7
+settings.rs	1
