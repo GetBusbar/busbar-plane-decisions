@@ -29,6 +29,6 @@
     {"id": "label", "on": "answer", "at": {"nanojev": "/body/states/0/answers/complexity/choice", "classify": "/body/label"}},
     {"id": "probabilities", "on": "answer", "at": {"nanojev": "/body/states/0/answers/complexity/probabilities", "classify": "/body/probabilities"}}
   ],
-  "set": {"nanojev": [{"at": "/body/states/0/id", "value": "complexity", "why": "the classify adapter names its one state complexity (plane-decisions/src/classification.rs provider_body)"}]},
+  "set": {"nanojev": [{"at": "/body/states/0/id", "value": "complexity", "why": "the classify adapter names its one state complexity (plane-decisions/src/dialect/nanojev/write.rs classification)"}]},
   "units": {"decision": 1, "request": 1}
 }

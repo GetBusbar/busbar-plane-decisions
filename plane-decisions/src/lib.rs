@@ -31,7 +31,6 @@
         clippy::allow_attributes_without_reason
     )
 )]
-mod classification;
 // The words and records of rare events, out of line and not on a request's way.
 mod cold;
 // busbar:request-path

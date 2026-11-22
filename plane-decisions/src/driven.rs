@@ -15,7 +15,7 @@ pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 
 /// The plane's static facts, as data.
 pub mod tail {
-    use crate::{classification, ops};
+    use crate::{ir::classify, ops};
 
     /// The dialects this plane speaks, in index order: `jev` ([`DIALECT_JEV`]), `nanojev`
     /// ([`DIALECT_NANOJEV`]), `gemini-decisions` ([`DIALECT_GEMINI`]) and `openai-decisions`
@@ -84,7 +84,7 @@ pub mod tail {
     pub const ROUTES: &[(u32, &str, u32, &str)] = &[
         (1, ops::PATH_SYSTEMONE, DIALECT_JEV, ops::OP_SYSTEMONE),
         (2, ops::PATH_EVALUATE, DIALECT_NANOJEV, ops::OP_EVALUATE),
-        (3, classification::PATH, DIALECT_JEV, ops::OP_CLASSIFY),
+        (3, classify::PATH, DIALECT_JEV, ops::OP_CLASSIFY),
         (4, ops::PATH_DECISIONS, DIALECT_GEMINI, ops::OP_DECISIONS),
     ];
 

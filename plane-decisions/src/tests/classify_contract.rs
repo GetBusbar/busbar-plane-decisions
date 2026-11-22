@@ -1,8 +1,9 @@
 //! The classify contract the site promises (`/busbar/decisions/v1/classify`): 2 to 32 tiers, a
 //! checked answer, and the units a success bills. Every refusal sits beside its accepted neighbour.
 //! The plane's docs state no probability-sum tolerance, so only structural checks are asserted.
-use crate::classification::{Request, PATH};
+use crate::dialect::{classify_answer, classify_request};
 use crate::driven::tail;
+use crate::ir::classify::{Request, PATH};
 use crate::reading::{FarEndReading, Source, Units};
 
 fn body(tiers: &[String]) -> Vec<u8> {
@@ -27,8 +28,7 @@ fn request(n: usize) -> Result<Request, &'static str> {
 
 fn normalize(r: &Request, answer: &str) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
-    r.normalize(answer.as_bytes(), tail::DIALECT_JEV, &mut out)
-        .map(|()| out)
+    classify_answer(tail::DIALECT_JEV, r, answer.as_bytes(), &mut out).map(|()| out)
 }
 
 fn answer(choice: &str, probabilities: &str) -> String {
@@ -173,8 +173,7 @@ const PUBLISHED_PROBABILITIES: &str =
 
 fn normalize_openai(r: &Request, answer: &str) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
-    r.normalize(answer.as_bytes(), tail::DIALECT_OPENAI, &mut out)
-        .map(|()| out)
+    classify_answer(tail::DIALECT_OPENAI, r, answer.as_bytes(), &mut out).map(|()| out)
 }
 
 #[test]
@@ -193,7 +192,7 @@ fn openai_request_is_input_messages_and_one_choice_question() {
     )
     .unwrap();
     let mut out = Vec::new();
-    r.provider_body(tail::DIALECT_OPENAI, Some("gpt-6-luna"), &mut out);
+    classify_request(tail::DIALECT_OPENAI, &r, Some("gpt-6-luna"), &mut out);
     let instructions = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
     let expected = format!(
         r#"{{"input":[{{"content":"hello","role":"assistant","type":"message"}},{{"content":"hi","role":"user","type":"message"}}],"model":"gpt-6-luna","questions":[{{"choices":[{{"description":"{{\"description\":\"d\",\"examples\":[]}}","value":"t00"}},{{"description":"{{\"description\":\"e\",\"examples\":[]}}","value":"t01"}}],"instructions":"{instructions}","name":"complexity","type":"choice"}}]}}"#
@@ -201,7 +200,7 @@ fn openai_request_is_input_messages_and_one_choice_question() {
     assert_eq!(String::from_utf8(out).unwrap(), expected);
     // Without an upstream model the caller's own is sent.
     let mut caller = Vec::new();
-    r.provider_body(tail::DIALECT_OPENAI, None, &mut caller);
+    classify_request(tail::DIALECT_OPENAI, &r, None, &mut caller);
     assert!(String::from_utf8(caller)
         .unwrap()
         .contains(r#""model":"classifier""#));
@@ -214,7 +213,7 @@ fn openai_tiers_fit_the_published_choice_bounds() {
     for n in [2, 32] {
         let r = request(n).unwrap();
         let mut out = Vec::new();
-        r.provider_body(tail::DIALECT_OPENAI, None, &mut out);
+        classify_request(tail::DIALECT_OPENAI, &r, None, &mut out);
         use sonic_rs::JsonContainerTrait;
         let sent: sonic_rs::Value = sonic_rs::from_slice(&out).unwrap();
         let choices = sent["questions"][0]["choices"].as_array().unwrap().len();

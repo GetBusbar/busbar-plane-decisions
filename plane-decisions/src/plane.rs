@@ -19,14 +19,13 @@ use busbar_plugin_abi::records::{tag as rtag, Out, Records, U32Rec, Writer};
 use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_abi::Plane;
 
-use crate::classification;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
 use crate::doc;
 use crate::driven::{
     self, tail, At, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage,
 };
-use crate::ir::decision;
+use crate::ir::{classify, decision};
 use crate::multipart;
 use crate::ops;
 use crate::settings;
@@ -70,7 +69,7 @@ pub struct Session {
     /// The route's dialect ([`tail::DIALECTS`] index): the envelope of this plane's own refusals.
     dialect: u32,
     /// The classification request, on the classification route.
-    classification: Option<classification::Request>,
+    classification: Option<classify::Request>,
     /// The request body, as the caller sent it (or as a hook's rewrite left it).
     body: Vec<u8>,
     /// Jev's `multipart/form-data` request: the caller's document type and where the JSON request
@@ -90,7 +89,7 @@ pub struct Session {
     status: Option<u32>,
     /// A classification's far-end answer, kept to normalize it at the end.
     classified: Vec<u8>,
-    /// The classification answer outgrew [`classification::MAX_BYTES`].
+    /// The classification answer outgrew [`classify::MAX_BYTES`].
     overflow: bool,
     /// Bounded serialized body for the current translated attempt.
     encoded: Vec<u8>,
@@ -272,7 +271,7 @@ impl Plane for Decisions {
             .map_or(whole, |form| form.document(whole));
         let refused = match op {
             ops::OP_DECISIONS => decision::bounded(body, decision::REQUEST_LIMIT).err(),
-            ops::OP_CLASSIFY => match classification::Request::parse(body) {
+            ops::OP_CLASSIFY => match classify::Request::parse(body) {
                 Ok(request) => {
                     session.classification = Some(request);
                     None
@@ -417,7 +416,7 @@ impl Plane for Decisions {
         let sent: &[u8] = match (&s.classification, upstream) {
             _ if dialect == tail::DIALECT_GEMINI => &s.encoded,
             (Some(request), _) => {
-                request.provider_body(dialect, upstream, &mut s.encoded);
+                crate::dialect::classify_request(dialect, request, upstream, &mut s.encoded);
                 &s.encoded
             }
             (None, Some(upstream))
@@ -616,7 +615,7 @@ impl Decisions {
                     let limit = if s.far_dialect == tail::DIALECT_GEMINI {
                         decision::REPLY_LIMIT
                     } else {
-                        classification::MAX_BYTES
+                        classify::MAX_BYTES
                     };
                     if s.classified.len().saturating_add(bytes.len()) > limit {
                         s.overflow = true;
@@ -657,7 +656,12 @@ impl Decisions {
             if let Some(request) = &s.classification {
                 s.encoded.clear();
                 let normalized = if !s.overflow && s.reading.success(s.status) {
-                    request.normalize(&s.classified, s.far_dialect, &mut s.encoded)
+                    crate::dialect::classify_answer(
+                        s.far_dialect,
+                        request,
+                        &s.classified,
+                        &mut s.encoded,
+                    )
                 } else {
                     Err("classifier unavailable")
                 };
@@ -794,7 +798,7 @@ fn supported_pair(ingress: u32, target: u32) -> bool {
 }
 
 /// Whether the classify route may go to a member of dialect `target`: the adapter writes a jev,
-/// a nanojev and an OpenAI request ([`classification::Request::provider_body`]) and reads each
+/// a nanojev and an OpenAI request ([`crate::dialect::classify_request`]) and reads each
 /// answer; it writes no Gemini request.
 fn classify_reaches(target: u32) -> bool {
     matches!(

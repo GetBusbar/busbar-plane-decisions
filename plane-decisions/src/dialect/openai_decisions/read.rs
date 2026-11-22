@@ -1,6 +1,7 @@
 //! The `openai-decisions` reader: the bounded typed-question request of the `/v1/decisions` ingress
 //! (an ordered array of questions) read into the plane's decision IR, borrowing the caller's bytes.
 
+use crate::ir::classify;
 use crate::ir::decision::{
     fields, member, string, Kind, OptionText, Options, Question, Request, Result, MISSING,
 };
@@ -139,4 +140,64 @@ fn array_options(raw: &[u8], score: bool) -> Result<Options<'_>> {
         len += 1;
     }
     Ok(Options::new(raw, len, if score { level } else { choice }))
+}
+
+/// The members that close the normalized classify answer of an OpenAI Decisions member.
+const CLASSIFICATION_PROVENANCE: &[u8] =
+    br#","schema":"openai-choice-v1","source":"openai-decisions","version":1}"#;
+
+/// An OpenAI Decisions answer `value` read into the classify contract: `answers` holds exactly
+/// one `choice` whose `choice` is one tier label (a string), `confidence` is absent or a number
+/// from 0 to 1, and `probabilities` (`[{value, probability}]`), when present, names every tier
+/// once and nothing else.
+pub(crate) fn classification<'a>(
+    request: &classify::Request,
+    value: &'a [u8],
+) -> classify::Result<classify::Answer<'a>> {
+    use classify::NULL;
+    let answer = doc::member(value, "answers")
+        .and_then(classify::only_element)
+        .ok_or("invalid classifier answers")?;
+    if !doc::names(doc::member(answer, "type"), "choice") {
+        return Err("unsupported classifier answer schema");
+    }
+    let chosen = request
+        .tier_of(doc::member(answer, "choice"))
+        .ok_or("unknown classifier label")?;
+    let confidence = match doc::member(answer, "confidence") {
+        None | Some(NULL) => None,
+        Some(v) => Some(classify::probability(v).ok_or("invalid confidence")?),
+    };
+    let probabilities = match doc::member(answer, "probabilities") {
+        None | Some(NULL) => None,
+        Some(list) => {
+            // Every element names a tier and carries a probability; as many elements as
+            // tiers, each tier then found, means each is named exactly once.
+            let mut elements = 0;
+            for element in doc::Elems::new(list).ok_or("incomplete probabilities")? {
+                request
+                    .tier_of(doc::member(element, "value"))
+                    .ok_or("incomplete probabilities")?;
+                doc::member(element, "probability").ok_or("invalid probabilities")?;
+                elements += 1;
+            }
+            let numbers = classify::Probs::Listed(list);
+            if elements != request.tiers().len() {
+                return Err("incomplete probabilities");
+            }
+            for tier in request.tiers() {
+                numbers.of(tier).ok_or("incomplete probabilities")?;
+            }
+            classify::consistent(request.tiers(), chosen, |tier| {
+                numbers.of(tier).and_then(classify::probability)
+            })?;
+            Some(numbers)
+        }
+    };
+    Ok(classify::Answer {
+        chosen,
+        confidence,
+        probabilities,
+        provenance: CLASSIFICATION_PROVENANCE,
+    })
 }
