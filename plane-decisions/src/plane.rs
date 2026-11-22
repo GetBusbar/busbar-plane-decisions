@@ -20,13 +20,13 @@ use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_abi::Plane;
 
 use crate::classification;
-use crate::codec::{decisions, gemini};
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
 use crate::doc;
 use crate::driven::{
     self, tail, At, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage,
 };
+use crate::ir::decision;
 use crate::multipart;
 use crate::ops;
 use crate::settings;
@@ -271,7 +271,7 @@ impl Plane for Decisions {
             .as_ref()
             .map_or(whole, |form| form.document(whole));
         let refused = match op {
-            ops::OP_DECISIONS => decisions::bounded(body, decisions::REQUEST_LIMIT).err(),
+            ops::OP_DECISIONS => decision::bounded(body, decision::REQUEST_LIMIT).err(),
             ops::OP_CLASSIFY => match classification::Request::parse(body) {
                 Ok(request) => {
                     session.classification = Some(request);
@@ -290,7 +290,7 @@ impl Plane for Decisions {
         let read = driven::read_model(body);
         if op == ops::OP_DECISIONS {
             let missing = matches!(read, Ok(None)).then_some(driven::MISSING_MODEL);
-            if let Some(why) = decisions::distinct(read.is_ok(), body).err().or(missing) {
+            if let Some(why) = decision::distinct(read.is_ok(), body).err().or(missing) {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
@@ -307,7 +307,7 @@ impl Plane for Decisions {
         let projected = req.flags & plane::RQ_PROJECT != 0;
         if projected {
             let limit = if op == ops::OP_DECISIONS {
-                decisions::REQUEST_LIMIT
+                decision::REQUEST_LIMIT
             } else {
                 usize::MAX
             };
@@ -376,14 +376,15 @@ impl Plane for Decisions {
             return decline(out);
         }
         s.encoded.clear();
-        if dialect == tail::DIALECT_GEMINI {
-            let translated = decisions::Request::parse(&s.body)
-                .and_then(|request| gemini::encode(&request, target.model.get(), &mut s.encoded));
-            if let Err(why) = translated {
-                s.encoded.clear();
-                s.invalid = Some(why);
-                return decline(out);
-            }
+        // A member of another dialect is sent the caller's request read into the IR and
+        // rendered by that dialect's writer; a member the registry names no writer for is
+        // relayed the caller's bytes.
+        let translated =
+            crate::dialect::write_request(dialect, &s.body, target.model.get(), &mut s.encoded);
+        if let Some(Err(why)) = translated {
+            s.encoded.clear();
+            s.invalid = Some(why);
+            return decline(out);
         }
         s.invalid = None;
         // A new attempt starts a new far-end answer.
@@ -493,7 +494,7 @@ impl Plane for Decisions {
         ) {
             Ok(Some(driven::Rewrite::Replaced)) => {
                 if s.dialect == tail::DIALECT_GEMINI {
-                    decisions::document(&scratch.out, decisions::REQUEST_LIMIT)
+                    decision::document(&scratch.out, decision::REQUEST_LIMIT)
                         .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
                 }
                 let offset = match &mut s.form {
@@ -613,7 +614,7 @@ impl Decisions {
             if s.classification.is_some() || s.far_dialect == tail::DIALECT_GEMINI {
                 if !s.overflow {
                     let limit = if s.far_dialect == tail::DIALECT_GEMINI {
-                        decisions::REPLY_LIMIT
+                        decision::REPLY_LIMIT
                     } else {
                         classification::MAX_BYTES
                     };
@@ -723,17 +724,14 @@ impl Decisions {
         let result = if s.overflow {
             Err("provider decision response exceeds byte limit")
         } else if (200..300).contains(&status) {
-            decisions::Request::parse(&s.body).and_then(|request| {
-                // The one model an attempt at this dialect is encoded for.
-                gemini::normalize(&request, gemini::MODEL, &s.classified, &mut s.encoded)
-            })
+            crate::dialect::read_answer(s.far_dialect, &s.body, &s.classified, &mut s.encoded)
         } else {
-            decisions::document(&s.classified, decisions::REPLY_LIMIT).and_then(|()| {
-                let error = decisions::member(&s.classified, "error")?;
+            decision::document(&s.classified, decision::REPLY_LIMIT).and_then(|()| {
+                let error = decision::member(&s.classified, "error")?;
                 if doc::distinct_keys(error).is_none() {
                     return Err("invalid provider error envelope");
                 }
-                decisions::string(decisions::member(error, "message")?, false)
+                decision::string(decision::member(error, "message")?, false)
             })
         };
         if let Err(why) = result {
@@ -911,9 +909,9 @@ fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8], turn: &[u8]) -> 
 
 /// The one turn of a projected request, in `bytes`: the request document as the caller's text,
 /// refused where it would outgrow `limit`.
-fn bounded_projection(body: &[u8], limit: usize, bytes: &mut Vec<u8>) -> decisions::Result<()> {
+fn bounded_projection(body: &[u8], limit: usize, bytes: &mut Vec<u8>) -> decision::Result<()> {
     bytes.reserve(body.len().min(limit) + 48);
-    let mut out = decisions::Output::new(bytes, limit);
+    let mut out = decision::Output::new(bytes, limit);
     out.raw(br#"{"messages":[{"role":"user","content":"#);
     out.quoted(|put| put(body));
     out.raw(b"}]}");
@@ -1013,18 +1011,18 @@ mod tests {
     #[test]
     fn gemini_projection_is_bounded_after_json_escaping() {
         let mut bytes = Vec::new();
-        bounded_projection(br#"{"input":"a\"b"}"#, decisions::REQUEST_LIMIT, &mut bytes).unwrap();
+        bounded_projection(br#"{"input":"a\"b"}"#, decision::REQUEST_LIMIT, &mut bytes).unwrap();
         assert_eq!(
             bytes,
             br#"{"messages":[{"role":"user","content":"{\"input\":\"a\\\"b\"}"}]}"#
         );
         let body = format!(r#"{{"input":"{}"}}"#, "\\\\".repeat(8 * 1024 * 1024));
-        assert!(body.len() < decisions::REQUEST_LIMIT);
-        assert!(bounded_projection(body.as_bytes(), decisions::REQUEST_LIMIT, &mut bytes).is_err());
+        assert!(body.len() < decision::REQUEST_LIMIT);
+        assert!(bounded_projection(body.as_bytes(), decision::REQUEST_LIMIT, &mut bytes).is_err());
         assert!(bytes.is_empty());
         // The legacy ingress states no bound: the same turn, whatever its size.
         assert!(bounded_projection(body.as_bytes(), usize::MAX, &mut bytes).is_ok());
-        assert!(bytes.len() > decisions::REQUEST_LIMIT);
+        assert!(bytes.len() > decision::REQUEST_LIMIT);
     }
 
     #[test]

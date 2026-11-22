@@ -1,9 +1,6 @@
 //! The decision dialects' HTTP/JSON vocabulary and local refusal envelopes. Caller and far-end
 //! bodies are relayed as their writers supplied them.
 
-pub(crate) mod decisions;
-pub(crate) mod gemini;
-
 /// The pointer a SUCCESSFUL `systemone` response reports its billable usage count at.
 pub const PTR_USAGE_UNITS: &str = "/usage/units";
 
@@ -60,7 +57,3 @@ pub(crate) const CLASSIFICATION_UNAVAILABLE: &[u8] = br#"{"error":{"code":"class
 #[cfg(test)]
 #[path = "../tests/codec.rs"]
 pub(crate) mod tests;
-
-#[cfg(test)]
-#[path = "../tests/gemini.rs"]
-mod gemini_tests;

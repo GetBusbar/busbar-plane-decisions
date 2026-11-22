@@ -1,0 +1,222 @@
+//! The plane's decision IR: a typed-question request (its input, its media, its ordered questions,
+//! each a predicate, a choice or a score with its options) that a dialect's reader states and a
+//! dialect's writer renders. Nothing is copied out of the caller's document: the IR borrows the
+//! bytes it was read from, and its questions and options are read as they are reached by the
+//! reader that stated them. JSON syntax, escaping and spans use the plane's codec seam.
+
+use crate::{doc, driven, spans};
+
+pub(crate) const REQUEST_LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) const REPLY_LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) type Result<T> = core::result::Result<T, &'static str>;
+
+pub(crate) struct Question<'a> {
+    pub(crate) name: Option<&'a [u8]>,
+    pub(crate) instructions: &'a [u8],
+    pub(crate) kind: Kind<'a>,
+}
+
+pub(crate) enum Kind<'a> {
+    Predicate,
+    Choice(Options<'a>),
+    Score(Options<'a>),
+}
+
+pub(crate) struct OptionText<'a> {
+    pub(crate) value: &'a [u8],
+    pub(crate) description: Option<&'a [u8]>,
+}
+
+pub(crate) struct Request<'a> {
+    /// The caller's input: text, or the messages and parts that carry it.
+    pub(crate) input: &'a [u8],
+    /// The caller's audio and videos, where the request has them.
+    pub(crate) audio: Option<&'a [u8]>,
+    pub(crate) videos: Option<&'a [u8]>,
+    /// The questions: an array judged when the request was read.
+    questions: &'a [u8],
+    /// How many questions it holds.
+    count: usize,
+    /// The reader that judged the array, stating each question as it is reached.
+    question: for<'b> fn(&'b [u8]) -> Result<Question<'b>>,
+}
+
+impl<'a> Request<'a> {
+    /// The request a dialect's reader judged: `questions` holds `count` questions, each stated by
+    /// `question`.
+    pub(crate) const fn new(
+        input: &'a [u8],
+        (audio, videos): (Option<&'a [u8]>, Option<&'a [u8]>),
+        questions: &'a [u8],
+        count: usize,
+        question: for<'b> fn(&'b [u8]) -> Result<Question<'b>>,
+    ) -> Self {
+        Self {
+            input,
+            audio,
+            videos,
+            questions,
+            count,
+            question,
+        }
+    }
+
+    /// How many questions the request asks.
+    pub(crate) const fn question_count(&self) -> usize {
+        self.count
+    }
+
+    /// The questions, in order, each read from the array as it is reached.
+    pub(crate) fn questions(&self) -> impl Iterator<Item = Result<Question<'a>>> {
+        doc::Elems::new(self.questions)
+            .into_iter()
+            .flatten()
+            .map(self.question)
+    }
+}
+
+/// The words a required member that is absent is refused in.
+pub(crate) const MISSING: &str = "missing required decision field";
+
+/// One bounded output buffer. Escaping also goes through the checked append.
+pub(crate) struct Output<'a> {
+    bytes: &'a mut Vec<u8>,
+    limit: usize,
+    overflow: bool,
+}
+
+impl<'a> Output<'a> {
+    pub(crate) fn new(bytes: &'a mut Vec<u8>, limit: usize) -> Self {
+        bytes.clear();
+        Self {
+            bytes,
+            limit,
+            overflow: false,
+        }
+    }
+
+    pub(crate) fn raw(&mut self, bytes: &[u8]) {
+        if self.overflow || bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            self.overflow = true;
+        } else {
+            self.bytes.extend_from_slice(bytes);
+        }
+    }
+
+    pub(crate) fn string(&mut self, text: &str) {
+        doc::put_string(text, &mut |piece| self.raw(piece));
+    }
+
+    pub(crate) fn quoted(&mut self, mut write: impl FnMut(&mut dyn FnMut(&[u8]))) {
+        self.raw(b"\"");
+        write(&mut |piece| doc::put_escaped(piece, &mut |escaped| self.raw(escaped)));
+        self.raw(b"\"");
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        if self.overflow {
+            self.bytes.clear();
+            Err("decision document exceeds byte limit")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// A decision document: within `limit` bytes and the nesting bound, valid JSON, no object
+/// repeating a member name.
+pub(crate) fn document(bytes: &[u8], limit: usize) -> Result<()> {
+    bounded(bytes, limit)?;
+    distinct(driven::valid(bytes), bytes)
+}
+
+/// [`document`]'s bounds, which are judged before the document is walked.
+pub(crate) fn bounded(bytes: &[u8], limit: usize) -> Result<()> {
+    if bytes.len() > limit || spans::exceeds_max_depth(bytes, 100) {
+        return Err("decision document exceeds byte or depth limit");
+    }
+    Ok(())
+}
+
+/// [`document`]'s soundness, for a caller whose own walk already says whether `bytes` are
+/// `valid` JSON.
+pub(crate) fn distinct(valid: bool, bytes: &[u8]) -> Result<()> {
+    if !valid || !driven::unique_names(bytes) {
+        return Err("invalid decision JSON or duplicate object member");
+    }
+    Ok(())
+}
+
+pub(crate) fn fields(object: &[u8], allowed: &[&str]) -> Result<()> {
+    let mut known = true;
+    let scanned = spans::scan(object, 0, |field| {
+        known &= allowed.iter().any(|name| field.is(name));
+    });
+    if scanned.is_none() || !known {
+        return Err("unsupported decision field or object shape");
+    }
+    Ok(())
+}
+
+pub(crate) fn member<'a>(object: &'a [u8], name: &str) -> Result<&'a [u8]> {
+    doc::member(object, name).ok_or(MISSING)
+}
+
+pub(crate) fn string(raw: &[u8], nonempty: bool) -> Result<()> {
+    if raw.first() != Some(&b'"') || (nonempty && doc::Unescaped::of(raw).next().is_none()) {
+        return Err("decision field must be a string");
+    }
+    Ok(())
+}
+
+pub(crate) fn id(prefix: u8, at: usize) -> [u8; 4] {
+    [
+        prefix,
+        b'0' + (at / 100) as u8,
+        b'0' + ((at / 10) % 10) as u8,
+        b'0' + (at % 10) as u8,
+    ]
+}
+
+pub(crate) fn id_text(id: &[u8; 4]) -> &str {
+    core::str::from_utf8(id).unwrap_or("")
+}
+
+/// The options of a choice or score question, read from the array that states them. The array was
+/// judged when the request was read, so it is walked again here and never held apart.
+#[derive(Clone, Copy)]
+pub(crate) struct Options<'a> {
+    raw: &'a [u8],
+    len: usize,
+    /// The reader that judged the array, stating each option as it is reached.
+    option: for<'b> fn(&'b [u8]) -> Result<OptionText<'b>>,
+}
+
+impl<'a> Options<'a> {
+    /// The options a dialect's reader judged: `raw` holds `len` options, each stated by `option`.
+    pub(crate) const fn new(
+        raw: &'a [u8],
+        len: usize,
+        option: for<'b> fn(&'b [u8]) -> Result<OptionText<'b>>,
+    ) -> Self {
+        Self { raw, len, option }
+    }
+
+    /// How many options there are.
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The options, in order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Result<OptionText<'a>>> {
+        doc::Elems::new(self.raw)
+            .into_iter()
+            .flatten()
+            .map(self.option)
+    }
+}
+
+/// A count a document states: a JSON non-negative integer within `u64`.
+pub(crate) fn token(raw: &[u8]) -> Option<u64> {
+    sonic_rs::from_slice::<u64>(raw).ok()
+}
