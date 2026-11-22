@@ -88,6 +88,14 @@ fn expanded(value: &Value, caller: &str, upstream: &str) -> Value {
     sonic_rs::from_str(&text).expect("an expanded spelling is JSON")
 }
 
+/// The value at a JSON pointer of member names (`/error/message`), as the cases spell one.
+fn at<'v>(value: &'v Value, pointer: &str) -> Option<&'v Value> {
+    pointer
+        .split('/')
+        .skip(1)
+        .try_fold(value, |value, name| value.get(name))
+}
+
 #[test]
 fn the_table_reads_and_every_pinned_document_is_verified() {
     let table = table();
@@ -369,6 +377,46 @@ fn the_plane_declines_exactly_the_refused_rows() {
                 if refused { "refused" } else { "served" },
                 if declined { "declined" } else { "dialled" }
             ));
+        }
+        // A refused row, its members exhausted, is answered the row's 400 in the caller's own
+        // error document, its words the reason the pair is refused (card DECISIONS-IR-S3).
+        if let Expect::Refused(refusal) = &cell.expect {
+            let mut status = None;
+            let mut answer = Vec::new();
+            if let Err(error) = port.piece(
+                &mut session,
+                p::FROM_CORE,
+                0,
+                p::P_EXHAUSTED,
+                &[],
+                &mut |out| match out {
+                    PlaneOut::Respond { status: s } => status = Some(s),
+                    PlaneOut::Body(bytes) => answer.extend_from_slice(bytes),
+                    _ => {}
+                },
+            ) {
+                faults.push(format!(
+                    "cells.tsv:{}: the exhausted attempt failed: {error:?}",
+                    cell.line
+                ));
+            }
+            let said: Option<Value> = sonic_rs::from_slice(&answer).ok();
+            let words = caller
+                .get("error")
+                .and_then(|e| e.get("words"))
+                .and_then(|w| w.as_str())
+                .and_then(|pointer| said.as_ref().and_then(|said| at(said, pointer)))
+                .and_then(|w| w.as_str());
+            if status != Some(refusal.status) || words != Some(refusal.words.as_str()) {
+                faults.push(format!(
+                    "cells.tsv:{} ({}): the table says {} {:?}, the plane answered {status:?} {}",
+                    cell.line,
+                    cell.label(),
+                    refusal.status,
+                    refusal.words,
+                    String::from_utf8_lossy(&answer)
+                ));
+            }
         }
         port.end(session, &mut |_| {}).ok();
     }
