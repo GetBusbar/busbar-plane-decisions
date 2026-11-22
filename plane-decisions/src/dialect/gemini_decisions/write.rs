@@ -261,3 +261,20 @@ fn emit_media(
     out.raw(b"}");
     Ok(())
 }
+
+/// A refusal the kernel decided, its status and message unchanged, in the Decisions error
+/// envelope, handed to `put` a piece at a time.
+pub(crate) fn refusal(status: u16, text: &str, put: doc::Put<'_>) {
+    let kind = match status {
+        401 => "authentication_error",
+        403 => "permission_error",
+        429 => "rate_limit_error",
+        400..=499 => "invalid_request_error",
+        _ => "server_error",
+    };
+    put(br#"{"error":{"type":"#);
+    doc::put_string(kind, &mut *put);
+    put(br#", "code":"decision_request_refused","message":"#);
+    doc::put_string(text, &mut *put);
+    put(br#", "param":null}}"#);
+}

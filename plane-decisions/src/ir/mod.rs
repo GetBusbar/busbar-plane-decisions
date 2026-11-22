@@ -3,4 +3,5 @@
 
 pub(crate) mod classify;
 pub(crate) mod decision;
+pub(crate) mod request;
 pub(crate) mod usage;

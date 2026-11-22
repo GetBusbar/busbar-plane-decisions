@@ -1,7 +1,9 @@
-//! The `nanojev` reader: a NanoJev answer read into the classify contract.
+//! The `nanojev` reader: a NanoJev answer read into the classify contract, and what a NanoJev
+//! request asks beyond the plane's read of it ([`REQUEST`]).
 
 use crate::doc;
 use crate::ir::classify::{only_element, Answer, Request, Result, NULL};
+use crate::ir::request::Rules;
 
 /// The members that close the normalized answer of a NanoJev member.
 const PROVENANCE: &[u8] = br#","schema":"nanojev-choice-v1","source":"nanojev","version":1}"#;
@@ -20,3 +22,7 @@ pub(crate) fn classification<'a>(request: &Request, value: &'a [u8]) -> Result<A
         .unwrap_or(NULL);
     request.choice(answer, false, PROVENANCE)
 }
+
+/// What a NanoJev request asks beyond the plane's read: none; its server answers every malformed
+/// request 400.
+pub(crate) const REQUEST: Rules = Rules::PLAIN;

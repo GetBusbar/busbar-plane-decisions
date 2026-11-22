@@ -42,14 +42,6 @@ pub(crate) fn put_validation_error_body(message: &str, put: crate::doc::Put<'_>)
     put(br#","type":"value_error"}]}"#);
 }
 
-/// NanoJev's server error document, `{"error": <words>}` (every refusal its `serve_decisions.py`
-/// answers, NanoJev d087a10834a307b972b2062172325beb7d9d3d41), handed to `put` a piece at a time.
-pub(crate) fn put_nanojev_error_body(message: &str, put: crate::doc::Put<'_>) {
-    put(br#"{"error":"#);
-    crate::doc::put_string(message, &mut *put);
-    put(b"}");
-}
-
 /// The refusal a classification that could not be answered carries, whole: the classify route's own
 /// `{"error": {"code", "message"}}` envelope.
 pub(crate) const CLASSIFICATION_UNAVAILABLE: &[u8] = br#"{"error":{"code":"classification_unavailable","message":"classifier result unavailable or malformed"}}"#;

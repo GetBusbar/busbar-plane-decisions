@@ -19,7 +19,7 @@ pub fn judge(bytes: &[u8]) -> Result<(), Fail> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let object = crate::driven::valid(bytes)
+    let object = crate::ir::request::valid(bytes)
         && doc::trimmed(bytes).and_then(|b| b.first().copied()) == Some(b'{');
     if object {
         Ok(())

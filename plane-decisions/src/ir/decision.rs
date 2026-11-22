@@ -127,7 +127,7 @@ impl<'a> Output<'a> {
 /// repeating a member name.
 pub(crate) fn document(bytes: &[u8], limit: usize) -> Result<()> {
     bounded(bytes, limit)?;
-    distinct(driven::valid(bytes), bytes)
+    distinct(super::request::valid(bytes), bytes)
 }
 
 /// [`document`]'s bounds, which are judged before the document is walked.

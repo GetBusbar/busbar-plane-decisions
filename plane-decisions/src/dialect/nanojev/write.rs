@@ -14,3 +14,12 @@ pub(crate) fn classification(request: &Request, out: &mut Vec<u8>) {
     request.state(&mut |piece: &[u8]| doc::put_escaped(piece, &mut put));
     put(br#""}]}"#);
 }
+
+/// A refusal the kernel decided, its message unchanged, in NanoJev's server error document,
+/// `{"error": <words>}` at any status (every refusal its `serve_decisions.py` answers, NanoJev
+/// d087a10834a307b972b2062172325beb7d9d3d41), handed to `put` a piece at a time.
+pub(crate) fn refusal(text: &str, put: doc::Put<'_>) {
+    put(br#"{"error":"#);
+    doc::put_string(text, &mut *put);
+    put(b"}");
+}

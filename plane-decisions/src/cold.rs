@@ -13,7 +13,6 @@ use busbar_plugin_abi::plane::{self, tag, AuditRec, Respond};
 use busbar_plugin_abi::records::{tag as rtag, Out, Writer};
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
-use crate::driven;
 
 /// RESPOND, the document type, the dialect's error envelope and END: this plane's own answer.
 #[cold]
@@ -36,7 +35,7 @@ pub(crate) fn respond_local(
     // END (busbar-plugin-abi kinds/plane.rs `render`; core's plane adapter faults a second BODY), so it is
     // built whole first, in a buffer this refusal makes and releases.
     let mut body = Vec::new();
-    driven::refusal_body(dialect, status, text, &mut |piece: &[u8]| {
+    crate::dialect::refusal_body(dialect, status, text, &mut |piece: &[u8]| {
         body.extend_from_slice(piece);
     });
     if out.put(tag::BODY, &body).is_err() {
