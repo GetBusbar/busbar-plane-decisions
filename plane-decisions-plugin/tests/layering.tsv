@@ -6,6 +6,5 @@
 codec/mod.rs	1
 driven.rs	23
 ops.rs	4
-plane.rs	48
-reading.rs	6
+plane.rs	47
 settings.rs	1
