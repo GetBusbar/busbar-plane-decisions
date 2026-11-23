@@ -314,7 +314,7 @@ fn the_plane_declines_exactly_the_refused_rows() {
             .map(|b| sonic_rs::to_vec(b).expect("a body serializes"))
             .unwrap_or_default();
         let mut answered = false;
-        let mut session = match port.request(&plane_in(*route, path), &body, &mut |out| {
+        let mut session = match port.request(&plane_in(*route, *path), &body, &mut |out| {
             if matches!(out, PlaneOut::Respond { .. }) {
                 answered = true;
             }

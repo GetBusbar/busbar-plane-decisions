@@ -27,6 +27,7 @@ use crate::doc;
 use crate::driven::{
     self, tail, At, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage,
 };
+use crate::listing;
 use crate::multipart;
 use crate::ops;
 use crate::settings;
@@ -34,6 +35,9 @@ use crate::settings;
 /// `RouteRec.methods`: the POST bit. IF gap: the MIN-3 abi names no method bits; this is the kept encoding
 /// of the old route table (`METHOD_GET` = 1, `METHOD_POST` = 1 << 2), as the loader's plane adapter decodes.
 const METHOD_POST: u32 = 1 << 2;
+
+/// `RouteRec.methods`: the GET bit (the old route table's `METHOD_GET` = 1).
+const METHOD_GET: u32 = 1;
 
 /// The methods this plane implements: the four every plane has, a hook's rewrite and the refusal render.
 const METHODS: u64 = plane::M_REQUEST
@@ -49,12 +53,43 @@ pub(crate) const FOREIGN_DIALECT: &str = "the member speaks a dialect the decisi
 /// One opened instance. It holds no data; the only state is which unreadable counts it has warned of.
 #[derive(Debug, Default)]
 pub struct Decisions {
+    /// The `decisions:` block this instance was opened with: the model listing reads each member's
+    /// `catalog` entry from it.
+    settings: Vec<u8>,
     /// Each `(dialect, member)` whose unreadable count this instance has warned of: unreadable usage is
     /// benign-recurring, warned once per instance and member, and logged at debug after that.
     unreadable: Mutex<BTreeSet<(u32, &'static str)>>,
 }
 
 impl Decisions {
+    /// RENDER_CATALOG: the members core lists (`arg`: one CAT_MEMBER each), as the jev dialect's
+    /// `{"models":[...]}`, one answer: RESPOND, the document type, one BODY, END.
+    fn render_listing(&self, arg: &[u8], out: &mut Out<'_>) -> Result<(), Fail> {
+        let mut body = listing::HEAD.to_vec();
+        let mut first = true;
+        for record in Records::new(arg) {
+            let record = record?;
+            if record.tag == tag::CAT_MEMBER {
+                listing::push_model(&mut body, &self.settings, record.text()?, first);
+                first = false;
+            }
+        }
+        body.extend_from_slice(listing::TAIL);
+        out.put_pod(
+            tag::RESPOND,
+            &Respond {
+                status: 200,
+                flags: 0,
+            },
+        )?;
+        out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+        if out.put(tag::BODY, &body).is_err() {
+            return Err(Fail::failed(failed::F_LIMIT));
+        }
+        out.put(tag::END, &[])?;
+        Ok(())
+    }
+
     /// Whether an unreadable count at `member` in `dialect` is the first this instance has met.
     fn first_unreadable(&self, dialect: u32, member: &'static str) -> bool {
         self.unreadable
@@ -103,7 +138,11 @@ pub struct Session {
 impl Open for Decisions {
     async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
         config.with(settings::judge)?;
-        Ok(Self::default())
+        let settings = config.with(|bytes| bytes.to_vec());
+        Ok(Self {
+            settings,
+            ..Self::default()
+        })
     }
 
     /// DRY_RUN: the bag is one JSON object. No endpoint: the dial is core's.
@@ -119,9 +158,25 @@ impl Open for Decisions {
             d.item(tag::D_ROUTE_CALLER, &caller_body(*id));
             // The route's record: every route states it, so none can be mounted unadmitted.
             d.item(crate::route_record::D_ROUTE_ADMISSION, &DECISION.item(*id));
-            // Every refusal on the route is rendered in its dialect's error envelope, core's 401 to
-            // an unverified caller included (TypeSafe OpenAPI 0.2.0: `authentication_error`).
+            // Render route refusals in the dialect's envelope; authentication refusals delegate
+            // to core so every unverified caller receives its canonical answer.
             d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(*id));
+        }
+        // The model listing, at TypeSafe's `GET /v1/models` and at this plane's own prefix, answered by
+        // `render` over the members the caller's grant reaches (a listing opens no unit and moves no
+        // money). `/v1/models` is also the LLM plane's listing: core arbitrates a path more than one
+        // plane lists on by what the caller may see.
+        for (id, path) in listing::ROUTES {
+            d.item_parts(
+                tag::D_ROUTE,
+                &[
+                    &route_record(id, METHOD_GET, plane::ROUTE_CATALOG),
+                    path.as_bytes(),
+                ],
+            );
+            d.item(tag::D_ROUTE_CALLER, &caller_body(id));
+            d.item(crate::route_record::D_ROUTE_ADMISSION, &LISTING.item(id));
+            d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(id));
         }
         for dialect in tail::DIALECTS {
             d.item_text(tag::D_DIALECT, dialect);
@@ -157,6 +212,11 @@ impl Open for Decisions {
 pub(crate) const DECISION: crate::route_record::Admission =
     crate::route_record::Admission::walk(ROOT_TERM);
 
+/// The listing route's admission: the members the caller's grant reaches under the same walk kind
+/// as a decision call, no unit.
+pub(crate) const LISTING: crate::route_record::Admission =
+    crate::route_record::Admission::listing(ROOT_TERM);
+
 /// The one root config key this plane owns: core hands the whole `decisions:` block to it, opaque.
 /// It is also the walk kind of every route: a key granted `allowed_decisions: [fraud-screen]`
 /// reaches that model and no other.
@@ -185,14 +245,18 @@ const CALLER_HOLDER: u32 = 1;
 /// One D_ROUTE item: `RouteRec` (route, methods, flags, reserved zero) then the path pattern. Who may
 /// call is the route's D_ROUTE_CALLER item ([`caller_body`]), never a credential mask.
 fn route_item(d: &mut Describe<'_>, id: u32, path: &str) {
-    d.item_parts(tag::D_ROUTE, &[&route_record(id), path.as_bytes()]);
+    d.item_parts(
+        tag::D_ROUTE,
+        &[&route_record(id, METHOD_POST, 0), path.as_bytes()],
+    );
 }
 
 /// A D_ROUTE item's `RouteRec`: the route, the methods, the flags and a reserved zero.
-fn route_record(id: u32) -> [u8; 16] {
+fn route_record(id: u32, methods: u32, flags: u32) -> [u8; 16] {
     let mut record = [0u8; 16];
     record[..4].copy_from_slice(&id.to_le_bytes());
-    record[4..8].copy_from_slice(&METHOD_POST.to_le_bytes());
+    record[4..8].copy_from_slice(&methods.to_le_bytes());
+    record[8..12].copy_from_slice(&flags.to_le_bytes());
     record
 }
 
@@ -543,7 +607,8 @@ impl Plane for Decisions {
         }
     }
 
-    /// RENDER_REFUSAL: a core decision in the client's dialect, derived from the route's path.
+    /// RENDER_REFUSAL: authentication stays core's; other refusals use the route's dialect.
+    /// RENDER_CATALOG: the model listing, in the jev dialect's `ModelMetadataList` shape.
     fn render(
         &self,
         _h: &Host,
@@ -552,11 +617,19 @@ impl Plane for Decisions {
         arg: Bytes<'_>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
+        if what == plane::RENDER_CATALOG {
+            return self.render_listing(arg.get(), out);
+        }
         if what != plane::RENDER_REFUSAL {
             return Err(Fail::unsupported());
         }
-        let dialect = driven::dialect_at(req.path.get()).unwrap_or(tail::DIALECT_JEV);
         let (status, text) = refusal_of(arg.get())?;
+        if status == 401 {
+            // Core owns the unverified answer's bytes and WWW-Authenticate challenge. Declining
+            // rendering retains that answer instead of replacing it with a vendor envelope.
+            return Err(Fail::unsupported());
+        }
+        let dialect = driven::dialect_at(req.path.get()).unwrap_or(tail::DIALECT_JEV);
         respond_local(out, dialect, status, text)
     }
 }
@@ -931,7 +1004,7 @@ mod tests {
 
     #[test]
     fn a_route_is_its_record_then_its_path() {
-        let mut body = route_record(2).to_vec();
+        let mut body = route_record(2, METHOD_POST, 0).to_vec();
         body.extend_from_slice(b"/api/evaluate");
         assert_eq!(word(&body, 0), 2);
         assert_eq!(word(&body, 1), METHOD_POST);
