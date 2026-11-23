@@ -29,8 +29,13 @@ fn fragment() -> &'static str {
 fn documented_fragment_opens_a_model_that_names_a_provider_and_no_protocol() {
     let text = fragment();
     assert!(text.contains("provider: decision-service"), "{text}");
+    // The model block only: the fragment also shows the provider entry, which does state it.
+    let model = text
+        .find("decisions:")
+        .map(|at| &text[at..])
+        .expect("the fragment shows the decisions model");
     assert!(
-        !text
+        !model
             .lines()
             .any(|l| l.trim_start().starts_with("protocol:")),
         "a model that names provider: states no protocol; the provider entry states it:\n{text}"

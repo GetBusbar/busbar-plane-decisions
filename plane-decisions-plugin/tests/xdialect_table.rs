@@ -73,6 +73,13 @@ fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
         .items
         .iter()
         .filter(|(tag, _)| *tag == p::tag::D_ROUTE)
+        // The model listing (a catalog route: GET, no dialect pair) answers from settings alone and is
+        // no caller of the pair table.
+        .filter(|(_, body)| {
+            body.get(8..12)
+                .and_then(|f| f.try_into().ok())
+                .is_none_or(|f| u32::from_le_bytes(f) & p::ROUTE_CATALOG == 0)
+        })
         .filter_map(|(_, body)| body.get(16..))
         .map(|path| String::from_utf8_lossy(path).into_owned())
         .collect();
