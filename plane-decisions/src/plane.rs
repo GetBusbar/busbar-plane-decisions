@@ -1016,11 +1016,22 @@ fn project(
 /// The one turn of a projected request, in `bytes`: the request document as the caller's text,
 /// refused where it would outgrow `limit`.
 fn bounded_projection(body: &[u8], limit: usize, bytes: &mut Vec<u8>) -> decision::Result<()> {
-    bytes.reserve(body.len().min(limit) + 48);
+    const HEAD: &[u8] = br#"{"messages":[{"role":"user","content":"#;
+    const TAIL: &[u8] = b"}]}";
+    // Escaping preserves or expands each byte, and `quoted` writes two quotes.
+    const OVERHEAD: usize = HEAD.len() + TAIL.len() + 2;
+    let Some(minimum) = body.len().checked_add(OVERHEAD).filter(|&len| len <= limit) else {
+        bytes.clear();
+        return Err(decision::OUTPUT_TOO_LARGE);
+    };
+
+    // Leave room for common JSON escapes while respecting the projection limit.
+    let target = minimum.saturating_add(5).min(limit);
+    bytes.reserve(target.saturating_sub(bytes.len()));
     let mut out = decision::Output::new(bytes, limit);
-    out.raw(br#"{"messages":[{"role":"user","content":"#);
+    out.raw(HEAD);
     out.quoted(|put| put(body));
-    out.raw(b"}]}");
+    out.raw(TAIL);
     out.finish()
 }
 
@@ -1063,6 +1074,27 @@ mod tests {
             assert!((*dialect as usize) < crate::dialect::DIALECTS.len());
         }
         assert_eq!(driven::route_of(0), None);
+    }
+
+    #[test]
+    fn a_projection_whose_minimum_size_exceeds_the_limit_does_not_reserve() {
+        let body = b"{}";
+        let expected = br#"{"messages":[{"role":"user","content":"{}"}]}"#;
+        let mut bytes = Vec::new();
+        let too_small = expected.len() - 1;
+        let too_large = Err("decision document exceeds byte limit");
+
+        assert_eq!(bounded_projection(body, too_small, &mut bytes), too_large);
+        assert!(bytes.is_empty());
+        assert_eq!(bytes.capacity(), 0);
+
+        bounded_projection(body, expected.len(), &mut bytes).unwrap();
+        assert_eq!(bytes.as_slice(), expected);
+
+        let capacity = bytes.capacity();
+        assert_eq!(bounded_projection(body, too_small, &mut bytes), too_large);
+        assert!(bytes.is_empty());
+        assert_eq!(bytes.capacity(), capacity);
     }
 
     #[test]
