@@ -1843,6 +1843,27 @@ fn vendor_spec_gemini_every_published_media_type_is_carried() {
     }
 }
 
+#[test]
+fn vendor_spec_gemini_emits_canonical_media_types() {
+    let body = br#"{"model":"alias","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"\u0044aTa:ImAgE\/PNG;BaSe64\u002cAQ=="}]}],"audio":[{"content_type":"AuDiO\/WAV","base64":"\/w\u003d="}],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    let (sent, declined) = dial(body, GEMINI_MODEL);
+    assert!(!declined, "the attempt is written");
+    let far = sent_json(&sent);
+    let mimes = published_mimes();
+    assert_eq!(google_request_shape(&far, &mimes), Ok(()));
+    let parts = at(&far, &["input"]).as_array().expect("parts");
+    let expected = [
+        ("image", "image/png", "AQ=="),
+        ("audio", "audio/wav", "/w=="),
+    ];
+    assert_eq!(parts.len(), expected.len());
+    for (part, (kind, mime, data)) in parts.iter().zip(expected) {
+        assert_eq!(at(part, &["type"]).as_str(), Some(kind));
+        assert_eq!(at(part, &["mime_type"]).as_str(), Some(mime));
+        assert_eq!(at(part, &["data"]).as_str(), Some(data));
+    }
+}
+
 /// The answer's identifiers are the request's: `published`'s question and option names, as the plane
 /// wrote them to the far end (`far`), in `answer`.
 fn rekey(published: &Value, far: &Value, answer: &Value) -> Vec<u8> {

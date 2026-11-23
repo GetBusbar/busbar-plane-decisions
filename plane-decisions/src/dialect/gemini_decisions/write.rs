@@ -222,12 +222,13 @@ fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -
     if raw.first() == Some(&b'"') {
         let url = media_string(raw).ok_or("invalid media data URL")?;
         let (header, data) = url
-            .strip_prefix("data:")
-            .and_then(|value| value.split_once(','))
+            .split_at_checked("data:".len())
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("data:"))
+            .and_then(|(_, value)| value.split_once(','))
             .ok_or("remote media is unsupported; supply an inline base64 data URL")?;
-        let mime = header
-            .strip_suffix(";base64")
-            .filter(|mime| !mime.contains(';'))
+        let (mime, _) = header
+            .split_once(';')
+            .filter(|(_, marker)| marker.eq_ignore_ascii_case("base64"))
             .ok_or("invalid base64 media type")?;
         emit_media(kind, mime, data, media, out)
     } else {
@@ -245,63 +246,63 @@ fn emit_media(
     media: &mut Media,
     out: &mut Output<'_>,
 ) -> Result<()> {
-    let (count, cap, supported) = match kind {
+    let (count, cap, supported): (&mut usize, usize, &[&str]) = match kind {
         "image" => (
             &mut media.images,
             16,
-            matches!(
-                mime,
-                "image/png"
-                    | "image/jpeg"
-                    | "image/webp"
-                    | "image/heic"
-                    | "image/heif"
-                    | "image/gif"
-                    | "image/bmp"
-                    | "image/tiff"
-            ),
+            &[
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+                "image/heic",
+                "image/heif",
+                "image/gif",
+                "image/bmp",
+                "image/tiff",
+            ],
         ),
         "audio" => (
             &mut media.audio,
             4,
-            matches!(
-                mime,
-                "audio/wav"
-                    | "audio/mp3"
-                    | "audio/mpeg"
-                    | "audio/aiff"
-                    | "audio/aac"
-                    | "audio/ogg"
-                    | "audio/flac"
-                    | "audio/m4a"
-                    | "audio/opus"
-                    | "audio/webm"
-                    | "audio/l16"
-                    | "audio/alaw"
-                    | "audio/mulaw"
-            ),
+            &[
+                "audio/wav",
+                "audio/mp3",
+                "audio/mpeg",
+                "audio/aiff",
+                "audio/aac",
+                "audio/ogg",
+                "audio/flac",
+                "audio/m4a",
+                "audio/opus",
+                "audio/webm",
+                "audio/l16",
+                "audio/alaw",
+                "audio/mulaw",
+            ],
         ),
         "video" => (
             &mut media.videos,
             2,
-            matches!(
-                mime,
-                "video/mp4"
-                    | "video/mpeg"
-                    | "video/mpg"
-                    | "video/mov"
-                    | "video/avi"
-                    | "video/webm"
-                    | "video/wmv"
-                    | "video/x-flv"
-                    | "video/3gpp"
-            ),
+            &[
+                "video/mp4",
+                "video/mpeg",
+                "video/mpg",
+                "video/mov",
+                "video/avi",
+                "video/webm",
+                "video/wmv",
+                "video/x-flv",
+                "video/3gpp",
+            ],
         ),
         _ => return Err("unsupported media kind"),
     };
-    if !supported || *count == cap {
-        return Err("unsupported media MIME type or count limit");
-    }
+    let mime = supported
+        .iter()
+        .copied()
+        .find(|canonical| canonical.eq_ignore_ascii_case(mime))
+        .filter(|_| *count != cap)
+        .ok_or("unsupported media MIME type or count limit")?;
     *count += 1;
     if data.is_empty() || !data.len().is_multiple_of(4) {
         return Err("invalid media base64");
