@@ -73,7 +73,7 @@ fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<
                 return Err("provider answer type mismatch");
             }
             let value = member(answer, "noul")?;
-            if !(0.01..=0.99).contains(&probability(value)?) {
+            if !probability(value)?.is_between(b"0.01", b"0.99") {
                 return Err("invalid noul probability");
             }
             probability(member(answer, "confidence")?)?;
@@ -93,8 +93,9 @@ fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<
             }
             if score {
                 let value = member(answer, "score")?;
-                let number = sonic_rs::from_slice::<f64>(value).map_err(|_| "invalid score")?;
-                if !number.is_finite() || !(0.0..=(options.len() - 1) as f64).contains(&number) {
+                let number = doc::Decimal::from_json(value).ok_or("invalid score")?;
+                let max_level = [b'0' + (options.len() - 1) as u8];
+                if !number.is_between(b"0", &max_level) {
                     return Err("score outside rubric");
                 }
                 let legend = member(answer, "legend")?;
@@ -149,10 +150,9 @@ fn choice_probability(probabilities: &[u8], index: usize) -> Result<&[u8]> {
     Ok(value)
 }
 
-fn probability(raw: &[u8]) -> Result<f64> {
-    sonic_rs::from_slice::<f64>(raw)
-        .ok()
-        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+fn probability(raw: &[u8]) -> Result<doc::Decimal<'_>> {
+    doc::Decimal::from_json(raw)
+        .filter(|value| value.is_between(b"0", b"1"))
         .ok_or("invalid provider probability")
 }
 
@@ -192,9 +192,7 @@ pub(crate) fn classification<'a>(
         .filter(|map| map.first() == Some(&b'{') && doc::distinct_keys(map) == Some(tiers.len()))
         .map(classify::Probs::Placed)
         .ok_or("incomplete probabilities")?;
-    classify::consistent(tiers, chosen, |at, tier| {
-        numbers.of(at, tier).and_then(classify::probability)
-    })?;
+    classify::consistent(tiers, chosen, numbers)?;
     Ok(classify::Answer {
         chosen,
         confidence: Some(confidence),

@@ -78,6 +78,28 @@ fn classification_preserves_absent_confidence_and_validates_probabilities() {
 }
 
 #[test]
+fn classification_compares_written_probabilities_exactly() {
+    let r = request();
+    let answer = |easy: &str, hard: &str| {
+        format!(
+            r#"{{"answers":{{"complexity":{{"type":"choice","choice":"easy","probabilities":{{"easy":{easy},"hard":{hard}}}}}}}}}"#
+        )
+    };
+    let equal = answer("0.5", "5e-1");
+    assert!(normalized(&r, equal.as_bytes(), crate::dialect::DIALECT_JEV).is_ok());
+    let lower = answer("0.499999999999999999", "0.500000000000000001");
+    assert_eq!(
+        normalized(&r, lower.as_bytes(), crate::dialect::DIALECT_JEV),
+        Err("choice contradicts probabilities")
+    );
+    let above_one = answer("1.000000000000000001", "0");
+    assert_eq!(
+        normalized(&r, above_one.as_bytes(), crate::dialect::DIALECT_JEV),
+        Err("invalid probabilities")
+    );
+}
+
+#[test]
 fn classification_requires_unique_answer_and_probability_names() {
     let r = request();
     let valid = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#;

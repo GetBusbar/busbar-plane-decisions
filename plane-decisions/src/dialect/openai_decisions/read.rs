@@ -194,9 +194,7 @@ pub(crate) fn classification<'a>(
             for (at, tier) in request.tiers().iter().enumerate() {
                 numbers.of(at, tier).ok_or("incomplete probabilities")?;
             }
-            classify::consistent(request.tiers(), chosen, |at, tier| {
-                numbers.of(at, tier).and_then(classify::probability)
-            })?;
+            classify::consistent(request.tiers(), chosen, numbers)?;
             Some(numbers)
         }
     };

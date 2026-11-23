@@ -4,6 +4,7 @@
 //! as `e`, a sign and digits). No document tree is built.
 
 use crate::spans::{past_ws, scan, value_end};
+use core::cmp::Ordering;
 
 /// Where a writer sends its bytes, a piece at a time.
 pub(crate) type Put<'p> = &'p mut dyn FnMut(&[u8]);
@@ -265,8 +266,10 @@ fn is_number(first: u8) -> bool {
     first == b'-' || first.is_ascii_digit()
 }
 
-/// A number's mantissa as written, and its exponent: whether it is negative, and its digits.
-type NumberParts<'n> = (&'n [u8], Option<(bool, &'n [u8])>);
+/// An optional exponent's sign and written digits.
+type Exponent<'n> = Option<(bool, &'n [u8])>;
+/// A number's written mantissa and exponent.
+type NumberParts<'n> = (&'n [u8], Exponent<'n>);
 
 fn number_parts(number: &[u8]) -> NumberParts<'_> {
     match number.iter().position(|c| matches!(c, b'e' | b'E')) {
@@ -281,6 +284,103 @@ fn number_parts(number: &[u8]) -> NumberParts<'_> {
             (&number[..at], Some((negative, digits)))
         }
     }
+}
+
+/// A JSON number for numeric comparison, borrowing the written digits.
+#[derive(Clone, Copy)]
+pub(crate) struct Decimal<'n> {
+    sign: Ordering,
+    significant: &'n [u8],
+    point: i128,
+    exponent: Exponent<'n>,
+}
+
+impl<'n> Decimal<'n> {
+    /// A number from a validated JSON value.
+    pub(crate) fn from_json(value: &'n [u8]) -> Option<Self> {
+        if !value.first().copied().is_some_and(is_number) {
+            return None;
+        }
+        let (mantissa, exponent) = number_parts(value);
+        let negative = mantissa.first() == Some(&b'-');
+        let nonzero = |b: &u8| matches!(b, b'1'..=b'9');
+        let Some(first) = mantissa.iter().position(nonzero) else {
+            return Some(Self {
+                sign: Ordering::Equal,
+                significant: b"",
+                point: 0,
+                exponent: None,
+            });
+        };
+        let last = mantissa.iter().rposition(nonzero).unwrap_or(first);
+        let dot = mantissa
+            .iter()
+            .position(|&b| b == b'.')
+            .unwrap_or(mantissa.len());
+        // Count places from the first significant digit to the point, skipping the dot itself.
+        let point = dot as i128 - first as i128 + i128::from(dot < first);
+        Some(Self {
+            sign: if negative {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            },
+            significant: &mantissa[first..=last],
+            point,
+            exponent,
+        })
+    }
+
+    /// Whether the number lies in the inclusive interval given by two JSON number literals.
+    pub(crate) fn is_between(self, min: &[u8], max: &[u8]) -> bool {
+        Decimal::from_json(min).is_some_and(|min| self.cmp(min).is_ge())
+            && Decimal::from_json(max).is_some_and(|max| self.cmp(max).is_le())
+    }
+
+    /// Compare the exact decimal values.
+    pub(crate) fn cmp(self, other: Decimal<'_>) -> Ordering {
+        let signs = self.sign.cmp(&other.sign);
+        if signs != Ordering::Equal || self.sign == Ordering::Equal {
+            return signs;
+        }
+        let magnitude = compare_points(self.exponent, other.exponent, other.point - self.point)
+            .then_with(|| {
+                // Trailing zeroes were removed, so any extra digits make a tied prefix bigger.
+                self.significant
+                    .iter()
+                    .filter(|&&b| b != b'.')
+                    .cmp(other.significant.iter().filter(|&&b| b != b'.'))
+            });
+        if self.sign.is_lt() {
+            magnitude.reverse()
+        } else {
+            magnitude
+        }
+    }
+}
+
+/// Compare the difference between two written exponents with the mantissas' point offset.
+fn compare_points(a: Exponent<'_>, b: Exponent<'_>, offset: i128) -> Ordering {
+    let (a_negative, a) = a.unwrap_or((false, b""));
+    let (b_negative, b) = b.unwrap_or((false, b""));
+    let a_sign = if a_negative { -1 } else { 1 };
+    let b_sign = if b_negative { -1 } else { 1 };
+    let width = a.len().max(b.len());
+    let a = core::iter::repeat_n(b'0', width - a.len()).chain(a.iter().copied());
+    let b = core::iter::repeat_n(b'0', width - b.len()).chain(b.iter().copied());
+    let limit = offset.abs().max(2);
+    let mut difference = 0;
+    for (a, b) in a.zip(b) {
+        difference =
+            difference * 10 + a_sign * i128::from(a - b'0') - b_sign * i128::from(b - b'0');
+        // A digit pair can oppose the difference by at most 18. Beyond 2 the magnitude
+        // can only grow. Stopping past the offset keeps the arithmetic bounded by the
+        // mantissa lengths even when the exponents themselves would overflow.
+        if difference.abs() > limit {
+            break;
+        }
+    }
+    difference.cmp(&offset)
 }
 
 /// Whether the values `a` and `b` are the one `serde_json::Value`: a string by its characters, an
@@ -495,5 +595,64 @@ impl Scratch {
     /// `out` and the entries it is built with, apart.
     pub(crate) fn parts(&mut self) -> (&mut Vec<u8>, &mut Vec<Entry>) {
         (&mut self.out, &mut self.entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_order_respects_precision_and_equivalent_spellings() {
+        for (left, right, expected) in [
+            ("0.125000000000000001", "0.125", Ordering::Greater),
+            ("0.125", "0.124999999999999999", Ordering::Greater),
+            ("-2.3", "-2.30", Ordering::Equal),
+            ("-2.31", "-2.3", Ordering::Less),
+            ("1.250E-0001", "125e-3", Ordering::Equal),
+            ("-0.000e+200", "0", Ordering::Equal),
+            ("-1e-400", "-0", Ordering::Less),
+            ("0", "1e-400", Ordering::Less),
+            (
+                "1e1000000000000000000000000000000000000000",
+                "10e999999999999999999999999999999999999999",
+                Ordering::Equal,
+            ),
+            (
+                "1e-1000000000000000000000000000000000000000",
+                "0.1e-999999999999999999999999999999999999999",
+                Ordering::Equal,
+            ),
+            (
+                "1e-1000000000000000000000000000000000000000",
+                "1e-999999999999999999999999999999999999999",
+                Ordering::Less,
+            ),
+            (
+                "1e1000000000000000000000000000000000000000",
+                "2e-1000000000000000000000000000000000000000",
+                Ordering::Greater,
+            ),
+        ] {
+            let a = Decimal::from_json(left.as_bytes()).unwrap();
+            let b = Decimal::from_json(right.as_bytes()).unwrap();
+            assert_eq!(a.cmp(b), expected, "{left} compared with {right}");
+            assert_eq!(b.cmp(a), expected.reverse(), "{right} compared with {left}");
+        }
+    }
+
+    #[test]
+    fn decimal_range_includes_both_boundaries() {
+        for (raw, within) in [
+            ("0.010", true),
+            ("99e-2", true),
+            ("5e-1", true),
+            ("0.009", false),
+            ("1", false),
+        ] {
+            let number = Decimal::from_json(raw.as_bytes()).unwrap();
+            assert_eq!(number.is_between(b"0.01", b"0.99"), within, "{raw}");
+        }
+        assert!(Decimal::from_json(br#""0.5""#).is_none());
     }
 }
