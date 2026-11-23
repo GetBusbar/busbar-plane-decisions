@@ -10,8 +10,10 @@
 //! (core <> IR <> dialects) is proven to change no byte on any served pair.
 //!
 //! The goldens were recorded by CI on the code before the move: when the file is missing or differs,
-//! the test writes what it saw to `$CARGO_TARGET_TMPDIR/xdialect-goldens.tsv` and prints it whole
-//! between `--- goldens ---` markers. A change that is meant to move bytes (a card that changes a
+//! the test writes what it saw to `$CARGO_TARGET_TMPDIR/xdialect-goldens.tsv` and prints a JSON
+//! string between `--- goldens-json ---` markers. Decode it with `jq -j .` to preserve every byte.
+//! This recording branch retains the original product and dependency tree from `96aa0f4491`.
+//! A change that is meant to move bytes (a card that changes a
 //! served pair) records the new lines and says why in its notes.
 
 use std::fmt::Write as _;
@@ -259,6 +261,7 @@ fn every_served_pair_is_byte_for_byte_its_golden() {
         let encoded = sonic_rs::to_string(&seen).expect("the recording serializes");
         panic!(
             "{} served rows differ from {} (or it is missing); first difference at {first}\n\
+             original product tree: 96aa0f4491\n\
              recorded at {}\n--- goldens-json ---\n{encoded}\n--- end goldens-json ---\n\
              --- goldens ---\n{seen}--- end goldens ---",
             served,
