@@ -1689,6 +1689,27 @@ fn escaped_member_names_are_read_decoded() {
     assert_eq!(billed(200, body).expect("a whole count")[0], (DECISION, 4));
 }
 
+#[test]
+fn unknown_key_escapes_do_not_name_or_replace_a_reported_count() {
+    let body = br#"{"usage":{"units":4,"uni\ts":1,"un\its":2},"u\sage":{"units":3},"err\or":true}"#;
+    for at in 0..=body.len() {
+        let mut reading = FarEndReading::default();
+        reading.piece(&body[..at]);
+        reading.piece(&body[at..]);
+        let expected = Some(Units {
+            class: DECISION,
+            source: Source::Reported,
+            amount: 4,
+        });
+        assert_eq!(
+            reading.counts(Some(200)).unwrap()[0],
+            expected,
+            "split at {at}"
+        );
+        assert_eq!(reading.cut(Some(200))[0], expected, "split at {at}");
+    }
+}
+
 /// A non-success bills nothing, whether read whole, after an unreadable count, or cut.
 #[test]
 fn a_non_success_bills_nothing_on_every_path() {

@@ -279,7 +279,8 @@ impl FarEndReading {
                 b'n' => self.key_byte(b'\n'),
                 b'r' => self.key_byte(b'\r'),
                 b't' => self.key_byte(b'\t'),
-                other => self.key_byte(other),
+                b'"' | b'\\' | b'/' => self.key_byte(b),
+                _ => self.key_byte(NOT_ASCII),
             }
         } else if self.hex_left > 0 {
             let digit = char::from(b).to_digit(16).unwrap_or(0x1_0000);
