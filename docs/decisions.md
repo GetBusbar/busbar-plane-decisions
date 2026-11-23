@@ -81,6 +81,8 @@ This is a section fragment: the `decision-service` entry carries the service's c
 
 Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
 
+Stock NanoJev accepts only the top-level `states` field. In a catalog-only deployment, a native `/api/evaluate` request with only `states` has no default route. The ordinary relay forwards any `model` alias supplied for routing, so the stock server rejects that request. `/busbar/decisions/v1/classify` can name a configured NanoJev model because it sends only `states` upstream.
+
 ## Controls
 
 | Setting | Purpose |
@@ -139,4 +141,4 @@ A dialect is a far end's wire: the word a provider entry's `protocol` names, the
 6. Add the catalog entry (name, `protocol`, `base_url`, `auth`) to the engine's `providers.yaml` and its row to the engine's provider docs, and the dialect's row to the table above.
 7. Register the vendor's own test suite if it publishes one; otherwise say that none exists.
 
-What it cost, measured on `openai-decisions`: about 45 lines of product code in those three files, against the 441-line codec and some 20 branch sites of the translating `gemini-decisions`. A relay dialect is a few table rows and a pair rule; a translating one is a codec. Nothing changed in core, the plugin interface or the catalog code. The plane states its provider schema (`D_PROVIDER_SCHEMA`, the closed empty object) once for every dialect, so a provider naming any of its words resolves to it whether the image is linked or dropped in.
+What it cost, measured on `openai-decisions`: about 45 lines of product code in those three files, against the 441-line codec and some 20 branch sites of the translating `gemini-decisions`. A relay dialect is a few table rows and a pair rule; a translating one is a codec. Nothing changed in core, the plugin interface or the catalog code. The plane lists its dialect words and then emits one shared provider schema (`D_PROVIDER_SCHEMA`, the closed empty object), so a provider naming any of those words resolves to the schema whether the image is linked or dropped in.

@@ -88,10 +88,11 @@ dimensions, duration and context tokens. Configured host bounds may be smaller.
 
 Remote media, PDFs, box questions, non-user roles, tool/history blocks, streaming, caching and
 generation options are explicitly unsupported. The translator rejects unsupported fields and
-duplicate object members before egress. Local `/v1/decisions` errors have an `error`
-object with `type`, `code`, `message` and `param`. Gemini non-successes preserve the upstream
-status and body when the body is valid JSON within the size and depth limits, its object keys are
-unique, and `error.message` is a string. A preserved response also carries a nonempty
+duplicate object members before egress. When the plane renders a local `/v1/decisions` error,
+the body contains an `error` object with `type`, `code`, `message` and `param`. The host handles
+`401` authentication refusals. Gemini non-successes preserve the upstream status and body when
+the body is valid JSON within the size and depth limits, its object keys are unique, and
+`error.message` is a string. A preserved response also carries a nonempty
 `Retry-After` up to 128 bytes. Malformed or oversized Gemini responses become bounded 502 errors while known usage
 from an upstream success still settles.
 
