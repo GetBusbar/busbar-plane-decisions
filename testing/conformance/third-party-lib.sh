@@ -42,7 +42,8 @@ tp_stage_git() { # tp_stage_git <dir> <url> <commit>: the pinned revision, unmod
   [ -d "$d/.git" ] || git clone -q "$u" "$d"
   [ "$(git -C "$d" rev-parse HEAD)" = "$s" ] || { git -C "$d" fetch -q origin "$s" || true; git -C "$d" checkout -q "$s"; }
   [ "$(git -C "$d" rev-parse HEAD)" = "$s" ] || tp_die "$d is not at $s"
-  git -C "$d" diff --quiet || tp_die "$d has edits to tracked files: a third-party suite is not ours to edit"
+  git -C "$d" diff --cached --quiet "$s" -- && git -C "$d" diff --quiet -- \
+    || tp_die "$d has edits to tracked files: a third-party suite is not ours to edit"
 }
 
 tp_source() { # tp_source <bundle> <dir> <url> <commit>: the pinned source dir on stdout. The CI job's staged bundle
@@ -129,7 +130,7 @@ tp_result() { # tp_result <leg> <passed> <failed> <total> <log>: one line per le
   printf 'JUDGE\t%s\t%s\tpassed=%s\tfailed=%s\ttotal=%s\tlog=%s\n' "$TP_SUITE" "$1" "$2" "$3" "$4" "$5" | tee -a "$CONFORMANCE_OUT/result.tsv"
 }
 
-tp_pytest_count() { # tp_pytest_count <log>: "<passed> <failed+errors> <skipped> <total>" of the first pytest summary line (deselected ids did not run: not in the total)
+tp_pytest_count() { # tp_pytest_count <log>: "<passed> <failed> <skipped> <total> <errors>" of the first pytest summary line (deselected ids did not run: not in the total)
   local line p f s e x
   line=$(sed 's/\x1b\[[0-9;]*m//g' "$1" | grep -E '^=+ .* in [0-9.]+s' | head -1 || true)
   p=$(printf '%s' "$line" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' || true)
@@ -137,7 +138,7 @@ tp_pytest_count() { # tp_pytest_count <log>: "<passed> <failed+errors> <skipped>
   e=$(printf '%s' "$line" | grep -oE '[0-9]+ errors?' | grep -oE '[0-9]+' || true)
   s=$(printf '%s' "$line" | grep -oE '[0-9]+ skipped' | grep -oE '[0-9]+' || true)
   x=$(printf '%s' "$line" | grep -oE '[0-9]+ (xfailed|xpassed)' | grep -oE '[0-9]+' | paste -sd+ - || true)
-  p=${p:-0}; f=$(( ${f:-0} + ${e:-0} )); s=${s:-0}
-  echo "$p $f $s $(( p + f + s + ${x:-0} ))"
+  p=${p:-0}; f=${f:-0}; s=${s:-0}; e=${e:-0}
+  echo "$p $f $s $(( p + f + s + e + ${x:-0} )) $e"
 }
 

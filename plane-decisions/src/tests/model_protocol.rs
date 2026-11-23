@@ -25,14 +25,30 @@ fn fragment() -> &'static str {
     &body[..body.find("```").expect("the fragment closes")]
 }
 
+/// Read the body of a block in the documented YAML fragment.
+fn stanza<'a>(
+    mut lines: impl Iterator<Item = &'a str>,
+    heading: &str,
+) -> impl Iterator<Item = &'a str> {
+    let indent = heading.len() - heading.trim_start().len();
+    assert!(
+        lines.any(|line| line == heading),
+        "the fragment shows `{heading}`"
+    );
+    lines.take_while(move |line| {
+        let content = line.trim_start();
+        content.is_empty() || line.len() - content.len() > indent
+    })
+}
+
 #[test]
 fn documented_fragment_opens_a_model_that_names_a_provider_and_no_protocol() {
     let text = fragment();
-    assert!(text.contains("provider: decision-service"), "{text}");
+    let models = stanza(stanza(text.lines(), "decisions:"), "  models:");
+    let model: Vec<_> = stanza(models, "    classifier:").collect();
+    assert!(model.contains(&"      provider: decision-service"), "{text}");
     assert!(
-        !text
-            .lines()
-            .any(|l| l.trim_start().starts_with("protocol:")),
+        !model.iter().any(|line| line.starts_with("      protocol:")),
         "a model that names provider: states no protocol; the provider entry states it:\n{text}"
     );
     assert!(
@@ -47,14 +63,10 @@ fn documented_fragment_opens_a_model_that_names_a_provider_and_no_protocol() {
 
 #[test]
 fn documented_fragment_shows_the_provider_entry_stating_the_protocol() {
-    let text = fragment();
-    let provider = text
-        .find("providers:")
-        .map(|at| &text[at..])
-        .expect("the fragment shows the provider entry beside the model");
+    let providers = stanza(fragment().lines(), "providers:");
+    let mut provider = stanza(providers, "  decision-service:");
     let word = provider
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("protocol:"))
+        .find_map(|line| line.strip_prefix("    protocol:"))
         .map(str::trim)
         .expect("the provider entry states protocol");
     assert!(
