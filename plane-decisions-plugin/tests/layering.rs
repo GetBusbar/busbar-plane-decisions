@@ -19,7 +19,7 @@
 //! below its count (or gone) fails too until its row is lowered or removed (the plane-llm
 //! `red.tsv` rule), so a move that empties a file must also empty its row.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
@@ -170,30 +170,125 @@ fn dialect_of(relative: &str) -> Option<&'static str> {
     DIALECT_MODULES.iter().copied().find(|m| *m == stem)
 }
 
-/// The other dialect modules a dialect's code reaches by path (`dialect::x`, `super::x`).
+/// The other dialect modules a dialect's code reaches by path, including through registry aliases.
 fn foreign_imports(source: &str, own: &str) -> Result<Vec<String>, LexError> {
     let mut found = Vec::new();
-    find_foreign_paths(source.parse()?, own, &mut found);
+    find_foreign_paths(source.parse()?, own, &BTreeSet::new(), &mut found);
     Ok(found)
 }
 
-fn find_foreign_paths(stream: TokenStream, own: &str, found: &mut Vec<String>) {
-    let tokens: Vec<_> = stream.into_iter().collect();
-    for (i, token) in tokens.iter().enumerate() {
-        let qualifier = match token {
-            TokenTree::Group(group) => {
-                find_foreign_paths(group.stream(), own, found);
-                continue;
-            }
-            TokenTree::Ident(ident) if ident == "super" => "super",
-            TokenTree::Ident(ident) if ident == "dialect" || ident == "r#dialect" => "dialect",
-            _ => continue,
-        };
-        if let [TokenTree::Punct(first), TokenTree::Punct(second), branch, ..] = &tokens[i + 1..] {
+fn path_tail(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
+    match tokens {
+        [TokenTree::Punct(first), TokenTree::Punct(second), tail @ ..]
             if first.as_char() == ':'
                 && first.spacing() == Spacing::Joint
-                && second.as_char() == ':'
-            {
+                && second.as_char() == ':' =>
+        {
+            Some(tail)
+        }
+        _ => None,
+    }
+}
+
+fn use_branches(tokens: &[TokenTree]) -> impl Iterator<Item = &[TokenTree]> {
+    tokens.split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+}
+
+#[derive(Clone, Copy)]
+enum UsePrefix {
+    Root,
+    Crate,
+    Registry,
+    Other,
+}
+
+/// Track bindings of `crate::dialect`, including `crate::{dialect as name}` and
+/// `crate::dialect::{self as name}`. Ordinary use bindings can shadow inherited aliases.
+fn registry_bindings(tokens: &[TokenTree], prefix: UsePrefix, aliases: &mut BTreeSet<String>) {
+    use UsePrefix::*;
+
+    match tokens {
+        [TokenTree::Group(group)] if group.delimiter() == Delimiter::Brace => {
+            let branches: Vec<_> = group.stream().into_iter().collect();
+            for branch in use_branches(&branches) {
+                registry_bindings(branch, prefix, aliases);
+            }
+        }
+        [TokenTree::Ident(ident), tail @ ..] => {
+            let ident = ident.to_string();
+            let name = ident.strip_prefix("r#").unwrap_or(&ident);
+            let path = match (prefix, name) {
+                (Root, "crate") => Crate,
+                (Crate, "dialect") | (Registry, "self") => Registry,
+                _ => Other,
+            };
+            if let Some(rest) = path_tail(tail) {
+                registry_bindings(rest, path, aliases);
+                return;
+            }
+            let binding = match tail {
+                [TokenTree::Ident(keyword), TokenTree::Ident(alias)] if keyword == "as" => {
+                    alias.to_string()
+                }
+                [] if name != "self" => name.to_owned(),
+                _ => return,
+            };
+            let binding = binding.strip_prefix("r#").unwrap_or(&binding);
+            if matches!(path, Registry) {
+                aliases.insert(binding.to_owned());
+            } else {
+                aliases.remove(binding);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn find_foreign_paths(
+    stream: TokenStream,
+    own: &str,
+    inherited: &BTreeSet<String>,
+    found: &mut Vec<String>,
+) {
+    let tokens: Vec<_> = stream.into_iter().collect();
+    let mut aliases = inherited.clone();
+    // Use items are visible throughout their block, including before the declaration.
+    for (i, token) in tokens.iter().enumerate() {
+        if matches!(token, TokenTree::Ident(ident) if ident == "use") {
+            let rest = &tokens[i + 1..];
+            if let Some(end) = rest.iter().position(
+                |token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';'),
+            ) {
+                registry_bindings(&rest[..end], UsePrefix::Root, &mut aliases);
+            }
+        }
+    }
+
+    for (i, token) in tokens.iter().enumerate() {
+        let qualified = i >= 2 && path_tail(&tokens[i - 2..i]).is_some();
+        let qualifier = match token {
+            TokenTree::Group(group) => {
+                let nested_module = matches!(
+                    &tokens[..i],
+                    [.., TokenTree::Ident(keyword), TokenTree::Ident(_)] if keyword == "mod"
+                );
+                // Branches below `foo::{...}` are relative to `foo`; inline modules have their
+                // own scope. Neither sees bare aliases from this token stream.
+                let empty = BTreeSet::new();
+                let inherited = if qualified || nested_module {
+                    &empty
+                } else {
+                    &aliases
+                };
+                find_foreign_paths(group.stream(), own, inherited, found);
+                continue;
+            }
+            TokenTree::Ident(ident) => ident.to_string(),
+            _ => continue,
+        };
+        let qualifier = qualifier.strip_prefix("r#").unwrap_or(&qualifier);
+        if matches!(qualifier, "super" | "dialect") || (!qualified && aliases.contains(qualifier)) {
+            if let Some([branch, ..]) = path_tail(&tokens[i + 1..]) {
                 find_foreign_branches(qualifier, branch, own, found);
             }
         }
@@ -212,10 +307,7 @@ fn find_foreign_branches(qualifier: &str, branch: &TokenTree, own: &str, found: 
         TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
             // Each entry of a grouped use starts a branch with the same qualifier.
             let entries: Vec<_> = group.stream().into_iter().collect();
-            for entry in entries
-                .split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
-                .filter_map(|entry| entry.first())
-            {
+            for entry in use_branches(&entries).filter_map(|entry| entry.first()) {
                 find_foreign_branches(qualifier, entry, own, found);
             }
         }
@@ -347,6 +439,42 @@ fn foreign_imports_follow_plain_and_grouped_paths() {
             "super::jev",
             "super::openai_decisions",
             "dialect::gemini_decisions"
+        ]
+    );
+}
+
+#[test]
+fn foreign_imports_follow_scoped_registry_aliases() {
+    let sample = r"
+        use registry::jev as legacy;
+        use crate::dialect as registry;
+        use crate::{dialect as grouped};
+        use crate::dialect::{self as renamed};
+        use {grouped::nanojev, renamed::{r#openai_decisions as openai}};
+
+        fn render() {
+            local::gemini_decisions::write();
+            use crate::dialect as local;
+            crate::other::registry::jev::write();
+            use crate::other::{registry::jev};
+            {
+                use crate::other as registry;
+                registry::jev::write();
+            }
+        }
+        fn unrelated() {
+            use crate::other::{dialect as local};
+            local::jev::write();
+        }
+        fn outside() { local::jev::write(); }
+        mod nested { fn f() { registry::jev::write(); } }
+    ";
+    assert_eq!(
+        foreign_imports(sample, "nanojev").unwrap(),
+        [
+            "registry::jev",
+            "renamed::openai_decisions",
+            "local::gemini_decisions"
         ]
     );
 }

@@ -846,21 +846,11 @@ fn form_headers(content_type: &str) -> [Pair<'_>; 2] {
 #[test]
 fn jev_hook_projection_marks_the_conversation_incomplete_when_it_omits_attachments() {
     use busbar_plugin_abi::fail::fact;
-    use busbar_plugin_abi::host_side::HOST;
-    use busbar_plugin_abi::plugin::__rt::{
-        host::{OpenAnswer, OutLease},
-        image::Admitted,
-    };
-    use busbar_plugin_abi::records::{FactRec, Records};
-    use busbar_plugin_abi::types::{Slice, Status};
 
-    let image = Admitted::linked(&busbar_plane_decisions::PLUGIN).expect("the plane admits");
-    let lease = || OutLease::new(vec![0; 4096], 4096).expect("an output lease");
-    let OpenAnswer::Done(Status::OK, Some(instance)) =
-        image.open::<p::Marker>(&HOST, b"{}".to_vec(), 0, &mut lease())
-    else {
-        panic!("the plane opens");
-    };
+    let host = host();
+    let port = host
+        .open_plane("vendor-spec", b"{}")
+        .expect("the plane opens");
     let document =
         br#"{"model":"jev-preview","state":"a short note","questions":{"q":{"type":"noul"}}}"#;
     let request_only = form(&[("request", Some("application/json"), document)]);
@@ -875,50 +865,28 @@ fn jev_hook_projection_marks_the_conversation_incomplete_when_it_omits_attachmen
         (form_type.as_str(), &with_image, FORM_REQUEST, 0),
     ] {
         let headers = form_headers(content_type);
-        let request = p::PlaneReq {
-            route: R_SYSTEMONE,
+        let request = PlaneIn {
             flags: p::RQ_PROJECT,
-            auth: 1,
-            _r: 0,
-            method: Str::new("POST"),
-            path: Str::new(SYSTEMONE),
-            query: Str::EMPTY,
-            headers: Slice::new(&headers),
-            identity: Bytes::EMPTY,
-            request_id: 1,
-            carrier: 0,
-            work: Str::EMPTY,
-            ticket_record: Bytes::EMPTY,
+            ..request(R_SYSTEMONE, SYSTEMONE, &headers)
         };
-        let mut out = lease();
-        let (status, session) = p::pack::request(0, &request, Bytes::new(body), |call| {
-            instance.open_session(p::slot::request, call, &mut out)
-        });
-        assert_eq!(status, Status::OK);
-        let _session = session.expect("a request session");
-        out.with_answer(|bytes| {
-            let mut text_complete = None;
-            let mut conversation = None;
-            for record in Records::new(bytes) {
-                let record = record.expect("a request answer record");
-                match record.tag {
-                    tag::FACT => {
-                        let numeric = record.pod::<FactRec>().expect("a numeric fact");
-                        if numeric.key == fact::PJ_TEXT_COMPLETE {
-                            text_complete = Some(numeric.value);
-                        }
-                    }
-                    tag::CONVERSATION => conversation = Some(record.body),
-                    _ => {}
+        let mut text_complete = None;
+        let mut conversation = None;
+        let _session = port
+            .request(&request, body, &mut |out| match out {
+                PlaneOut::Fact(fact::PJ_TEXT_COMPLETE, value) => {
+                    // The pinned facade does not reexport FactRef, so check its exact Debug value.
+                    text_complete = Some(format!("{value:?}"));
                 }
-            }
-            assert_eq!(text_complete, Some(complete));
-            let turn: Value = sonic_rs::from_slice(conversation.expect("a conversation")).unwrap();
-            assert_eq!(
-                turn["messages"][0]["content"].as_str(),
-                Some(text(expected_document))
-            );
-        });
+                PlaneOut::Conversation(bytes) => conversation = Some(bytes.to_vec()),
+                _ => {}
+            })
+            .expect("a request session");
+        assert_eq!(text_complete, Some(format!("U({complete})")));
+        let turn: Value = sonic_rs::from_slice(&conversation.expect("a conversation")).unwrap();
+        assert_eq!(
+            turn["messages"][0]["content"].as_str(),
+            Some(text(expected_document))
+        );
     }
 }
 
