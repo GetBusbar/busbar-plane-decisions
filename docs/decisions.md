@@ -51,7 +51,11 @@ Which endpoint reaches which model's dialect:
 | `POST /busbar/decisions/v1/classify` | translated | translated | translated | translated |
 | `POST /v1/decisions` | refused | refused | translated | relayed |
 
-A refused pair is not sent: the model is passed over, and when no model is left the caller reads 400 in the endpoint's own error document, with nothing billed, naming why the pair is refused:
+Busbar passes over locally incompatible models before contacting them. If the candidates are
+exhausted and Busbar prepared no upstream request, a local incompatibility yields HTTP 400
+with the last such reason and no charge. If Busbar prepared an upstream request for any
+candidate, exhaustion preserves the host's refusal status and message. Both refusals use
+the endpoint's own error format.
 
 - `/v1/systemone` to a `nanojev` model, `/api/evaluate` to a `jev` one: `jev and nanojev have no published mapping between them`. A `jev` body is not a NanoJev request and the plane invents no translation either way.
 - `/v1/systemone` or `/api/evaluate` to a `gemini-decisions` or `openai-decisions` model: `a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile`.
