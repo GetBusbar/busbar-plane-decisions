@@ -1695,11 +1695,13 @@ fn entry_resolved_once() {
     );
 }
 
-/// The plane's `upstream` splices from what `request` kept: it never calls the searching splice.
+/// The plane's `upstream` splices from what the IR reader kept: it never calls the searching splice.
 /// (The searching splice exists for tests only; a call from the plane would not compile outside
 /// tests, and this states why.)
 #[test]
 fn the_plane_never_searches_a_body_it_already_read() {
+    use crate::counts::{get, MODEL_FINDS, VALIDITY_WALKS};
+
     let plane = include_str!("../plane.rs");
     assert!(!plane.contains("request::spliced("));
     assert!(plane.contains("request::spliced_kept("));
@@ -1708,4 +1710,28 @@ fn the_plane_never_searches_a_body_it_already_read() {
         2,
         "one read at request, one of a hook's rewritten body"
     );
+    assert_eq!(
+        plane.matches("request::read_model(").count(),
+        0,
+        "the plane reads facts through the IR registry"
+    );
+    let ir = include_str!("../ir/decision.rs");
+    assert_eq!(
+        ir.matches("request::read_model(").count(),
+        1,
+        "the IR reader obtains the model and its location in one syntax walk"
+    );
+    let walks = get(&VALIDITY_WALKS);
+    let finds = get(&MODEL_FINDS);
+    for body in [br#"{"model":"before"}"#.as_slice(), br#"{"model":"after"}"#] {
+        let facts = crate::dialect::read_facts(tail::DIALECT_OPENAI, body);
+        let (named, at) = facts.model.expect("readable body").expect("named model");
+        for _ in 0..2 {
+            let mut sent = Vec::new();
+            assert!(spliced_kept(body, Some((&named, at)), "up", &mut sent));
+            assert_eq!(sent, br#"{"model":"up"}"#);
+        }
+    }
+    assert_eq!(get(&VALIDITY_WALKS) - walks, 2);
+    assert_eq!(get(&MODEL_FINDS) - finds, 0);
 }
