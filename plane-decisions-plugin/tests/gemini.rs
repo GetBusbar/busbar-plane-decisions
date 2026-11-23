@@ -139,13 +139,14 @@ fn gemini_native_exchange_is_bounded_and_settles_only_reported_tokens() {
 }
 
 #[test]
-fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_after() {
+fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice() {
     let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
     let port = host.open_plane("gemini-errors", b"{}").unwrap();
     let reported = [
         ("input_tokens".to_owned(), 31, 0, p::SRC_REPORTED),
         ("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED),
     ];
+    let method_error = br#"{"error":{"message":"Method Not Allowed"}}"#.as_slice();
     let cases = [
         (
             200,
@@ -160,6 +161,9 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
             &[],
         ),
         (429, br#"{"error":"retry later"}"#, 502, &[]),
+        (405, method_error, 405, &[]),
+        (405, br#"{"error":"Method Not Allowed"}"#, 502, &[]),
+        (400, method_error, 400, &[]),
         (
             200,
             br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}"#,
@@ -193,6 +197,11 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
         )
         .unwrap();
         head.put_pair(tag::PAIR, "retry-after", b"7").unwrap();
+        head.put_pair(tag::PAIR, "Allow", b"GET, HEAD").unwrap();
+        head.put_pair(tag::PAIR, "x-provider-detail", b"internal")
+            .unwrap();
+        head.put_pair(tag::PAIR, "allow", b"").unwrap();
+        head.put_pair(tag::PAIR, "ALLOW", b"POST").unwrap();
         port.piece(
             &mut session,
             p::FROM_UPSTREAM,
@@ -211,7 +220,7 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
             &mut collect_usage,
         )
         .unwrap();
-        let (mut status, mut body, mut retry) = (None, Vec::new(), None);
+        let (mut status, mut body, mut retry, mut allow) = (None, Vec::new(), None, Vec::new());
         port.piece(
             &mut session,
             p::FROM_UPSTREAM,
@@ -222,6 +231,9 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
                 PlaneOut::Respond { status: value } => status = Some(value),
                 PlaneOut::Body(value) => body.extend_from_slice(value),
                 PlaneOut::Header("retry-after", value) => retry = Some(value.to_vec()),
+                PlaneOut::Header("allow", value) => allow.push(value.to_vec()),
+                PlaneOut::Header("content-type", value) => assert_eq!(value, b"application/json"),
+                PlaneOut::Header(name, _) => panic!("unexpected response field {name}"),
                 out => collect_usage(out),
             },
         )
@@ -230,11 +242,11 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
         assert_eq!(status, Some(expected));
         assert_eq!(usage.as_slice(), expected_usage);
         match (upstream_status, expected) {
-            (429, 429) => {
+            (400, 400) | (405, 405) | (429, 429) => {
                 assert_eq!(body, upstream_body);
                 assert_eq!(retry, Some(b"7".to_vec()));
             }
-            (429, 502) => {
+            (405 | 429, 502) => {
                 let error: Value = sonic_rs::from_slice(&body).unwrap();
                 assert_eq!(
                     error["error"]["message"].as_str(),
@@ -244,7 +256,66 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
             }
             _ => {}
         }
+        if expected == 405 {
+            assert_eq!(allow, [b"GET, HEAD".to_vec(), Vec::new(), b"POST".to_vec()]);
+        } else {
+            assert!(allow.is_empty(), "unexpected Allow on {expected}");
+        }
     }
+}
+
+#[test]
+fn a_new_gemini_attempt_drops_the_previous_405_fields() {
+    let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("gemini-allow-retry", b"{}").unwrap();
+    let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
+    let mut candidate = target();
+    let mut head = Reply::new();
+    head.put_pod(tag::H_STATUS, &U32Rec { value: 405, _r: 0 })
+        .unwrap();
+    let head_without_allow = head.len();
+    head.put_pair(tag::PAIR, "Allow", b"GET").unwrap();
+    for (attempt, head, last) in [
+        (1, head.as_bytes(), p::P_ERROR),
+        (2, &head.as_bytes()[..head_without_allow], p::P_END),
+    ] {
+        candidate.attempt = attempt;
+        port.upstream(&mut session, &candidate, &mut |_| {})
+            .unwrap();
+        for (flags, bytes) in [
+            (p::P_HEAD, head),
+            (
+                p::P_BODY,
+                br#"{"error":{"message":"Method Not Allowed"}}"#.as_slice(),
+            ),
+        ] {
+            port.piece(
+                &mut session,
+                p::FROM_UPSTREAM,
+                0,
+                flags,
+                bytes,
+                &mut |out| assert!(matches!(out, PlaneOut::Attempt { .. })),
+            )
+            .unwrap();
+        }
+        let mut status = None;
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            last,
+            &[],
+            &mut |out| match out {
+                PlaneOut::Respond { status: value } => status = Some(value),
+                PlaneOut::Header("allow", _) => panic!("Allow from the cut attempt"),
+                _ => {}
+            },
+        )
+        .unwrap();
+        assert_eq!(status, (attempt == 2).then_some(405));
+    }
+    port.end(session, &mut |_| {}).unwrap();
 }
 
 #[test]
