@@ -1629,7 +1629,7 @@ fn body_walked_once() {
         get(&FIELD_JUDGEMENTS),
     );
     // What `request` does: the one read, and the caller's fields judged.
-    let (named, at) = super::read_model(body)
+    let (named, at) = read_model(body)
         .expect("a readable body")
         .expect("a named model");
     assert_eq!(named, ModelRead::Text("m".into()));
@@ -1637,12 +1637,7 @@ fn body_walked_once() {
     // What `upstream` does, for each of two attempts.
     for _ in 0..2 {
         let mut sent = Vec::new();
-        assert!(super::spliced_kept(
-            body,
-            Some((&named, at)),
-            "up",
-            &mut sent
-        ));
+        assert!(spliced_kept(body, Some((&named, at)), "up", &mut sent));
         assert_eq!(
             sent,
             br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
@@ -1655,12 +1650,7 @@ fn body_walked_once() {
     }
     // The same name passes through unchanged, still without a search.
     let mut same = Vec::new();
-    assert!(!super::spliced_kept(
-        body,
-        Some((&named, at)),
-        "m",
-        &mut same
-    ));
+    assert!(!spliced_kept(body, Some((&named, at)), "m", &mut same));
     assert!(same.is_empty());
     assert_eq!(
         get(&VALIDITY_WALKS) - walks,
