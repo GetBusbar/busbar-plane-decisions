@@ -172,9 +172,7 @@ fn dialect_of(relative: &str) -> Option<&'static str> {
 
 /// The other dialect modules a dialect's code reaches by path, including through registry aliases.
 fn foreign_imports(source: &str, own: &str) -> Result<Vec<String>, LexError> {
-    let mut found = Vec::new();
-    find_foreign_paths(source.parse()?, own, &BTreeSet::new(), &mut found);
-    Ok(found)
+    PathRule::Dialect(own).scan(source)
 }
 
 fn path_tail(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
@@ -194,75 +192,166 @@ fn use_branches(tokens: &[TokenTree]) -> impl Iterator<Item = &[TokenTree]> {
     tokens.split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
 }
 
-#[derive(Clone, Copy)]
-enum UsePrefix {
-    Root,
-    Crate,
-    Registry,
-    Other,
-}
-
-/// Track bindings of `crate::dialect`, including `crate::{dialect as name}` and
-/// `crate::dialect::{self as name}`. Ordinary use bindings can shadow inherited aliases.
-fn registry_bindings(tokens: &[TokenTree], prefix: UsePrefix, aliases: &mut BTreeSet<String>) {
-    use UsePrefix::*;
-
+/// Collect each binding in a use tree together with its source path. A grouped `self`
+/// binds the last path component, as in `use crate::dialect::{self as registry}`.
+fn use_bindings(
+    tokens: &[TokenTree],
+    path: &mut Vec<String>,
+    bindings: &mut Vec<(String, Vec<String>)>,
+) {
     match tokens {
         [TokenTree::Group(group)] if group.delimiter() == Delimiter::Brace => {
             let branches: Vec<_> = group.stream().into_iter().collect();
             for branch in use_branches(&branches) {
-                registry_bindings(branch, prefix, aliases);
+                use_bindings(branch, path, bindings);
             }
+        }
+        [TokenTree::Punct(star)] if star.as_char() == '*' => {
+            bindings.push(("*".to_owned(), path.clone()));
         }
         [TokenTree::Ident(ident), tail @ ..] => {
             let ident = ident.to_string();
             let name = ident.strip_prefix("r#").unwrap_or(&ident);
-            let path = match (prefix, name) {
-                (Root, "crate") => Crate,
-                (Crate, "dialect") | (Registry, "self") => Registry,
-                _ => Other,
-            };
-            if let Some(rest) = path_tail(tail) {
-                registry_bindings(rest, path, aliases);
-                return;
+            let grouped_self = name == "self" && !path.is_empty();
+            if !grouped_self {
+                path.push(name.to_owned());
             }
-            let binding = match tail {
-                [TokenTree::Ident(keyword), TokenTree::Ident(alias)] if keyword == "as" => {
-                    alias.to_string()
-                }
-                [] if name != "self" => name.to_owned(),
-                _ => return,
-            };
-            let binding = binding.strip_prefix("r#").unwrap_or(&binding);
-            if matches!(path, Registry) {
-                aliases.insert(binding.to_owned());
+            if let Some(rest) = path_tail(tail) {
+                use_bindings(rest, path, bindings);
             } else {
-                aliases.remove(binding);
+                let binding = match tail {
+                    [TokenTree::Ident(keyword), TokenTree::Ident(alias)] if keyword == "as" => {
+                        let alias = alias.to_string();
+                        Some(alias.strip_prefix("r#").unwrap_or(&alias).to_owned())
+                    }
+                    [] => path.last().cloned(),
+                    _ => None,
+                };
+                if let Some(binding) = binding {
+                    bindings.push((binding, path.clone()));
+                }
+            }
+            if !grouped_self {
+                path.pop();
             }
         }
         _ => {}
     }
 }
 
-fn find_foreign_paths(
-    stream: TokenStream,
-    own: &str,
-    inherited: &BTreeSet<String>,
-    found: &mut Vec<String>,
-) {
-    let tokens: Vec<_> = stream.into_iter().collect();
-    let mut aliases = inherited.clone();
-    // Use items are visible throughout their block, including before the declaration.
+#[derive(Default, Clone)]
+struct Scope {
+    aliases: BTreeSet<String>,
+    driven_glob: bool,
+}
+
+fn refers_to_module(
+    path: &[String],
+    module: &str,
+    aliases: &BTreeSet<String>,
+    module_names: Option<&BTreeSet<String>>,
+) -> bool {
+    match path {
+        [root, name] if root == "crate" => name == module,
+        [root, name] if root == "self" => module_names.unwrap_or(aliases).contains(name),
+        [name] => aliases.contains(name),
+        _ => false,
+    }
+}
+
+/// Local use items shadow inherited imports throughout the block. Start with the
+/// unshadowed names, then follow local renames until no further alias resolves.
+/// `self::` always starts at the enclosing module, including inside a function.
+fn scope_for(
+    tokens: &[TokenTree],
+    rule: PathRule<'_>,
+    inherited: &Scope,
+    module_names: Option<&BTreeSet<String>>,
+) -> Scope {
+    let mut bindings = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         if matches!(token, TokenTree::Ident(ident) if ident == "use") {
             let rest = &tokens[i + 1..];
             if let Some(end) = rest.iter().position(
                 |token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';'),
             ) {
-                registry_bindings(&rest[..end], UsePrefix::Root, &mut aliases);
+                use_bindings(&rest[..end], &mut Vec::new(), &mut bindings);
             }
         }
     }
+    let mut scope = inherited.clone();
+    for (binding, _) in &bindings {
+        scope.aliases.remove(binding);
+    }
+    loop {
+        let previous = scope.aliases.len();
+        for (binding, path) in &bindings {
+            if binding != "*" && refers_to_module(path, rule.module(), &scope.aliases, module_names)
+            {
+                scope.aliases.insert(binding.clone());
+            }
+        }
+        if scope.aliases.len() == previous {
+            break;
+        }
+    }
+    if matches!(rule, PathRule::Governance) {
+        scope.driven_glob |= bindings.iter().any(|(binding, path)| {
+            binding == "*" && refers_to_module(path, rule.module(), &scope.aliases, module_names)
+        });
+        // Explicit imports and locally declared functions take precedence over a glob.
+        if bindings.iter().any(|(binding, _)| binding == "chars_of")
+            || tokens.windows(2).any(|pair| {
+                matches!(pair,
+                    [TokenTree::Ident(keyword), TokenTree::Ident(name)]
+                        if keyword == "fn" && (name == "chars_of" || name == "r#chars_of")
+                )
+            })
+        {
+            scope.driven_glob = false;
+        }
+    }
+    scope
+}
+
+#[derive(Clone, Copy)]
+enum PathRule<'a> {
+    Dialect(&'a str),
+    Governance,
+}
+
+impl PathRule<'_> {
+    fn module(self) -> &'static str {
+        match self {
+            Self::Dialect(_) => "dialect",
+            Self::Governance => "driven",
+        }
+    }
+
+    fn prohibits(self, name: &str) -> bool {
+        match self {
+            Self::Dialect(own) => name != own && DIALECT_MODULES.contains(&name),
+            Self::Governance => matches!(name, "chars_of" | "read_model"),
+        }
+    }
+
+    fn scan(self, source: &str) -> Result<Vec<String>, LexError> {
+        let mut found = Vec::new();
+        find_paths(source.parse()?, self, &Scope::default(), None, &mut found);
+        Ok(found)
+    }
+}
+
+fn find_paths(
+    stream: TokenStream,
+    rule: PathRule<'_>,
+    inherited: &Scope,
+    module_names: Option<&BTreeSet<String>>,
+    found: &mut Vec<String>,
+) {
+    let tokens: Vec<_> = stream.into_iter().collect();
+    let scope = scope_for(&tokens, rule, inherited, module_names);
+    let module_names = module_names.unwrap_or(&scope.aliases);
 
     for (i, token) in tokens.iter().enumerate() {
         let qualified = i >= 2 && path_tail(&tokens[i - 2..i]).is_some();
@@ -274,33 +363,46 @@ fn find_foreign_paths(
                 );
                 // Branches below `foo::{...}` are relative to `foo`; inline modules have their
                 // own scope. Neither sees bare aliases from this token stream.
-                let empty = BTreeSet::new();
-                let inherited = if qualified || nested_module {
-                    &empty
+                if nested_module || qualified {
+                    find_paths(group.stream(), rule, &Scope::default(), None, found);
                 } else {
-                    &aliases
-                };
-                find_foreign_paths(group.stream(), own, inherited, found);
+                    find_paths(group.stream(), rule, &scope, Some(module_names), found);
+                }
                 continue;
             }
             TokenTree::Ident(ident) => ident.to_string(),
             _ => continue,
         };
         let qualifier = qualifier.strip_prefix("r#").unwrap_or(&qualifier);
-        if matches!(qualifier, "super" | "dialect") || (!qualified && aliases.contains(qualifier)) {
+        // A driven glob can bring the function into scope without a path at the call site.
+        if scope.driven_glob
+            && !qualified
+            && !matches!(&tokens[..i], [.., TokenTree::Punct(dot)] if dot.as_char() == '.')
+            && qualifier == "chars_of"
+            && matches!(tokens.get(i + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+        {
+            found.push(qualifier.to_owned());
+        }
+        if qualifier == rule.module()
+            || (matches!(rule, PathRule::Dialect(_)) && qualifier == "super")
+            || (!qualified && scope.aliases.contains(qualifier))
+            || (qualified
+                && matches!(&tokens[..i-2], [.., TokenTree::Ident(root)] if root == "self")
+                && module_names.contains(qualifier))
+        {
             if let Some([branch, ..]) = path_tail(&tokens[i + 1..]) {
-                find_foreign_branches(qualifier, branch, own, found);
+                find_branches(qualifier, branch, rule, found);
             }
         }
     }
 }
 
-fn find_foreign_branches(qualifier: &str, branch: &TokenTree, own: &str, found: &mut Vec<String>) {
+fn find_branches(qualifier: &str, branch: &TokenTree, rule: PathRule<'_>, found: &mut Vec<String>) {
     match branch {
         TokenTree::Ident(ident) => {
             let name = ident.to_string();
             let name = name.strip_prefix("r#").unwrap_or(&name);
-            if name != own && DIALECT_MODULES.contains(&name) {
+            if rule.prohibits(name) {
                 found.push(format!("{qualifier}::{name}"));
             }
         }
@@ -308,7 +410,7 @@ fn find_foreign_branches(qualifier: &str, branch: &TokenTree, own: &str, found: 
             // Each entry of a grouped use starts a branch with the same qualifier.
             let entries: Vec<_> = group.stream().into_iter().collect();
             for entry in use_branches(&entries).filter_map(|entry| entry.first()) {
-                find_foreign_branches(qualifier, entry, own, found);
+                find_branches(qualifier, entry, rule, found);
             }
         }
         _ => {}
@@ -383,13 +485,12 @@ fn the_core_and_the_ir_name_no_dialect_beyond_the_shrinking_list() {
 #[test]
 fn request_governance_reads_facts_through_the_ir_registry() {
     let source = std::fs::read_to_string(src().join("plane.rs")).unwrap();
-    let source = code(&source);
-    for bypass in ["driven::read_model(", "driven::chars_of("] {
-        assert!(
-            !source.contains(bypass),
-            "plane.rs bypasses the request IR with {bypass}"
-        );
-    }
+    let bypasses = PathRule::Governance.scan(&source).unwrap();
+    assert!(
+        bypasses.is_empty(),
+        "plane.rs bypasses the request IR with {}",
+        bypasses.join(", ")
+    );
 }
 
 #[test]
@@ -491,4 +592,66 @@ fn foreign_imports_ignore_prose_and_unrelated_identifiers() {
         }
     "##;
     assert!(foreign_imports(sample, "nanojev").unwrap().is_empty());
+}
+
+#[test]
+fn registry_alias_chains_respect_use_scope_and_declaration_order() {
+    let sample = r"
+        use self::grouped as wires;
+        use registry::{self as grouped};
+        use crate::dialect as registry;
+        fn render() {
+            use wires as local;
+            local::jev::read();
+            {
+                use local as shadow;
+                use crate::other as local;
+                shadow::jev::read();
+                use crate::other as grouped;
+                use self::grouped as module_wires;
+                module_wires::openai_decisions::write();
+            }
+            local::gemini_decisions::write();
+        }
+    ";
+    assert_eq!(
+        foreign_imports(sample, "nanojev").unwrap(),
+        [
+            "local::jev",
+            "module_wires::openai_decisions",
+            "local::gemini_decisions"
+        ]
+    );
+}
+
+#[test]
+fn governance_guard_finds_driven_readers_and_allows_ir_readers() {
+    let sample = r#"
+        use crate::driven::{self, chars_of as count};
+        use crate::ir::request::read_model;
+        struct Local;
+        impl Local { fn chars_of(&self) {} }
+        fn examine(body: &[u8]) {
+            driven::chars_of (body);
+            count(body);
+            read_model(body);
+            crate::ir::request::read_model(body);
+            let _ = "driven::chars_of(body)";
+            // driven::read_model(body)
+            {
+                use crate::driven::*;
+                Local.chars_of();
+                chars_of (body);
+            }
+            {
+                use crate::driven::*;
+                fn chars_of(_: &[u8]) {}
+                chars_of(body);
+            }
+        }
+    "#;
+    assert_eq!(
+        PathRule::Governance.scan(sample).unwrap(),
+        ["driven::chars_of", "driven::chars_of", "chars_of"]
+    );
 }
