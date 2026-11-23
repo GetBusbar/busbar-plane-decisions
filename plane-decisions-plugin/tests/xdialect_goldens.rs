@@ -10,8 +10,8 @@
 //! (core <> IR <> dialects) is proven to change no byte on any served pair.
 //!
 //! The goldens were recorded by CI on the code before the move: when the file is missing or differs,
-//! the test writes what it saw to `$CARGO_TARGET_TMPDIR/xdialect-goldens.tsv` and prints it whole
-//! between `--- goldens ---` markers. A change that is meant to move bytes (a card that changes a
+//! the test writes what it saw to `$CARGO_TARGET_TMPDIR/xdialect-goldens.tsv` and prints it whole,
+//! one cell a line (see `one_cell_a_line`), between `--- goldens` markers. A change that is meant to move bytes (a card that changes a
 //! served pair) records the new lines and says why in its notes.
 
 use std::fmt::Write as _;
@@ -257,10 +257,37 @@ fn every_served_pair_is_byte_for_byte_its_golden() {
             );
         panic!(
             "{} served rows differ from {} (or it is missing); first difference at {first}\n\
-             recorded at {}\n--- goldens ---\n{seen}--- end goldens ---",
+             recorded at {}\n--- goldens (one cell a line: {TAB} is a tab, {NEWLINE} ends a line) ---\n\
+             {}--- end goldens ---",
             served,
             golden_path.display(),
-            recorded.display()
+            recorded.display(),
+            one_cell_a_line(&seen)
         );
     }
+}
+
+/// What stands for a tab in the printed goldens. Every golden field is ASCII (`field` escapes
+/// the bytes), so this sign never stands for itself.
+const TAB: char = '\u{2409}';
+/// What ends a golden line inside its cell's printed line.
+const NEWLINE: char = '\u{2424}';
+
+/// The goldens printed one cell a line, tabs and in-cell line ends as visible signs: the CI
+/// report of a failed test keeps neither tabs nor more than a few hundred lines, so the whole
+/// table is printed in a form that reaches the reader byte for byte once the signs are turned
+/// back (`perl -CSD -ne 'chomp; s/\x{2424}/\n/g; s/\x{2409}/\t/g; print'`).
+fn one_cell_a_line(seen: &str) -> String {
+    let mut printed = String::with_capacity(seen.len());
+    for line in seen.lines() {
+        if line.starts_with("cell\t") && !printed.is_empty() {
+            printed.push('\n');
+        }
+        for ch in line.chars() {
+            printed.push(if ch == '\t' { TAB } else { ch });
+        }
+        printed.push(NEWLINE);
+    }
+    printed.push('\n');
+    printed
 }
