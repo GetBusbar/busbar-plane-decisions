@@ -3,7 +3,4 @@
 # literals in it name a dialect today. The list only shrinks: each move of dialect code into
 # src/dialect/<dialect>/ (reached through the registry src/dialect/mod.rs) lowers or removes a row.
 # Recorded on dev 189e0f7 before any move (card DECISIONS-IR part 1).
-driven.rs	19
-ops.rs	4
-plane.rs	14
-settings.rs	1
+# Emptied by card DECISIONS-IR-S3-S2: every dialect name lives under src/dialect/; a new row is a regression.
