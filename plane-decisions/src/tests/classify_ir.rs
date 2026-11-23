@@ -1,0 +1,124 @@
+//! The classify contract read and written through each dialect of the registry: the requests a
+//! member is sent and the normalized answer its reply becomes.
+use super::*;
+use sonic_rs::{json, JsonContainerTrait, JsonValueTrait, Value};
+fn request() -> Request {
+    Request::parse(br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#).unwrap()
+}
+fn normalized(r: &Request, bytes: &[u8], dialect: u32) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    crate::dialect::classify_answer(dialect, r, bytes, &mut out).map(|()| out)
+}
+fn provider_body(r: &Request, dialect: u32, upstream: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::new();
+    crate::dialect::classify_request(dialect, r, upstream, &mut out)
+        .expect("the dialect writes this classify request");
+    out
+}
+/// `value` as the document writer spells it (`doc`: members in name order, the way
+/// `serde_json::Value` spelled them). A sonic-rs object keeps no member order of its own, so
+/// its `to_vec` cannot be the oracle.
+fn spelled(value: &Value) -> Vec<u8> {
+    fn spell(value: &Value, out: &mut Vec<u8>) {
+        if let Some(object) = value.as_object() {
+            let mut members: Vec<(&str, &Value)> = object.iter().collect();
+            members.sort_by(|a, b| a.0.cmp(b.0));
+            out.push(b'{');
+            for (at, (name, member)) in members.into_iter().enumerate() {
+                if at != 0 {
+                    out.push(b',');
+                }
+                sonic_rs::to_writer(&mut *out, name).unwrap();
+                out.push(b':');
+                spell(member, out);
+            }
+            out.push(b'}');
+        } else if let Some(array) = value.as_array() {
+            out.push(b'[');
+            for (at, element) in array.iter().enumerate() {
+                if at != 0 {
+                    out.push(b',');
+                }
+                spell(element, out);
+            }
+            out.push(b']');
+        } else {
+            sonic_rs::to_writer(&mut *out, value).unwrap();
+        }
+    }
+    let mut out = Vec::new();
+    spell(value, &mut out);
+    out
+}
+/// [`spelled`], as the text a JSON string carries.
+fn spelled_text(value: &Value) -> String {
+    String::from_utf8(spelled(value)).unwrap()
+}
+#[test]
+fn classification_preserves_absent_confidence_and_validates_probabilities() {
+    let r = request();
+    let out=normalized(&r,br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#,0).unwrap();
+    assert!(sonic_rs::from_slice::<Value>(&out).unwrap()["confidence"].is_null());
+    for body in [
+        json!({"choice":"arbitrary","confidence":1.0}),
+        json!({"choice":"easy","confidence":1.1}),
+        json!({"choice":"easy","probabilities":{"easy":0.8}}),
+        json!({"choice":"easy","probabilities":{"easy":0.8,"hard":0.8}}),
+        json!({"choice":"easy","probabilities":{"easy":0.2,"hard":0.8}}),
+    ] {
+        let mut body = body;
+        body["type"] = json!("choice");
+        assert!(normalized(
+            &r,
+            &sonic_rs::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
+            0
+        )
+        .is_err());
+    }
+}
+#[test]
+fn classification_dialect_requests_and_nano_answer() {
+    let r = request();
+    let j: Value = sonic_rs::from_slice(&provider_body(&r, 0, Some("pinned"))).unwrap();
+    assert_eq!(j["model"], "pinned");
+    assert_eq!(j["questions"]["complexity"]["type"], "choice");
+    let n: Value = sonic_rs::from_slice(&provider_body(&r, 1, None)).unwrap();
+    assert_eq!(n["states"][0]["id"], "complexity");
+    assert_eq!(
+        n.as_object().unwrap().len(),
+        1,
+        "NanoJev only accepts the states envelope"
+    );
+    let result=normalized(&r,br#"{"states":[{"id":"complexity","answers":{"complexity":{"type":"choice","choice":"hard","confidence":0.99}}}]}"#,1).unwrap();
+    assert!(
+        sonic_rs::from_slice::<Value>(&result).unwrap()["confidence"].is_null(),
+        "unrecognized NanoJev confidence is not assigned Jev semantics"
+    );
+}
+/// The bytes the provider and the caller read are the ones the document tree wrote.
+#[test]
+fn classification_bytes_are_the_documents_serialization() {
+    let r = request();
+    let criteria = json!({
+        "easy": spelled_text(&json!({"description":"simple","examples":[]})),
+        "hard": spelled_text(&json!({"description":"complex","examples":[]})),
+    });
+    let questions =
+        json!({"complexity":{"type":"choice","instructions":INSTRUCTIONS,"criteria":criteria}});
+    let state = json!([{"role":"user","text":"hello"}]);
+    assert_eq!(
+        provider_body(&r, 0, Some("pinned")),
+        spelled(&json!({"model":"pinned","state":state,"questions":questions}))
+    );
+    assert_eq!(
+        provider_body(&r, 1, None),
+        spelled(
+            &json!({"states":[{"id":"complexity","state":spelled_text(&state),"questions":questions}]})
+        )
+    );
+    let answer = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","confidence":1E0,"probabilities":{"hard":0.1e0,"easy":9E-1}}}}"#;
+    assert_eq!(
+        String::from_utf8(normalized(&r, answer, 0).unwrap()).unwrap(),
+        r#"{"confidence":1.0,"label":"easy","probabilities":{"easy":9e-1,"hard":0.1e+0},"schema":"jev-choice-v1","source":"jev","version":1}"#
+    );
+}

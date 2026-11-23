@@ -14,17 +14,17 @@ jev	jev	decide	whole	jev-score	served	-	-
 jev	jev	decide	whole	jev-image	served	-	-
 jev	jev	decide	whole	jev-error	served	-	-
 jev	jev	decide	whole	jev-unreadable	served	-	-
-jev	nanojev	decide	whole	jev-predicate	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
-jev	gemini-decisions	decide	whole	jev-predicate	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
-jev	openai-decisions	decide	whole	jev-predicate	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
+jev	nanojev	decide	whole	jev-predicate	refused	400 api_usage_error jev and nanojev have no published mapping between them	-
+jev	gemini-decisions	decide	whole	jev-predicate	refused	400 api_usage_error a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
+jev	openai-decisions	decide	whole	jev-predicate	refused	400 api_usage_error a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
 nanojev	nanojev	decide	whole	nanojev-predicate	served	-	-
 nanojev	nanojev	decide	whole	nanojev-choice	served	-	-
 nanojev	nanojev	decide	whole	nanojev-score	served	-	-
 nanojev	nanojev	decide	whole	nanojev-error	served	-	-
 nanojev	nanojev	decide	whole	nanojev-unreadable	served	-	-
-nanojev	jev	decide	whole	nanojev-routed	refused	400 - unsupported Decisions ingress and target profile	-
-nanojev	gemini-decisions	decide	whole	nanojev-routed	refused	400 - unsupported Decisions ingress and target profile	-
-nanojev	openai-decisions	decide	whole	nanojev-routed	refused	400 - unsupported Decisions ingress and target profile	-
+nanojev	jev	decide	whole	nanojev-routed	refused	400 - jev and nanojev have no published mapping between them	-
+nanojev	gemini-decisions	decide	whole	nanojev-routed	refused	400 - a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
+nanojev	openai-decisions	decide	whole	nanojev-routed	refused	400 - a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
 openai-decisions	gemini-decisions	decide	whole	openai-predicate	served	-	-
 openai-decisions	gemini-decisions	decide	whole	openai-choice	served	-	-
 openai-decisions	gemini-decisions	decide	whole	openai-score	served	-	-
@@ -37,12 +37,12 @@ openai-decisions	openai-decisions	decide	whole	openai-score	served	-	-
 openai-decisions	openai-decisions	decide	whole	openai-image	served	-	-
 openai-decisions	openai-decisions	decide	whole	openai-error	served	-	-
 openai-decisions	openai-decisions	decide	whole	openai-unreadable	served	-	-
-openai-decisions	jev	decide	whole	openai-predicate	refused	400 invalid_request_error unsupported Decisions ingress and target profile	-
-openai-decisions	nanojev	decide	whole	openai-predicate	refused	400 invalid_request_error unsupported Decisions ingress and target profile	-
+openai-decisions	jev	decide	whole	openai-predicate	refused	400 invalid_request_error an OpenAI Decisions request has no published mapping to a legacy Decisions dialect	-
+openai-decisions	nanojev	decide	whole	openai-predicate	refused	400 invalid_request_error an OpenAI Decisions request has no published mapping to a legacy Decisions dialect	-
 classify	jev	classify	whole	classify-jev	served	-	-
 classify	nanojev	classify	whole	classify-nanojev	served	-	-
 classify	openai-decisions	classify	whole	classify-openai	served	-	-
-classify	gemini-decisions	classify	whole	classify-jev	refused	400 api_usage_error unsupported Decisions ingress and target profile	-
+classify	gemini-decisions	classify	whole	classify-gemini	served	-	-
 jev	jev	decide	whole	billing	served	-	-
 nanojev	nanojev	decide	whole	billing	served	-	-
 openai-decisions	gemini-decisions	decide	whole	billing	served	-	-

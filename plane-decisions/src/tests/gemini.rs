@@ -1,10 +1,11 @@
 use super::{
-    decisions::{self, Request},
-    gemini,
+    gemini_decisions::{read, write},
+    openai_decisions,
 };
+use crate::dialect;
+use crate::ir::decision::{self, Request};
 use crate::{
     doc,
-    driven::tail,
     reading::{FarEndReading, Source},
 };
 
@@ -14,21 +15,22 @@ const ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confiden
 /// The request as an attempt reads it: the document check the session's body has passed, then
 /// the parse.
 fn parsed(body: &[u8]) -> Result<Request<'_>, &'static str> {
-    decisions::document(body, decisions::REQUEST_LIMIT)?;
-    Request::parse(body)
+    decision::document(body, decision::REQUEST_LIMIT)?;
+    openai_decisions::read::request(body)
 }
 
 fn encoded(body: &[u8]) -> Result<Vec<u8>, &'static str> {
     let request = parsed(body)?;
     let mut output = Vec::new();
-    gemini::encode(&request, "gemini-decision-1", &mut output)?;
+    write::encode(&request, "gemini-decision-1", &mut output)?;
     Ok(output)
 }
 
 fn normalized(body: &[u8], answer: &[u8]) -> Result<Vec<u8>, &'static str> {
     let request = parsed(body)?;
     let mut output = Vec::new();
-    gemini::normalize(&request, "gemini-decision-1", answer, &mut output)?;
+    let answer = read::answer(&request, answer)?;
+    openai_decisions::write::answer(&request, &answer, &mut output)?;
     Ok(output)
 }
 
@@ -37,8 +39,8 @@ fn predicate_uses_selected_native_model_and_restores_array_result() {
     assert_eq!(encoded(PREDICATE).unwrap(), br#"{"model":"gemini-decision-1","input":[{"type":"text","text":"Evidence"}],"questions":{"q000":{"instructions":"Is it true?","type":"noul"}}}"#);
     assert_eq!(normalized(PREDICATE, ANSWER).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"predicate","probability":0.8}],"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
     let mut bytes = Vec::new();
-    let request = Request::parse(PREDICATE).unwrap();
-    assert!(gemini::encode(&request, "gemini-generic-llm", &mut bytes).is_err());
+    let request = openai_decisions::read::request(PREDICATE).unwrap();
+    assert!(write::encode(&request, "gemini-generic-llm", &mut bytes).is_err());
 }
 
 #[test]
@@ -112,15 +114,15 @@ fn unsupported_and_ambiguous_requests_are_refused_before_encoding() {
         r#"{{"model":"a","input":"x","questions":[{}]}}"#,
         vec![question; 129].join(",")
     );
-    assert!(Request::parse(body.as_bytes()).is_err());
+    assert!(openai_decisions::read::request(body.as_bytes()).is_err());
     let mut bytes = Vec::new();
-    let mut bounded = decisions::Output::new(&mut bytes, 3);
+    let mut bounded = decision::Output::new(&mut bytes, 3);
     bounded.raw(b"1234");
     assert!(bounded.finish().is_err());
     assert!(bytes.is_empty());
-    assert!(decisions::document(b"{}", 1).is_err());
+    assert!(decision::document(b"{}", 1).is_err());
     let deep = format!("{}0{}", "[".repeat(101), "]".repeat(101));
-    assert!(decisions::document(deep.as_bytes(), decisions::REQUEST_LIMIT).is_err());
+    assert!(decision::document(deep.as_bytes(), decision::REQUEST_LIMIT).is_err());
 }
 
 #[test]
@@ -144,7 +146,7 @@ fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
             r#"{{"usage":{{"total_input_tokens":{count},"total_output_tokens":0,"total_tokens":{count}}}}}"#
         );
         for chunk in [1, 7, 64] {
-            let mut reading = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+            let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
             for piece in body.as_bytes().chunks(chunk) {
                 reading.piece(piece);
             }
@@ -157,7 +159,7 @@ fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
         }
     }
     for value in ["null", "1.0", "1e3", "-1", "18446744073709551616", "\"3\""] {
-        assert_eq!(gemini::token(value.as_bytes()), None, "{value}");
+        assert_eq!(decision::token(value.as_bytes()), None, "{value}");
     }
 }
 
@@ -170,7 +172,7 @@ fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
         br#"{"usage":{"total_input_tokens":17,"total_output_tokens":2,"total_tokens":19}}"#,
         br#"{"usage":{"total_input_tokens":17}}"#,
     ] {
-        let mut reading = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
         reading.piece(body);
         assert!(reading.counts(Some(200)).is_err());
         let counts = reading.floored(Some(200));
@@ -178,11 +180,11 @@ fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
         assert_eq!(counts[1].unwrap().amount, 17);
         assert_eq!(counts[3], None);
     }
-    let mut empty = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+    let mut empty = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
     empty.piece(b"{}");
     assert!(empty.counts(Some(200)).is_err());
     assert_eq!(empty.floored(Some(200)), [None; 4]);
-    let mut cut = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+    let mut cut = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
     cut.piece(br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":1"#);
     assert_eq!(cut.cut(Some(200))[1].unwrap().amount, 17);
     assert_eq!(cut.cut(Some(200))[0], None);

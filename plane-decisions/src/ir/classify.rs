@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The classify contract (`/busbar/decisions/v1/classify`), Busbar's own: the versioned, bounded
+//! request, the one question it asks, and the normalized answer. It names no dialect: a member is
+//! asked through its dialect's writer and answers through its dialect's reader, both reached
+//! through the registry ([`crate::dialect::classify_request`], [`crate::dialect::classify_answer`]).
+//! Provider evidence never leaves the plane: only the normalized answer is written.
+use crate::doc::{self, Put, Unescaped};
+use crate::ir::decision;
+use serde::Deserialize;
+
+pub(crate) type Result<T> = core::result::Result<T, &'static str>;
+
+/// JSON `null`.
+pub(crate) const NULL: &[u8] = b"null";
+
+/// A member's answer read into the contract: the chosen tier (an index into
+/// [`Request::tiers`]), the confidence, each tier's probabilities as written, and the
+/// `schema`/`source` members that close the normalized answer, as the answering dialect names
+/// them.
+pub(crate) struct Answer<'a> {
+    pub(crate) chosen: usize,
+    pub(crate) confidence: Option<f64>,
+    pub(crate) probabilities: Option<Probs<'a>>,
+    /// The bytes after the `probabilities` member: `,"schema":..,"source":..,"version":1}`.
+    pub(crate) provenance: &'static [u8],
+}
+
+/// The reader of a dialect: a member's whole answer document (its trimmed JSON value) read into
+/// the contract for `request`.
+pub(crate) type Reader = for<'a> fn(&Request, &'a [u8]) -> Result<Answer<'a>>;
+
+/// The probabilities of an answer, kept as the text the provider wrote and read per tier.
+#[derive(Clone, Copy)]
+pub(crate) enum Probs<'a> {
+    /// An object with one member per tier label.
+    Named(&'a [u8]),
+    /// An array of `{value, probability}`, one element per tier.
+    Listed(&'a [u8]),
+    /// An object with one member per tier, named by the tier's place in label order as the
+    /// request named it ([`crate::ir::decision::id`] `c`).
+    Placed(&'a [u8]),
+}
+
+impl<'a> Probs<'a> {
+    /// The probability text written for `tier`, the `at`th tier in label order.
+    pub(crate) fn of(self, at: usize, tier: &Tier) -> Option<&'a [u8]> {
+        match self {
+            Self::Named(map) => doc::member(map, &tier.label),
+            Self::Placed(map) => doc::member(map, decision::id_text(&decision::id(b'c', at))),
+            Self::Listed(list) => doc::Elems::new(list)?.find_map(|element| {
+                let value =
+                    doc::member(element, "value").filter(|value| value.first() == Some(&b'"'))?;
+                if tier.label.bytes().eq(Unescaped::of(value)) {
+                    doc::member(element, "probability")
+                } else {
+                    None
+                }
+            }),
+        }
+    }
+}
+
+pub(crate) const MAX_BYTES: usize = 65_536;
+pub(crate) const PATH: &str = "/busbar/decisions/v1/classify";
+
+/// What the provider is asked to judge the latest request by.
+pub(crate) const INSTRUCTIONS: &str = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tier {
+    label: String,
+    description: String,
+    #[serde(default)]
+    examples: Vec<String>,
+}
+
+impl Tier {
+    /// The tier's label.
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The criterion the provider reads for this tier: its description and examples, as JSON.
+    pub(crate) fn criterion(&self, put: Put<'_>) {
+        put(br#"{"description":"#);
+        doc::put_string(&self.description, &mut *put);
+        put(br#","examples":["#);
+        for (at, example) in self.examples.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            doc::put_string(example, &mut *put);
+        }
+        put(b"]}");
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Request {
+    version: u32,
+    model: String,
+    messages: Vec<Message>,
+    /// Sorted by label once parsed: a label is found by search, and a repeat sits beside its twin.
+    tiers: Vec<Tier>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    role: String,
+    text: String,
+}
+
+impl Request {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_BYTES {
+            return Err("classification input exceeds byte limit");
+        }
+        let mut request: Self =
+            sonic_rs::from_slice(bytes).map_err(|_| "invalid classification request")?;
+        // Ordered at insert (stable: equal labels stay adjacent for the duplicate check). A tier
+        // list over the cap is refused below, so it is not worth ordering.
+        if request.tiers.len() <= 32 {
+            let given = std::mem::take(&mut request.tiers);
+            for tier in given {
+                let at = request.tiers.partition_point(|t| t.label <= tier.label);
+                request.tiers.insert(at, tier);
+            }
+        }
+        if request.version != 1
+            || request.model.is_empty()
+            || !(2..=32).contains(&request.tiers.len())
+            || request
+                .tiers
+                .windows(2)
+                .any(|pair| pair[0].label == pair[1].label)
+            || request
+                .tiers
+                .iter()
+                .any(|t| t.label.is_empty() || t.label.len() > 128 || t.description.is_empty())
+            || request.messages.is_empty()
+            || request.messages.len() > 33
+            || request
+                .messages
+                .last()
+                .is_none_or(|m| m.role != "user" || m.text.is_empty())
+            || request
+                .messages
+                .iter()
+                .any(|m| !matches!(m.role.as_str(), "user" | "assistant"))
+        {
+            return Err("invalid classification version, tiers, or text window");
+        }
+        Ok(request)
+    }
+
+    /// The caller's model.
+    pub(crate) fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// The window, in order: each message's role and text.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.messages
+            .iter()
+            .map(|message| (message.role.as_str(), message.text.as_str()))
+    }
+
+    /// The tiers, in label order.
+    pub(crate) fn tiers(&self) -> &[Tier] {
+        &self.tiers
+    }
+
+    /// The tier a label string `label` names, where it is one.
+    pub(crate) fn tier_of(&self, label: Option<&[u8]>) -> Option<usize> {
+        label
+            .filter(|label| label.first() == Some(&b'"'))
+            .and_then(|label| {
+                self.tiers
+                    .binary_search_by(|t| t.label.bytes().cmp(Unescaped::of(label)))
+                    .ok()
+            })
+    }
+
+    /// The conversation as a typed-question state, a JSON array of `{role, text}`.
+    pub(crate) fn state(&self, put: Put<'_>) {
+        put(b"[");
+        for (at, message) in self.messages.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            put(br#"{"role":"#);
+            doc::put_string(&message.role, &mut *put);
+            put(br#","text":"#);
+            doc::put_string(&message.text, &mut *put);
+            put(b"}");
+        }
+        put(b"]");
+    }
+
+    /// The one question asked, as a typed-question map: the tiers' criteria, each a JSON text kept
+    /// as a string.
+    pub(crate) fn questions(&self, put: Put<'_>) {
+        put(br#"{"complexity":{"criteria":{"#);
+        for (at, tier) in self.tiers.iter().enumerate() {
+            if at != 0 {
+                put(b",");
+            }
+            doc::put_string(&tier.label, &mut *put);
+            put(b":\"");
+            tier.criterion(&mut |piece: &[u8]| doc::put_escaped(piece, &mut *put));
+            put(b"\"");
+        }
+        put(br#"},"instructions":"#);
+        doc::put_string(INSTRUCTIONS, &mut *put);
+        put(br#","type":"choice"}}"#);
+    }
+
+    /// The answer `answer` to the one question of a typed-question map ([`Request::questions`]):
+    /// a `choice` naming one tier label; its `confidence`, read only where the dialect documents
+    /// one (`confident`), absent or a number from 0 to 1; its `probabilities`, when present, an
+    /// object naming every tier once and nothing else. `provenance` closes the normalized answer.
+    pub(crate) fn choice<'a>(
+        &self,
+        answer: &'a [u8],
+        confident: bool,
+        provenance: &'static [u8],
+    ) -> Result<Answer<'a>> {
+        if !doc::names(doc::member(answer, "type"), "choice") {
+            return Err("unsupported classifier answer schema");
+        }
+        let chosen = self
+            .tier_of(doc::member(answer, "choice"))
+            .ok_or("unknown classifier label")?;
+        // A dialect without a documented confidence gives none: an unknown extension does not get
+        // the semantics of a documented confidence field.
+        let confidence = if confident {
+            match doc::member(answer, "confidence") {
+                None | Some(NULL) => None,
+                Some(v) => Some(probability(v).ok_or("invalid confidence")?),
+            }
+        } else {
+            None
+        };
+        let probabilities = match doc::member(answer, "probabilities") {
+            None | Some(NULL) => None,
+            Some(map) => {
+                if map.first() != Some(&b'{') || doc::distinct_keys(map) != Some(self.tiers.len()) {
+                    return Err("incomplete probabilities");
+                }
+                consistent(&self.tiers, chosen, |_, tier| {
+                    doc::member(map, &tier.label).and_then(probability)
+                })?;
+                Some(Probs::Named(map))
+            }
+        };
+        Ok(Answer {
+            chosen,
+            confidence,
+            probabilities,
+            provenance,
+        })
+    }
+
+    /// The member's answer `bytes`, read by its dialect's `read`er, as the contract's normalized
+    /// answer, appended to `out`.
+    pub(crate) fn normalize(&self, bytes: &[u8], read: Reader, out: &mut Vec<u8>) -> Result<()> {
+        if bytes.len() > MAX_BYTES {
+            return Err("classification response exceeds byte limit");
+        }
+        sonic_rs::from_slice::<serde::de::IgnoredAny>(bytes)
+            .map_err(|_| "invalid classifier JSON")?;
+        let value = doc::trimmed(bytes).ok_or("invalid classifier JSON")?;
+        let answer = read(self, value)?;
+        let label = &self.tiers[answer.chosen].label;
+        // No score-to-confidence formula is inferred. A calibration is not asserted.
+        out.extend_from_slice(br#"{"confidence":"#);
+        match answer.confidence {
+            Some(c) => {
+                sonic_rs::to_writer(&mut *out, &c).map_err(|_| "classification encoding failed")?
+            }
+            None => out.extend_from_slice(NULL),
+        }
+        out.extend_from_slice(br#","label":"#);
+        doc::push_string(out, label.bytes());
+        out.extend_from_slice(br#","probabilities":"#);
+        match answer.probabilities {
+            // The names are exactly the tiers' labels, each over a probability: in name order.
+            Some(numbers) => {
+                out.push(b'{');
+                for (at, tier) in self.tiers.iter().enumerate() {
+                    if at != 0 {
+                        out.push(b',');
+                    }
+                    doc::push_string(out, tier.label.bytes());
+                    out.push(b':');
+                    doc::push_number(out, numbers.of(at, tier).unwrap_or(NULL));
+                }
+                out.push(b'}');
+            }
+            None => out.extend_from_slice(NULL),
+        }
+        out.extend_from_slice(answer.provenance);
+        Ok(())
+    }
+}
+
+/// The one element of the array `array`, where it holds just one.
+pub(crate) fn only_element(array: &[u8]) -> Option<&[u8]> {
+    let mut elems = doc::Elems::new(array)?;
+    let first = elems.next()?;
+    elems.next().is_none().then_some(first)
+}
+
+/// Whether the probabilities `of` reads for each of the request's `tiers`, in tier order, are
+/// all present, sum to one, and none is above the `chosen` tier's. The walk is over this
+/// request's own tiers, never over state.
+pub(crate) fn consistent<'t>(
+    tiers: &'t [Tier],
+    chosen: usize,
+    mut of: impl FnMut(usize, &'t Tier) -> Option<f64>,
+) -> Result<()> {
+    let mut sum = 0.0_f64;
+    let mut highest = 0.0_f64;
+    let mut selected = None;
+    for (at, tier) in tiers.iter().enumerate() {
+        let p = of(at, tier).ok_or("invalid probabilities")?;
+        sum += p;
+        highest = highest.max(p);
+        if at == chosen {
+            selected = Some(p);
+        }
+    }
+    if (sum - 1.0_f64).abs() > 1e-6 {
+        return Err("unnormalized probabilities");
+    }
+    let selected = selected.ok_or("missing selected probability")?;
+    if highest > selected {
+        return Err("choice contradicts probabilities");
+    }
+    Ok(())
+}
+
+/// `value`, a number, as a probability: finite, from 0 to 1.
+pub(crate) fn probability(value: &[u8]) -> Option<f64> {
+    if !value
+        .first()
+        .is_some_and(|b| *b == b'-' || b.is_ascii_digit())
+    {
+        return None;
+    }
+    core::str::from_utf8(value)
+        .ok()?
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+}
+
+#[cfg(test)]
+#[path = "../tests/classify_ir.rs"]
+mod tests;

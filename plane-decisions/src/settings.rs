@@ -19,7 +19,7 @@ pub fn judge(bytes: &[u8]) -> Result<(), Fail> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let object = crate::driven::valid(bytes)
+    let object = crate::ir::request::valid(bytes)
         && doc::trimmed(bytes).and_then(|b| b.first().copied()) == Some(b'{');
     if object {
         Ok(())
@@ -39,7 +39,7 @@ mod tests {
     fn an_empty_bag_and_an_object_open() {
         assert!(judge(b"").is_ok());
         assert!(judge(b"{}").is_ok());
-        assert!(judge(br#" {"models":{"jev":{"provider":"p"}},"hooks":[]} "#).is_ok());
+        assert!(judge(br#" {"models":{"fraud-screen":{"provider":"p"}},"hooks":[]} "#).is_ok());
     }
 
     #[test]

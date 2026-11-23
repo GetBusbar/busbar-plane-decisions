@@ -1,5 +1,7 @@
 use super::*;
 use crate::codec::tests::read_raw;
+use crate::dialect::{self, jev};
+use crate::ir::request::{named_in, read_model, spliced_at, spliced_kept, Unrouted};
 use crate::ops;
 use crate::reading::reported;
 
@@ -12,7 +14,7 @@ fn gemini_decisions_endpoint_is_a_distinct_native_protocol() {
     let target = attempt_request(dialect).expect("Gemini has a native target");
     assert_eq!(target.verb, "POST");
     assert_eq!(target.target, "/v1beta/decisions");
-    assert_ne!(target.target, ops::PATH_SYSTEMONE);
+    assert_ne!(target.target, jev::PATH);
 }
 
 /// [`rewritten_read`] over the caller model a read of the body made here names, its request as
@@ -32,7 +34,7 @@ fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>
 /// [`refusal_body`], collected.
 fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
     let mut out = Vec::new();
-    super::refusal_body(dialect, status, text, &mut |piece| {
+    crate::dialect::refusal_body(dialect, status, text, &mut |piece| {
         out.extend_from_slice(piece)
     });
     out
@@ -90,28 +92,36 @@ fn a_model_that_is_no_name_is_refused_and_a_name_is_stated() {
     assert_eq!(read(br#"{"model":null}"#), Err(Unrouted::NotAString));
     assert_eq!(read(br#"{"model":["a"]}"#), Err(Unrouted::NotAString));
     assert_eq!(read(b"not json"), Err(Unrouted::Unparsable));
-    assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_JEV), 422);
-    assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_NANOJEV), 400);
-    assert_eq!(Unrouted::NotAName.status_in(tail::DIALECT_JEV), 400);
+    let status =
+        |ingress: u32, unrouted: &Unrouted| crate::dialect::request(ingress).status(unrouted);
+    assert_eq!(status(dialect::DIALECT_JEV, &Unrouted::Unparsable), 422);
+    assert_eq!(status(dialect::DIALECT_NANOJEV, &Unrouted::Unparsable), 400);
+    assert_eq!(status(dialect::DIALECT_JEV, &Unrouted::NotAName), 400);
     // TypeSafe's OpenAPI: a `model` that is no string fails request validation (422).
-    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_JEV), 422);
-    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_NANOJEV), 400);
-    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_GEMINI), 400);
+    assert_eq!(status(dialect::DIALECT_JEV, &Unrouted::NotAString), 422);
+    assert_eq!(status(dialect::DIALECT_NANOJEV, &Unrouted::NotAString), 400);
+    assert_eq!(status(dialect::DIALECT_GEMINI, &Unrouted::NotAString), 400);
 }
 
 #[test]
 fn a_route_names_its_dialect_and_op_class() {
-    assert_eq!(route_of(1), Some((tail::DIALECT_JEV, ops::OP_SYSTEMONE)));
-    assert_eq!(route_of(2), Some((tail::DIALECT_NANOJEV, ops::OP_EVALUATE)));
-    assert_eq!(route_of(3), Some((tail::DIALECT_JEV, ops::OP_CLASSIFY)));
-    assert_eq!(route_of(4), Some((tail::DIALECT_GEMINI, ops::OP_DECISIONS)));
+    assert_eq!(route_of(1), Some((dialect::DIALECT_JEV, jev::OP)));
+    assert_eq!(
+        route_of(2),
+        Some((dialect::DIALECT_NANOJEV, ops::OP_EVALUATE))
+    );
+    assert_eq!(route_of(3), Some((dialect::DIALECT_JEV, ops::OP_CLASSIFY)));
+    assert_eq!(
+        route_of(4),
+        Some((dialect::DIALECT_GEMINI, ops::OP_DECISIONS))
+    );
     assert_eq!(route_of(u32::MAX), None);
 }
 
 #[test]
 fn a_dialect_is_found_by_its_word() {
-    assert_eq!(dialect_of("jev"), Some(tail::DIALECT_JEV));
-    assert_eq!(dialect_of("nanojev"), Some(tail::DIALECT_NANOJEV));
+    assert_eq!(dialect_of("jev"), Some(dialect::DIALECT_JEV));
+    assert_eq!(dialect_of("nanojev"), Some(dialect::DIALECT_NANOJEV));
     assert_eq!(dialect_of("openai"), None);
 }
 /// `openai-decisions` is a far-end dialect at OpenAI's own path, with no route of its own: callers
@@ -122,19 +132,22 @@ fn openai_decisions_is_a_far_end_dialect_at_its_own_claim() {
     let target = attempt_request(dialect).expect("OpenAI Decisions has a claim");
     assert_eq!(target.verb, "POST");
     assert_eq!(target.target, ops::PATH_DECISIONS);
-    assert!(tail::ROUTES.iter().all(|(_, _, d, _)| *d != dialect));
-    assert_eq!(dialect_at(ops::PATH_DECISIONS), Some(tail::DIALECT_GEMINI));
+    assert!(dialect::ROUTES.iter().all(|(_, _, d, _)| *d != dialect));
+    assert_eq!(
+        dialect_at(ops::PATH_DECISIONS),
+        Some(dialect::DIALECT_GEMINI)
+    );
 }
 
 #[test]
 fn a_dialect_no_claim_names_is_never_dialled() {
-    let unknown = u32::try_from(tail::DIALECTS.len()).expect("few dialects");
+    let unknown = u32::try_from(dialect::DIALECTS.len()).expect("few dialects");
     assert_eq!(attempt_request(unknown), None);
 }
 
 #[test]
 fn an_attempt_request_is_the_dialects_head() {
-    let r = attempt_request(tail::DIALECT_JEV).expect("jev is dialled");
+    let r = attempt_request(dialect::DIALECT_JEV).expect("jev is dialled");
     assert_eq!(r.verb, "POST");
     assert_eq!(r.target, "/v1/systemone");
     assert_eq!(r.fields, [("content-type", &b"application/json"[..])]);
@@ -357,23 +370,23 @@ fn nanojev_refusals_are_the_servers_error_document() {
     // NanoJev's serve_decisions.py answers every refusal `{"error": <words>}`, at any status.
     assert_eq!(
         refusal_body(
-            tail::DIALECT_NANOJEV,
+            dialect::DIALECT_NANOJEV,
             403,
             "the caller may not perform this operation"
         ),
         br#"{"error":"the caller may not perform this operation"}"#
     );
     assert_eq!(
-        refusal_body(tail::DIALECT_NANOJEV, 401, "no key"),
+        refusal_body(dialect::DIALECT_NANOJEV, 401, "no key"),
         br#"{"error":"no key"}"#
     );
     assert_eq!(
-        refusal_body(tail::DIALECT_NANOJEV, 404, "no provider"),
+        refusal_body(dialect::DIALECT_NANOJEV, 404, "no provider"),
         br#"{"error":"no provider"}"#
     );
     for status in [422, 429, 500, 503] {
         assert_eq!(
-            refusal_body(tail::DIALECT_NANOJEV, status, "x\"y"),
+            refusal_body(dialect::DIALECT_NANOJEV, status, "x\"y"),
             br#"{"error":"x\"y"}"#
         );
     }
@@ -606,7 +619,7 @@ fn a_large_answer_is_read_without_keeping_it() {
 
 /// The counts of a `nanojev` answer, `(class, amount)`.
 fn nanojev_billed(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsage> {
-    let mut reading = FarEndReading::for_dialect(tail::DIALECT_NANOJEV);
+    let mut reading = FarEndReading::for_dialect(dialect::DIALECT_NANOJEV);
     reading.piece(body);
     reading.counts(Some(status)).map(|c| {
         c.into_iter()
@@ -654,7 +667,7 @@ fn a_nanojev_answer_bills_its_execution_states() {
 
     let body = br#"{"execution" : {"trace":[{"states":99}], "states" : 12}}"#;
     for at in 0..=body.len() {
-        let mut reading = FarEndReading::for_dialect(tail::DIALECT_NANOJEV);
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_NANOJEV);
         reading.piece(&body[..at]);
         reading.piece(&body[at..]);
         assert_eq!(
@@ -696,7 +709,7 @@ fn a_nanojev_200_with_error_bills_nothing() {
     // Split-equivalence for nanojev error-at-200.
     let body = br#"{"error":{"code":"x"},"execution":{"states":3}}"#;
     for at in 0..=body.len() {
-        let mut reading = FarEndReading::for_dialect(tail::DIALECT_NANOJEV);
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_NANOJEV);
         reading.piece(&body[..at]);
         reading.piece(&body[at..]);
         assert_eq!(
@@ -729,9 +742,9 @@ fn a_success_with_no_count_bills_the_planes_floor_not_a_far_end_count() {
 
 #[test]
 fn a_target_names_its_claims_dialect() {
-    assert_eq!(dialect_at("/v1/systemone"), Some(tail::DIALECT_JEV));
-    assert_eq!(dialect_at("/v1/systemone?x=1"), Some(tail::DIALECT_JEV));
-    assert_eq!(dialect_at("/api/evaluate"), Some(tail::DIALECT_NANOJEV));
+    assert_eq!(dialect_at("/v1/systemone"), Some(dialect::DIALECT_JEV));
+    assert_eq!(dialect_at("/v1/systemone?x=1"), Some(dialect::DIALECT_JEV));
+    assert_eq!(dialect_at("/api/evaluate"), Some(dialect::DIALECT_NANOJEV));
     assert_eq!(dialect_at("/v1/models"), None);
 }
 
@@ -1174,7 +1187,7 @@ fn a_repeated_usage_parent_replaces_all_its_counts() {
     for replacement in ["{}", "null", "7", "\"none\""] {
         let body = format!(r#"{{"execution":{{"states":500}},"\u0065xecution":{replacement}}}"#);
         for at in 0..=body.len() {
-            let mut reading = FarEndReading::for_dialect(tail::DIALECT_NANOJEV);
+            let mut reading = FarEndReading::for_dialect(dialect::DIALECT_NANOJEV);
             reading.piece(&body.as_bytes()[..at]);
             reading.piece(&body.as_bytes()[at..]);
             assert_eq!(
@@ -1194,11 +1207,11 @@ fn a_repeated_usage_parent_replaces_all_its_counts() {
 fn a_cut_in_a_replacement_usage_parent_cannot_bill_the_superseded_counts() {
     for (dialect, prefix) in [
         (
-            tail::DIALECT_JEV,
+            dialect::DIALECT_JEV,
             &br#"{"usage":{"units":500},"usage":{"units":2"#[..],
         ),
         (
-            tail::DIALECT_NANOJEV,
+            dialect::DIALECT_NANOJEV,
             &br#"{"execution":{"states":500},"execution":{"states":2"#[..],
         ),
     ] {
@@ -1235,15 +1248,15 @@ fn an_identity_rewrite_does_not_resurrect_an_earlier_duplicate_member() {
 fn a_cut_after_a_repeated_count_cannot_bill_the_superseded_count() {
     for (dialect, prefix) in [
         (
-            tail::DIALECT_JEV,
+            dialect::DIALECT_JEV,
             &br#"{"usage":{"units":500,"units":2"#[..],
         ),
-        (tail::DIALECT_JEV, br#"{"usage":{"units":500,"units":"#),
-        (tail::DIALECT_JEV, br#"{"usage":{"units":500,"units""#),
-        (tail::DIALECT_JEV, br#"{"usage":{"units":500},"usage""#),
-        (tail::DIALECT_JEV, br#"{"usage":{"units":500},"usage":"#),
+        (dialect::DIALECT_JEV, br#"{"usage":{"units":500,"units":"#),
+        (dialect::DIALECT_JEV, br#"{"usage":{"units":500,"units""#),
+        (dialect::DIALECT_JEV, br#"{"usage":{"units":500},"usage""#),
+        (dialect::DIALECT_JEV, br#"{"usage":{"units":500},"usage":"#),
         (
-            tail::DIALECT_NANOJEV,
+            dialect::DIALECT_NANOJEV,
             br#"{"execution":{"states":500,"states":2"#,
         ),
     ] {
@@ -1258,7 +1271,7 @@ fn a_cut_after_a_repeated_count_cannot_bill_the_superseded_count() {
     }
     // A count read whole and never repeated still bills on a cut, and a whole answer's last
     // duplicate still wins.
-    let mut reading = FarEndReading::for_dialect(tail::DIALECT_JEV);
+    let mut reading = FarEndReading::for_dialect(dialect::DIALECT_JEV);
     reading.piece(br#"{"usage":{"units":500,"other":1"#);
     assert_eq!(reading.cut(Some(200))[0].map(|u| u.amount), Some(500));
     assert_eq!(
@@ -1533,14 +1546,14 @@ fn jev_refusals_follow_the_published_error_envelope() {
         (503, "internal_error"),
     ] {
         let message = "kernel says: \"refused\"\n한글";
-        let body = refusal_body(tail::DIALECT_JEV, status, message);
+        let body = refusal_body(dialect::DIALECT_JEV, status, message);
         let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
         assert_eq!(
             value,
             sonic_rs::json!({"detail": {"error_type": error_type, "message": message}})
         );
     }
-    let body = refusal_body(tail::DIALECT_JEV, 422, "invalid request body");
+    let body = refusal_body(dialect::DIALECT_JEV, 422, "invalid request body");
     let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
     assert_eq!(
         value,
@@ -1581,7 +1594,7 @@ fn byte_reading(dialect: u32, pieces: &[&[u8]]) -> FarEndReading {
 /// answer is cut into pieces, and `settled` answers what ending a copy's scalar did.
 #[test]
 fn the_skipping_piece_reader_is_the_byte_reader() {
-    for dialect in [tail::DIALECT_JEV, tail::DIALECT_NANOJEV] {
+    for dialect in [dialect::DIALECT_JEV, dialect::DIALECT_NANOJEV] {
         for answer in READING_ANSWERS {
             for cut in 0..=answer.len() {
                 let (head, rest) = answer.split_at(cut);
@@ -1626,7 +1639,7 @@ fn body_walked_once() {
         get(&FIELD_JUDGEMENTS),
     );
     // What `request` does: the one read, and the caller's fields judged.
-    let (named, at) = super::read_model(body)
+    let (named, at) = read_model(body)
         .expect("a readable body")
         .expect("a named model");
     assert_eq!(named, ModelRead::Text("m".into()));
@@ -1634,12 +1647,7 @@ fn body_walked_once() {
     // What `upstream` does, for each of two attempts.
     for _ in 0..2 {
         let mut sent = Vec::new();
-        assert!(super::spliced_kept(
-            body,
-            Some((&named, at)),
-            "up",
-            &mut sent
-        ));
+        assert!(spliced_kept(body, Some((&named, at)), "up", &mut sent));
         assert_eq!(
             sent,
             br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
@@ -1652,12 +1660,7 @@ fn body_walked_once() {
     }
     // The same name passes through unchanged, still without a search.
     let mut same = Vec::new();
-    assert!(!super::spliced_kept(
-        body,
-        Some((&named, at)),
-        "m",
-        &mut same
-    ));
+    assert!(!spliced_kept(body, Some((&named, at)), "m", &mut same));
     assert!(same.is_empty());
     assert_eq!(
         get(&VALIDITY_WALKS) - walks,
@@ -1682,7 +1685,7 @@ fn body_walked_once() {
 fn entry_resolved_once() {
     use crate::counts::{get, DIALECT_LOOKUPS};
     let lookups = get(&DIALECT_LOOKUPS);
-    for (id, _, dialect, op) in tail::ROUTES {
+    for (id, _, dialect, op) in dialect::ROUTES {
         assert_eq!(super::route_of(*id), Some((*dialect, *op)));
     }
     assert_eq!(
@@ -1698,10 +1701,10 @@ fn entry_resolved_once() {
 #[test]
 fn the_plane_never_searches_a_body_it_already_read() {
     let plane = include_str!("../plane.rs");
-    assert!(!plane.contains("driven::spliced("));
-    assert!(plane.contains("driven::spliced_kept("));
+    assert!(!plane.contains("request::spliced("));
+    assert!(plane.contains("request::spliced_kept("));
     assert_eq!(
-        plane.matches("driven::read_model(").count(),
+        plane.matches("crate::dialect::read_facts(").count(),
         2,
         "one read at request, one of a hook's rewritten body"
     );

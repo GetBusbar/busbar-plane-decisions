@@ -6,11 +6,11 @@
     {"document": "docs/decisions.md", "says": "`POST /busbar/decisions/v1/classify` provides a bounded, normalized classification response over configured decision models. Requests name a model, a short user/assistant message window, and 2–32 distinct tiers."},
     {"document": "docs/decisions.md", "says": "If the caller omits `model`, the request can select the sole model for that dialect"},
     {"document": "docs/decisions.md", "says": "Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization."},
-    {"document": "plane-decisions/src/classification.rs", "says": "    version: u32,"},
-    {"document": "plane-decisions/src/classification.rs", "says": "            || !(2..=32).contains(&request.tiers.len())"},
-    {"document": "plane-decisions/src/classification.rs", "says": "            || request.messages.len() > 33"},
-    {"document": "plane-decisions/src/classification.rs", "says": "            .any(|t| t.label.is_empty() || t.label.len() > 128 || t.description.is_empty())"},
-    {"document": "plane-decisions/src/classification.rs", "says": "        out.extend_from_slice(br#\",\"label\":\"#);"},
+    {"document": "plane-decisions/src/ir/classify.rs", "says": "    version: u32,"},
+    {"document": "plane-decisions/src/ir/classify.rs", "says": "            || !(2..=32).contains(&request.tiers.len())"},
+    {"document": "plane-decisions/src/ir/classify.rs", "says": "            || request.messages.len() > 33"},
+    {"document": "plane-decisions/src/ir/classify.rs", "says": "            .any(|t| t.label.is_empty() || t.label.len() > 128 || t.description.is_empty())"},
+    {"document": "plane-decisions/src/ir/classify.rs", "says": "        out.extend_from_slice(br#\",\"label\":\"#);"},
     {"document": "plane-decisions/src/codec/mod.rs", "says": "pub(crate) const CLASSIFICATION_UNAVAILABLE: &[u8] = br#\"{\"error\":{\"code\":\"classification_unavailable\""}
   ],
   "$defs": {
@@ -57,8 +57,8 @@
         "confidence": {"anyOf": [{"type": "null"}, {"type": "number", "minimum": 0, "maximum": 1}]},
         "label": {"type": "string"},
         "probabilities": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}]},
-        "schema": {"enum": ["jev-choice-v1", "nanojev-choice-v1", "openai-choice-v1"]},
-        "source": {"enum": ["jev", "nanojev", "openai-decisions"]},
+        "schema": {"enum": ["jev-choice-v1", "nanojev-choice-v1", "openai-choice-v1", "gemini-choice-v1"]},
+        "source": {"enum": ["jev", "nanojev", "openai-decisions", "gemini-decisions"]},
         "version": {"const": 1}
       }
     },

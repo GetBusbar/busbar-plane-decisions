@@ -67,7 +67,7 @@ const NANOJEV_PREDICT: &[u8] = include_bytes!("vendor_spec/nanojev-predict_toy_d
 const NANOJEV_PREDICT_SHA256: &str =
     "6eedc49aaf9a81763677e3cff4e87fc4e499bfc5decf0bb4678f452f578dd92b";
 
-/// The plane's route ids (`tail::ROUTES`): jev's decision call and nanojev's.
+/// The plane's route ids (`dialect::ROUTES`): jev's decision call and nanojev's.
 const R_SYSTEMONE: u32 = 1;
 const R_EVALUATE: u32 = 2;
 
@@ -1254,7 +1254,7 @@ const GOOGLE_GUIDE: &[u8] = include_bytes!("vendor_spec/google-decisions-guide.m
 const GOOGLE_GUIDE_SHA256: &str =
     "1dcafa4be81f0e928ef72e38577e515b7b3689a50a1fc9b4ab52acf563fabede";
 
-/// The plane's route id for the Gemini ingress (`tail::ROUTES`), its path, the far end's path and
+/// The plane's route id for the Gemini ingress (`dialect::ROUTES`), its path, the far end's path and
 /// the one model the publication names.
 const R_GEMINI: u32 = 4;
 const GEMINI_INGRESS: &str = "/v1/decisions";
@@ -2040,7 +2040,7 @@ const OPENAI_ERROR_SCHEMA: &str = r##"    Error:
         - code
 "##;
 
-/// OpenAI's wire arrives on route 4 (`tail::ROUTES`) at its own path; the far-end dialect's word; the
+/// OpenAI's wire arrives on route 4 (`dialect::ROUTES`) at its own path; the far-end dialect's word; the
 /// one model the reference names.
 const R_DECISIONS: u32 = 4;
 const OPENAI_PATH: &str = "/v1/decisions";
