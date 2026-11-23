@@ -253,10 +253,9 @@ impl Request {
                 if doc::member_count(map) != Some(self.tiers.len()) {
                     return Err("incomplete probabilities");
                 }
-                consistent(&self.tiers, chosen, |_, tier| {
-                    doc::member(map, &tier.label).and_then(probability)
-                })?;
-                Some(Probs::Named(map))
+                let numbers = Probs::Named(map);
+                consistent(&self.tiers, chosen, numbers)?;
+                Some(numbers)
             }
         };
         Ok(Answer {
@@ -320,21 +319,21 @@ pub(crate) fn only_element(array: &[u8]) -> Option<&[u8]> {
     elems.next().is_none().then_some(first)
 }
 
-/// Whether the probabilities `of` reads for each of the request's `tiers`, in tier order, are
-/// all present, sum to one, and none is above the `chosen` tier's. The walk is over this
-/// request's own tiers, never over state.
-pub(crate) fn consistent<'t>(
-    tiers: &'t [Tier],
-    chosen: usize,
-    mut of: impl FnMut(usize, &'t Tier) -> Option<f64>,
-) -> Result<()> {
+/// Whether `numbers` holds a probability for each tier, their sum is within tolerance of one,
+/// and none exceeds the exact probability of the `chosen` tier.
+pub(crate) fn consistent(tiers: &[Tier], chosen: usize, numbers: Probs<'_>) -> Result<()> {
     let mut sum = 0.0_f64;
-    let mut highest = 0.0_f64;
+    let mut highest = None;
     let mut selected = None;
     for (at, tier) in tiers.iter().enumerate() {
-        let p = of(at, tier).ok_or("invalid probabilities")?;
-        sum += p;
-        highest = highest.max(p);
+        let (p, approximate) = numbers
+            .of(at, tier)
+            .and_then(checked_probability)
+            .ok_or("invalid probabilities")?;
+        sum += approximate;
+        if highest.is_none_or(|highest| p.cmp(highest).is_gt()) {
+            highest = Some(p);
+        }
         if at == chosen {
             selected = Some(p);
         }
@@ -343,7 +342,7 @@ pub(crate) fn consistent<'t>(
         return Err("unnormalized probabilities");
     }
     let selected = selected.ok_or("missing selected probability")?;
-    if highest > selected {
+    if highest.is_some_and(|highest| highest.cmp(selected).is_gt()) {
         return Err("choice contradicts probabilities");
     }
     Ok(())
@@ -351,17 +350,15 @@ pub(crate) fn consistent<'t>(
 
 /// `value`, a number, as a probability: finite, from 0 to 1.
 pub(crate) fn probability(value: &[u8]) -> Option<f64> {
-    if !value
-        .first()
-        .is_some_and(|b| *b == b'-' || b.is_ascii_digit())
-    {
-        return None;
-    }
-    core::str::from_utf8(value)
-        .ok()?
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+    checked_probability(value).map(|(_, approximate)| approximate)
+}
+
+fn checked_probability(value: &[u8]) -> Option<(doc::Decimal<'_>, f64)> {
+    let exact = doc::Decimal::from_json(value).filter(|p| p.is_between(b"0", b"1"))?;
+    let approximate = core::str::from_utf8(value).ok()?.parse::<f64>().ok()?;
+    (0.0..=1.0)
+        .contains(&approximate)
+        .then_some((exact, approximate))
 }
 
 #[cfg(test)]

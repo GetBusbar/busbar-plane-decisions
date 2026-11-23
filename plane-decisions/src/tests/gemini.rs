@@ -44,6 +44,24 @@ fn predicate_uses_selected_native_model_and_restores_array_result() {
 }
 
 #[test]
+fn predicate_normalization_uses_exact_noul_limits() {
+    for (noul, expected) in [
+        ("1e-2", Ok(())),
+        ("9.9e-1", Ok(())),
+        ("0.00999999999999999999", Err("invalid noul probability")),
+        ("0.99000000000000000001", Err("invalid noul probability")),
+    ] {
+        let answer =
+            format!(r#"{{"answers":{{"q000":{{"type":"noul","noul":{noul},"confidence":1}}}}}}"#);
+        assert_eq!(
+            normalized(PREDICATE, answer.as_bytes()).map(|_| ()),
+            expected,
+            "{noul}"
+        );
+    }
+}
+
+#[test]
 fn typed_choices_repeated_names_and_order_survive_a_reordered_provider_map() {
     let body = br#"{"model":"alias","input":"Evidence","questions":[{"name":"repeat","type":"choice","instructions":"Select","choices":[{"value":true},{"value":"true","description":"literal text"}]},{"name":"repeat","type":"predicate","instructions":"Check"}]}"#;
     let request = encoded(body).unwrap();
@@ -90,6 +108,28 @@ fn score_labels_and_fractional_score_are_restored_without_confidence_inference()
         assert_eq!(
             normalized(body, answer.replace(from, to).as_bytes()),
             Err(message)
+        );
+    }
+    for (field, replacement, expected) in [
+        (
+            r#""score":0.75"#,
+            r#""score":1.000000000000000001"#,
+            "score outside rubric",
+        ),
+        (
+            r#""confidence":0.2"#,
+            r#""confidence":1.000000000000000001"#,
+            "invalid provider probability",
+        ),
+        (
+            r#""\u0030":0.25"#,
+            r#""\u0030":1.000000000000000001"#,
+            "invalid provider probability",
+        ),
+    ] {
+        assert_eq!(
+            normalized(body, answer.replace(field, replacement).as_bytes()),
+            Err(expected)
         );
     }
 }
