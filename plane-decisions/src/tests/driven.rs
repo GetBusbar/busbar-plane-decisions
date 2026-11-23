@@ -1733,6 +1733,16 @@ fn unknown_key_escapes_do_not_name_or_replace_a_reported_count() {
     }
 }
 
+#[test]
+fn a_non_object_root_has_no_more_settlement_fields_to_read() {
+    let mut reading = FarEndReading::default();
+    reading.piece(b"  [");
+    let root = reading.clone();
+    reading.piece(br#"0, {"usage":{"units":4},"description":"#);
+    assert_eq!(reading, root);
+    assert_eq!(reading.cut(Some(200)), [None; 4]);
+}
+
 /// A non-success bills nothing, whether read whole, after an unreadable count, or cut.
 #[test]
 fn a_non_success_bills_nothing_on_every_path() {

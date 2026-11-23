@@ -166,11 +166,11 @@ impl FarEndReading {
     /// Read one far-end piece (relayed to the caller as it is, by the door), as far as the reading
     /// depends on: inside a string that is no member name read, only its closing quote or an
     /// escape changes the reading, so the scan jumps to the next of either (an answer is mostly
-    /// such string bytes); and once the root object is read whole, nothing after it is read.
+    /// such string bytes); and the scan stops when the root cannot contain any further tracked fields.
     pub fn piece(&mut self, bytes: &[u8]) {
         let mut i = 0;
         while i < bytes.len() {
-            if self.rooted && self.root_object && self.depth == 0 {
+            if self.rooted && (!self.root_object || self.depth == 0) {
                 return;
             }
             if self.in_str && !self.str_key && !self.escaped {
@@ -298,7 +298,7 @@ impl FarEndReading {
 
     /// One byte of the answer.
     pub(crate) fn byte(&mut self, b: u8) {
-        if self.rooted && self.root_object && self.depth == 0 {
+        if self.rooted && (!self.root_object || self.depth == 0) {
             return;
         }
         if self.in_str {

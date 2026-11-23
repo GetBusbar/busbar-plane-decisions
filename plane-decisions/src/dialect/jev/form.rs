@@ -131,13 +131,19 @@ fn media_type(value: &[u8]) -> &[u8] {
 fn boundary_of(content_type: &[u8]) -> Result<Range<usize>, &'static str> {
     let start = memchr::memchr(b';', content_type).unwrap_or(content_type.len());
     let mut found = None;
-    params(content_type, start, |name, value| {
-        if content_type[name].eq_ignore_ascii_case(b"boundary") && found.replace(value).is_some() {
-            return Err(());
-        }
-        Ok(())
-    })
-    .map_err(|()| NO_BOUNDARY)?;
+    params(
+        content_type,
+        start,
+        |_| NO_BOUNDARY,
+        |name, value| {
+            if content_type[name].eq_ignore_ascii_case(b"boundary")
+                && found.replace(value).is_some()
+            {
+                return Err(NO_BOUNDARY);
+            }
+            Ok(())
+        },
+    )?;
     let at = found.ok_or(NO_BOUNDARY)?;
     let boundary = &content_type[at.clone()];
     let sound = !boundary.is_empty()
@@ -254,17 +260,27 @@ fn part_name(body: &[u8], value: Range<usize>) -> Result<Range<usize>, &'static 
         return Err(MALFORMED);
     }
     let mut name = None;
-    params(line, at, |param, value| {
-        let param = &line[param];
-        if param.eq_ignore_ascii_case(b"name*") {
-            return Err(());
-        }
-        if param.eq_ignore_ascii_case(b"name") && name.replace(value).is_some() {
-            return Err(());
-        }
-        Ok(())
-    })
-    .map_err(|()| PART_NAMES)?;
+    params(
+        line,
+        at,
+        |name| {
+            if name.eq_ignore_ascii_case(b"name") || name.eq_ignore_ascii_case(b"name*") {
+                PART_NAMES
+            } else {
+                MALFORMED
+            }
+        },
+        |param, value| {
+            let param = &line[param];
+            if param.eq_ignore_ascii_case(b"name*") {
+                return Err(PART_NAMES);
+            }
+            if param.eq_ignore_ascii_case(b"name") && name.replace(value).is_some() {
+                return Err(PART_NAMES);
+            }
+            Ok(())
+        },
+    )?;
     name.ok_or(PART_NAMES)
 }
 
@@ -275,8 +291,9 @@ fn part_name(body: &[u8], value: Range<usize>) -> Result<Range<usize>, &'static 
 fn params(
     bytes: &[u8],
     mut at: usize,
-    mut each: impl FnMut(Range<usize>, Range<usize>) -> Result<(), ()>,
-) -> Result<(), ()> {
+    reason: impl Fn(&[u8]) -> &'static str,
+    mut each: impl FnMut(Range<usize>, Range<usize>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let space = |bytes: &[u8], mut at: usize| {
         while matches!(bytes.get(at), Some(b' ' | b'\t')) {
             at += 1;
@@ -294,28 +311,30 @@ fn params(
         match bytes.get(at) {
             None => return Ok(()),
             Some(b';') => at = space(bytes, at + 1),
-            Some(_) => return Err(()),
+            Some(_) => return Err(reason(&[])),
         }
         let name = at..word(bytes, at);
+        let malformed = reason(&bytes[name.clone()]);
         if name.is_empty() || bytes.get(name.end) != Some(&b'=') {
-            return Err(());
+            return Err(malformed);
         }
         at = name.end + 1;
         let value = if bytes.get(at) == Some(&b'"') {
             let start = at + 1;
-            let end = start + memchr::memchr(b'"', bytes.get(start..).ok_or(())?).ok_or(())?;
+            let end = start
+                + memchr::memchr(b'"', bytes.get(start..).ok_or(malformed)?).ok_or(malformed)?;
             if bytes[start..end]
                 .iter()
                 .any(|b| *b == b'\\' || b.is_ascii_control())
             {
-                return Err(());
+                return Err(malformed);
             }
             at = end + 1;
             start..end
         } else {
             let value = at..word(bytes, at);
             if value.is_empty() {
-                return Err(());
+                return Err(malformed);
             }
             at = value.end;
             value
@@ -368,6 +387,21 @@ mod tests {
 
     fn form(body: &[u8]) -> Result<Option<(Form, bool)>, &'static str> {
         read([TYPE].into_iter(), body)
+    }
+
+    #[test]
+    fn disposition_syntax_is_distinct_from_a_missing_or_duplicate_part_name() {
+        for (line, reason) in [
+            (
+                br#"form-data; name=image; filename="open"#.as_slice(),
+                MALFORMED,
+            ),
+            (b"form-data; filename=image", PART_NAMES),
+            (b"form-data; name*= ", PART_NAMES),
+            (b"form-data; name=image; name=second", PART_NAMES),
+        ] {
+            assert_eq!(part_name(line, 0..line.len()), Err(reason));
+        }
     }
 
     #[test]
