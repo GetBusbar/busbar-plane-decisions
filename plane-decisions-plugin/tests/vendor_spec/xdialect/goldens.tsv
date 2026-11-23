@@ -263,6 +263,16 @@ down	header	content-type	application/json
 down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"openai-choice-v1\",\"source\":\"openai-decisions\",\"version\":1}
 down	usage	input_tokens	40	0	1
 down	usage	output_tokens	2	0	1
+cell	classify	gemini-decisions	classify-gemini
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"Plan the database migration for our three regions.\"}],\"questions\":{\"q000\":{\"instructions\":\"Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"easy\\\",\\\"description\\\":\\\"{\\\\\\\"description\\\\\\\":\\\\\\\"A short factual answer\\\\\\\",\\\\\\\"examples\\\\\\\":[]}\\\"}\",\"c001\":\"{\\\"value\\\":\\\"hard\\\",\\\"description\\\":\\\"{\\\\\\\"description\\\\\\\":\\\\\\\"Multi-step reasoning across sources\\\\\\\",\\\\\\\"examples\\\\\\\":[\\\\\\\"Plan a migration\\\\\\\"]}\\\"}\"}}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"gemini-choice-v1\",\"source\":\"gemini-decisions\",\"version\":1}
+down	usage	input_tokens	40	0	1
+down	usage	output_tokens	0	0	1
 cell	jev	jev	billing
 up	method	POST
 up	path	/v1/systemone
