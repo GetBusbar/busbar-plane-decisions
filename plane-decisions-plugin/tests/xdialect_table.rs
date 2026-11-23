@@ -28,13 +28,22 @@ use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The plane's caller routes, as the table names them: the caller, its route id and path
 /// (`dialect::ROUTES`), and the table's operation. A route the plane adds fails
-/// [`every_declared_route_is_a_caller_of_the_table`] until it is a caller here and in the table.
+/// [`declared_routes_match_table_callers_and_model_listings`] until it is a caller here and in the
+/// table.
 const CALLERS: &[(&str, u32, &str, &str)] = &[
     ("jev", 1, "/v1/systemone", "decide"),
     ("nanojev", 2, "/api/evaluate", "decide"),
     ("classify", 3, "/busbar/decisions/v1/classify", "classify"),
     ("openai-decisions", 4, "/v1/decisions", "decide"),
 ];
+
+/// The ABI method mask bits for this plane's GET and POST routes.
+const METHOD_GET: u32 = 1;
+const METHOD_POST: u32 = 1 << 2;
+
+const MODEL_LISTINGS: &[(u32, &str)] = &[(5, "/busbar/decisions/v1/models"), (6, "/v1/models")];
+
+const TYPESAFE_OPENAPI: &[u8] = include_bytes!("vendor_spec/typesafe-openapi.json");
 
 /// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.model`).
 fn member_model(dialect: &str) -> String {
@@ -57,26 +66,22 @@ fn host() -> Harness {
     Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).expect("the plane admits")
 }
 
-/// The dialects the plane declares (D_DIALECT) and the paths of its routes (D_ROUTE: a 16-byte
-/// `RouteRec`, then the path).
-fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
+/// The declared dialects and the route ids, method masks and paths core reads from D_ROUTE.
+fn declared() -> (BTreeSet<Box<str>>, BTreeSet<(u32, u32, Box<str>)>) {
     let harness = host();
     let described = harness
         .registry()
         .described(harness.identity())
         .expect("the admitted image has a describe");
-    let dialects = described
-        .paths(p::tag::D_DIALECT)
-        .map(str::to_owned)
+    let plane = described
+        .plane_describe()
+        .expect("the plane describe decodes");
+    let routes = plane
+        .routes
+        .into_iter()
+        .map(|route| (route.route, route.methods, route.pattern))
         .collect();
-    let routes = described
-        .items
-        .iter()
-        .filter(|(tag, _)| *tag == p::tag::D_ROUTE)
-        .filter_map(|(_, body)| body.get(16..))
-        .map(|path| String::from_utf8_lossy(path).into_owned())
-        .collect();
-    (dialects, routes)
+    (plane.dialects.into_iter().collect(), routes)
 }
 
 /// A spelling with the cell's dialects written in for `{upstream}` and `{caller}`.
@@ -107,12 +112,20 @@ fn the_table_reads_and_every_pinned_document_is_verified() {
 }
 
 #[test]
-fn every_declared_route_is_a_caller_of_the_table() {
+fn declared_routes_match_table_callers_and_model_listings() {
     let (_, routes) = declared();
-    let callers: BTreeSet<String> = CALLERS.iter().map(|c| c.2.to_owned()).collect();
+    let expected = CALLERS
+        .iter()
+        .map(|&(_, id, path, _)| (id, METHOD_POST, Box::from(path)))
+        .chain(
+            MODEL_LISTINGS
+                .iter()
+                .map(|&(id, path)| (id, METHOD_GET, Box::from(path))),
+        )
+        .collect::<BTreeSet<(u32, u32, Box<str>)>>();
     assert_eq!(
-        routes, callers,
-        "every route the plane declares is a caller of the pair table, and nothing else is"
+        routes, expected,
+        "the declared route ids, method masks and paths match the POST callers and GET listings"
     );
 }
 
@@ -126,7 +139,7 @@ fn every_caller_has_a_row_for_every_declared_dialect() {
             if !table
                 .cells
                 .iter()
-                .any(|c| c.caller == *caller && c.upstream == *dialect && c.op == *op)
+                .any(|c| c.caller == *caller && c.upstream == dialect.as_ref() && c.op == *op)
             {
                 missing.push(format!("{caller}->{dialect} {op}"));
             }
@@ -147,13 +160,62 @@ fn every_caller_has_a_row_for_every_declared_dialect() {
             cell.op
         );
         assert!(
-            dialects.contains(&cell.upstream),
+            dialects.contains(cell.upstream.as_str()),
             "cells.tsv:{}: `{}` is no dialect the plane declares ({dialects:?})",
             cell.line,
             cell.upstream
         );
         // The plane streams no answer: every row is a whole one.
         assert_eq!(cell.mode, Mode::Whole, "cells.tsv:{}", cell.line);
+    }
+}
+
+/// A scripted Jev answer uses the schema published for its HTTP status on POST /v1/systemone.
+fn check_scripted_answer(
+    table: &Table,
+    upstream: &str,
+    op: &str,
+    answer: &Value,
+) -> Result<(), String> {
+    let null = Value::new_null();
+    let body = answer.get("body").unwrap_or(&null);
+    if upstream == "jev" {
+        // The pair-table runner defaults a missing or unreadable status to 200.
+        let status = answer
+            .get("status")
+            .and_then(|value| value.as_u64())
+            .and_then(|status| u16::try_from(status).ok())
+            .unwrap_or(200);
+        let pointer = format!(
+            "#/paths/~1v1~1systemone/post/responses/{status}/content/application~1json/schema"
+        );
+        let shape = spec::schema("typesafe-openapi.json", TYPESAFE_OPENAPI, &pointer)
+            .map_err(|why| why.to_string())?;
+        return shape
+            .check(body)
+            .map_err(|why| format!("Jev HTTP {status}: {why}"));
+    }
+    table.shapes.check(upstream, op, MessageKind::Answer, body)
+}
+
+#[test]
+fn jev_scripted_answers_match_the_schema_for_their_status() {
+    let table = table();
+    for case in ["jev-predicate", "jev-error"] {
+        let answer = &table.cases[case].upstream["jev"]["whole"]["answer"];
+        check_scripted_answer(&table, "jev", "decide", answer)
+            .expect("the pinned fixture conforms");
+    }
+
+    let validation_body =
+        r#"{"detail":[{"loc":["body","state"],"msg":"Field required","type":"missing"}]}"#;
+    for (status, conforms) in [(422, true), (200, false), (400, false)] {
+        let answer = sonic_rs::from_str(&format!(
+            r#"{{"status":{status},"body":{validation_body}}}"#
+        ))
+        .expect("the test response is JSON");
+        let result = check_scripted_answer(&table, "jev", "decide", &answer);
+        assert_eq!(result.is_ok(), conforms, "Jev HTTP {status}: {result:?}");
     }
 }
 
@@ -187,11 +249,8 @@ fn every_spelling_is_its_dialects_documented_message() {
                 let upstream = &case.upstream[&cell.upstream];
                 match upstream.get("whole").and_then(|w| w.get("answer")) {
                     Some(answer) => {
-                        let body = answer.get("body").cloned().unwrap_or_else(Value::new_null);
                         if let Err(why) =
-                            table
-                                .shapes
-                                .check(&cell.upstream, &cell.op, MessageKind::Answer, &body)
+                            check_scripted_answer(&table, &cell.upstream, &cell.op, answer)
                         {
                             faults.push(format!("{at}: the scripted far-end answer: {why}"));
                         }
