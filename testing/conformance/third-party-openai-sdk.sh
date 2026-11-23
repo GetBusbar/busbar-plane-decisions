@@ -26,6 +26,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/third-party-lib.sh"
+BUSBAR_BIN="${BUSBAR_BIN:-${BUSBAR_CHECKOUT:?the assembled host checkout}/target/release/busbar}"
 tp_setup "${CONFORMANCE_SUITE:-decisions-openai-sdk}"
 
 SDK="$TP_HOME/src/openai-python"
@@ -55,10 +56,11 @@ TP_PIDS="$TP_PIDS $!"
 tp_wait_http "http://127.0.0.1:$MOCK/_x-steady/health" 120 || tp_die "the SDK's mock server did not come up (log $CONFORMANCE_OUT/steady.log)"
 
 leg() { # leg <name> <base url>: the judge's own command, one run
-  ( cd "$SDK" && TEST_API_BASE_URL="$2" ./scripts/test "$JUDGE" -rA ) > "$CONFORMANCE_OUT/$1.log" 2>&1 || true
-  read -r P F S T <<< "$(tp_pytest_count "$CONFORMANCE_OUT/$1.log")"
-  tp_result "$1" "$P" "$F" "$T" "$CONFORMANCE_OUT/$1.log"
-  eval "$1_P=$P $1_F=$F $1_S=$S $1_T=$T"
+  local P F S T E rc=0
+  ( cd "$SDK" && TEST_API_BASE_URL="$2" ./scripts/test "$JUDGE" -rA ) > "$CONFORMANCE_OUT/$1.log" 2>&1 || rc=$?
+  read -r P F S T E <<< "$(tp_pytest_count "$CONFORMANCE_OUT/$1.log")"
+  tp_result "$1" "$P" "$((F + E))" "$T" "$CONFORMANCE_OUT/$1.log"
+  eval "$1_P=$P $1_F=$F $1_S=$S $1_T=$T $1_E=$E $1_RC=$rc"
 }
 
 leg control "http://127.0.0.1:$MOCK"
@@ -145,12 +147,16 @@ docker logs "tp-engine-decisions-$DATA" > "$CONFORMANCE_OUT/engine.log" 2>&1 || 
 if grep -rqF "$KEY" "$CONFORMANCE_OUT"/*.log 2> /dev/null; then tp_die "the caller key appears in a log"; fi
 
 # Published as run: control 20 of 20, negative 0 of 20, subject passed/failed/total. A red is a NEEDS row for DD-1.
-if [ "$control_F" -ne 0 ] || [ "$control_P" -ne 20 ]; then
-  tp_verdict fail true "the control (the judge against its own mock) did not pass 20 of 20: $control_P passed $control_F failed"
-elif [ "$negative_P" -ne 0 ]; then
-  tp_verdict fail true "the negative control (a peer answering 404) was not red: $negative_P passed"
-elif [ "$subject_F" -ne 0 ] || [ "$subject_S" -ne 0 ] || [ "$subject_T" -ne "$control_T" ]; then
-  tp_verdict fail true "subject $subject_P of $subject_T passed ($subject_F failed, $subject_S skipped), control $control_P of $control_T"
+if [ "$control_RC" -ne 0 ] || [ "$control_P" -ne 20 ] || [ "$control_T" -ne 20 ] \
+  || [ "$control_F" -ne 0 ] || [ "$control_S" -ne 0 ] || [ "$control_E" -ne 0 ]; then
+  tp_verdict fail true "control: $control_P of $control_T passed ($control_F failed, $control_S skipped, $control_E errors), judge exit $control_RC"
+# Pytest exits 1 when tests ran and some failed.
+elif [ "$negative_RC" -ne 1 ] || [ "$negative_F" -ne 20 ] || [ "$negative_T" -ne 20 ] \
+  || [ "$negative_P" -ne 0 ] || [ "$negative_S" -ne 0 ] || [ "$negative_E" -ne 0 ]; then
+  tp_verdict fail true "negative control: $negative_F of $negative_T failed ($negative_P passed, $negative_S skipped, $negative_E errors), judge exit $negative_RC"
+elif [ "$subject_RC" -ne 0 ] || [ "$subject_P" -ne 20 ] || [ "$subject_T" -ne 20 ] \
+  || [ "$subject_F" -ne 0 ] || [ "$subject_S" -ne 0 ] || [ "$subject_E" -ne 0 ]; then
+  tp_verdict fail true "subject: $subject_P of $subject_T passed ($subject_F failed, $subject_S skipped, $subject_E errors), judge exit $subject_RC"
 else
   tp_verdict pass true "subject $subject_P of $subject_T passed"
 fi

@@ -1,8 +1,11 @@
 # Independent Jev API assessment (third-party suite, run as provided)
 
-Run `bash testing/conformance/external-jev.sh` with `CONFORMANCE_OUT`, `BUSBAR_BIN`,
-`BUSBAR_LABEL` and `P` (a example-private/busbar-release checkout) set. The suite is staged by
-`ci/instruments/jevcompat-stage.sh` in that repository.
+Run `bash testing/conformance/external-jev.sh` with `CONFORMANCE_OUT` set to the evidence
+directory, `BUSBAR_CHECKOUT` set to the assembled host checkout, and `BUSBAR_PIN` set to that
+checkout's commit SHA. The runner defaults `BUSBAR_BIN` to
+`$BUSBAR_CHECKOUT/target/release/busbar`, `BUSBAR_LABEL` to `$BUSBAR_PIN`, and `P` to the
+`busbar-release` checkout beside the host checkout. Set those variables to override their
+defaults. The suite is staged by `ci/instruments/jevcompat-stage.sh` in `busbar-release`.
 
 The runner executes the full, unmodified
 [mandu5/jevcompat suite](https://github.com/mandu5/jevcompat/tree/9f861a856ba4a2ae5e792178f649d356c783bc29)
