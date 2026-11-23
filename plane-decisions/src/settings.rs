@@ -37,7 +37,7 @@ pub fn judge(bytes: &[u8]) -> Result<(), Fail> {
     }
     let mut unknown = None;
     let _ = crate::spans::scan(bytes, 0, |member| {
-        // The section vocabulary, including the legacy ingress block carried by an upgrade.
+        // The section vocabulary, including the legacy ingress block.
         // Core judges the values of its words; the plane refuses any other word in its bag.
         if unknown.is_none()
             && ![

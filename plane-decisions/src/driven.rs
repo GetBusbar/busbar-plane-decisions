@@ -37,7 +37,7 @@ pub mod tail {
 
     /// The class a success's decision count is billed in: the hosted provider's `/usage/units`, the
     /// upstream's own `/execution/states` for `nanojev`, or the plane's floor of one. It is the
-    /// durable string 1.5.x ledgers carry.
+    /// durable string the ledger carries.
     pub const CLASS_DECISION: &str = "decision";
 
     /// The request fee class: counted `1` on a unit whose far end answered a success, so a refused
