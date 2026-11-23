@@ -127,6 +127,11 @@
         "level": {"type": "integer"},
         "value": true
       },
+      "oneOf": [
+        {"required": ["p_true"], "not": {"anyOf": [{"required": ["choice"]}, {"required": ["score"]}, {"required": ["level"]}]}, "properties": {"type": {"const": "boolean"}, "value": {"type": "boolean"}}},
+        {"required": ["choice"], "not": {"anyOf": [{"required": ["p_true"]}, {"required": ["score"]}, {"required": ["level"]}]}, "properties": {"type": {"const": "choice"}, "value": {"type": "string"}}},
+        {"required": ["score", "level"], "not": {"anyOf": [{"required": ["p_true"]}, {"required": ["choice"]}]}, "properties": {"type": {"const": "score"}, "value": {"type": "number"}}}
+      ],
       "additionalProperties": false
     },
     "Error": {
