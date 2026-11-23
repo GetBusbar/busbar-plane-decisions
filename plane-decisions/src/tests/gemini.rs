@@ -2,10 +2,10 @@ use super::{
     gemini_decisions::{read, write},
     openai_decisions,
 };
+use crate::dialect;
 use crate::ir::decision::{self, Request};
 use crate::{
     doc,
-    driven::tail,
     reading::{FarEndReading, Source},
 };
 
@@ -145,7 +145,7 @@ fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
             r#"{{"usage":{{"total_input_tokens":{count},"total_output_tokens":0,"total_tokens":{count}}}}}"#
         );
         for chunk in [1, 7, 64] {
-            let mut reading = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+            let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
             for piece in body.as_bytes().chunks(chunk) {
                 reading.piece(piece);
             }
@@ -171,7 +171,7 @@ fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
         br#"{"usage":{"total_input_tokens":17,"total_output_tokens":2,"total_tokens":19}}"#,
         br#"{"usage":{"total_input_tokens":17}}"#,
     ] {
-        let mut reading = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
         reading.piece(body);
         assert!(reading.counts(Some(200)).is_err());
         let counts = reading.floored(Some(200));
@@ -179,11 +179,11 @@ fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
         assert_eq!(counts[1].unwrap().amount, 17);
         assert_eq!(counts[3], None);
     }
-    let mut empty = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+    let mut empty = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
     empty.piece(b"{}");
     assert!(empty.counts(Some(200)).is_err());
     assert_eq!(empty.floored(Some(200)), [None; 4]);
-    let mut cut = FarEndReading::for_dialect(tail::DIALECT_GEMINI);
+    let mut cut = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
     cut.piece(br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":1"#);
     assert_eq!(cut.cut(Some(200))[1].unwrap().amount, 17);
     assert_eq!(cut.cut(Some(200))[0], None);

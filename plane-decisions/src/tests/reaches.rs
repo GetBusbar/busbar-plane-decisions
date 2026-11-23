@@ -7,14 +7,21 @@ use super::{
     classify_reaches, reaches, LEGACY_ADMISSION, NO_CLASSIFY_WRITER, NO_LEGACY_MAPPING,
     NO_LEGACY_WRITER,
 };
-use crate::driven::{self, tail};
+use crate::dialect;
+use crate::driven;
 
 #[test]
 fn gemini_ingress_and_target_are_explicitly_paired() {
-    assert!(reaches(tail::DIALECT_GEMINI, tail::DIALECT_GEMINI).is_ok());
-    for legacy in [tail::DIALECT_JEV, tail::DIALECT_NANOJEV] {
-        assert_eq!(reaches(legacy, tail::DIALECT_GEMINI), Err(LEGACY_ADMISSION));
-        assert_eq!(reaches(tail::DIALECT_GEMINI, legacy), Err(NO_LEGACY_WRITER));
+    assert!(reaches(dialect::DIALECT_GEMINI, dialect::DIALECT_GEMINI).is_ok());
+    for legacy in [dialect::DIALECT_JEV, dialect::DIALECT_NANOJEV] {
+        assert_eq!(
+            reaches(legacy, dialect::DIALECT_GEMINI),
+            Err(LEGACY_ADMISSION)
+        );
+        assert_eq!(
+            reaches(dialect::DIALECT_GEMINI, legacy),
+            Err(NO_LEGACY_WRITER)
+        );
         assert!(reaches(legacy, legacy).is_ok());
     }
 }
@@ -28,11 +35,11 @@ fn gemini_ingress_and_target_are_explicitly_paired() {
 #[test]
 fn a_legacy_ingress_reaches_no_member_of_the_other_legacy_dialect() {
     assert_eq!(
-        reaches(tail::DIALECT_JEV, tail::DIALECT_NANOJEV),
+        reaches(dialect::DIALECT_JEV, dialect::DIALECT_NANOJEV),
         Err(NO_LEGACY_MAPPING)
     );
     assert_eq!(
-        reaches(tail::DIALECT_NANOJEV, tail::DIALECT_JEV),
+        reaches(dialect::DIALECT_NANOJEV, dialect::DIALECT_JEV),
         Err(NO_LEGACY_MAPPING)
     );
 }
@@ -41,14 +48,14 @@ fn a_legacy_ingress_reaches_no_member_of_the_other_legacy_dialect() {
 #[test]
 fn classify_reaches_the_members_it_writes_a_request_for() {
     for served in [
-        tail::DIALECT_JEV,
-        tail::DIALECT_NANOJEV,
-        tail::DIALECT_OPENAI,
+        dialect::DIALECT_JEV,
+        dialect::DIALECT_NANOJEV,
+        dialect::DIALECT_OPENAI,
     ] {
         assert!(classify_reaches(served).is_ok());
     }
     assert_eq!(
-        classify_reaches(tail::DIALECT_GEMINI),
+        classify_reaches(dialect::DIALECT_GEMINI),
         Err(NO_CLASSIFY_WRITER)
     );
 }
@@ -60,8 +67,8 @@ fn the_openai_decisions_wire_alone_reaches_an_openai_decisions_member() {
     let openai = driven::dialect_of("openai-decisions").expect("openai-decisions is a dialect");
     let (ingress, _) = driven::route_of(4).expect("route 4 is OpenAI's wire");
     assert!(reaches(ingress, openai).is_ok());
-    assert!(reaches(ingress, tail::DIALECT_GEMINI).is_ok());
-    for legacy in [tail::DIALECT_JEV, tail::DIALECT_NANOJEV] {
+    assert!(reaches(ingress, dialect::DIALECT_GEMINI).is_ok());
+    for legacy in [dialect::DIALECT_JEV, dialect::DIALECT_NANOJEV] {
         assert_eq!(reaches(legacy, openai), Err(LEGACY_ADMISSION));
         assert_eq!(reaches(openai, legacy), Err(NO_LEGACY_WRITER));
         assert_eq!(reaches(ingress, legacy), Err(NO_LEGACY_WRITER));

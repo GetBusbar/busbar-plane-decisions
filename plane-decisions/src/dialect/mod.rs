@@ -1,8 +1,8 @@
 //! The one registry of the plane's dialects. The core reaches a dialect only through these
-//! functions, each a `match` on the dialect word a member's `Target.dialect` carries
-//! ([`tail`]); nothing is built at boot. Each dialect module reads into or renders from the IR
-//! ([`crate::ir`]) and never reaches another dialect: a translation is one dialect's reader and
-//! another's writer, joined here.
+//! functions and tables, each keyed by a dialect's index in [`DIALECTS`] (the word a member's
+//! `Target.dialect` carries); nothing is built at boot. Each dialect module reads into or renders
+//! from the IR ([`crate::ir`]) and never reaches another dialect: a translation is one dialect's
+//! reader and another's writer, joined here.
 
 pub(crate) mod gemini_decisions;
 pub(crate) mod jev;
@@ -10,11 +10,68 @@ pub(crate) mod nanojev;
 pub(crate) mod openai_decisions;
 
 use crate::doc::Put;
-use crate::driven::tail;
+use crate::ir::answer::Answer;
 use crate::ir::classify;
 use crate::ir::decision::Result;
 use crate::ir::request::Rules;
 use crate::ir::usage::Usage;
+use crate::ops;
+
+/// The dialects this plane speaks, in index order: `jev` ([`DIALECT_JEV`]), `nanojev`
+/// ([`DIALECT_NANOJEV`]), `gemini-decisions` ([`DIALECT_GEMINI`]) and `openai-decisions`
+/// ([`DIALECT_OPENAI`]). They are the words a member's `Target.dialect` carries.
+pub(crate) const DIALECTS: &[&str] = &["jev", "nanojev", "gemini-decisions", "openai-decisions"];
+
+/// The index of `jev` in [`DIALECTS`].
+pub(crate) const DIALECT_JEV: u32 = 0;
+
+/// The index of `nanojev` in [`DIALECTS`].
+pub(crate) const DIALECT_NANOJEV: u32 = 1;
+
+/// Google's native Decisions endpoint; credentials remain host-owned.
+pub(crate) const DIALECT_GEMINI: u32 = 2;
+
+/// OpenAI's own Decisions endpoint: route 4's wire, relayed as it came, `model` alone spliced.
+pub(crate) const DIALECT_OPENAI: u32 = 3;
+
+/// The routes this plane declares, `(route id, path, dialect index, op class)`. The id is what
+/// core hands back in `PlaneReq.route`; the classification route is jev's.
+pub(crate) const ROUTES: &[(u32, &str, u32, &str)] = &[
+    (1, jev::PATH, DIALECT_JEV, jev::OP),
+    (2, ops::PATH_EVALUATE, DIALECT_NANOJEV, ops::OP_EVALUATE),
+    (3, classify::PATH, DIALECT_JEV, ops::OP_CLASSIFY),
+    (4, ops::PATH_DECISIONS, DIALECT_GEMINI, ops::OP_DECISIONS),
+];
+
+/// The claims a member's dialect is sent at, `(verb, target, dialect)`: each dialect's one
+/// decision call.
+pub(crate) const CLAIMS: &[(&str, &str, u32)] = &[
+    ("POST", jev::PATH, DIALECT_JEV),
+    ("POST", ops::PATH_EVALUATE, DIALECT_NANOJEV),
+    ("POST", "/v1beta/decisions", DIALECT_GEMINI),
+    ("POST", ops::PATH_DECISIONS, DIALECT_OPENAI),
+];
+
+/// The dialect a refusal on a path no route names is rendered in: System One's envelope.
+pub(crate) const UNROUTED: u32 = DIALECT_JEV;
+
+/// The header a member of the `dialect` takes its key in, where it takes none as
+/// `Authorization: Bearer`.
+pub(crate) const fn key_header(dialect: u32) -> Option<&'static str> {
+    match dialect {
+        DIALECT_GEMINI => Some(gemini_decisions::KEY_HEADER),
+        _ => None,
+    }
+}
+
+/// How the core carries an answer of a member of the `far` dialect to the caller ([`Answer`]).
+pub(crate) const fn answer(far: u32) -> Answer {
+    match far {
+        DIALECT_GEMINI => gemini_decisions::ANSWER,
+        DIALECT_OPENAI => openai_decisions::ANSWER,
+        _ => Answer::RELAYED,
+    }
+}
 
 /// A caller's request sent as a form: the JSON request is one part of it, the rest relayed as
 /// sent. Only the `jev` dialect has one ([`read_form`]).
@@ -30,7 +87,7 @@ pub(crate) fn read_form<'t>(
     body: &[u8],
 ) -> core::result::Result<Option<Form>, &'static str> {
     match ingress {
-        tail::DIALECT_JEV => jev::form::read(types, body),
+        DIALECT_JEV => jev::form::read(types, body),
         _ => Ok(None),
     }
 }
@@ -60,16 +117,11 @@ const NO_CLASSIFY_WRITER: &str = "the classify contract has no gemini-decisions 
 /// `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv` states each reason.
 pub(crate) const fn reaches(ingress: u32, target: u32) -> Result<()> {
     match (ingress, target) {
-        (
-            tail::DIALECT_GEMINI | tail::DIALECT_OPENAI,
-            tail::DIALECT_GEMINI | tail::DIALECT_OPENAI,
-        )
-        | (tail::DIALECT_JEV, tail::DIALECT_JEV)
-        | (tail::DIALECT_NANOJEV, tail::DIALECT_NANOJEV) => Ok(()),
-        (tail::DIALECT_GEMINI | tail::DIALECT_OPENAI, _) => Err(NO_LEGACY_WRITER),
-        (tail::DIALECT_JEV, tail::DIALECT_NANOJEV) | (tail::DIALECT_NANOJEV, tail::DIALECT_JEV) => {
-            Err(NO_LEGACY_MAPPING)
-        }
+        (DIALECT_GEMINI | DIALECT_OPENAI, DIALECT_GEMINI | DIALECT_OPENAI)
+        | (DIALECT_JEV, DIALECT_JEV)
+        | (DIALECT_NANOJEV, DIALECT_NANOJEV) => Ok(()),
+        (DIALECT_GEMINI | DIALECT_OPENAI, _) => Err(NO_LEGACY_WRITER),
+        (DIALECT_JEV, DIALECT_NANOJEV) | (DIALECT_NANOJEV, DIALECT_JEV) => Err(NO_LEGACY_MAPPING),
         _ => Err(LEGACY_ADMISSION),
     }
 }
@@ -79,7 +131,7 @@ pub(crate) const fn reaches(ingress: u32, target: u32) -> Result<()> {
 /// ([`classify_answer`]), else the reason the caller's 400 names.
 pub(crate) const fn classify_reaches(target: u32) -> Result<()> {
     match target {
-        tail::DIALECT_JEV | tail::DIALECT_NANOJEV | tail::DIALECT_OPENAI => Ok(()),
+        DIALECT_JEV | DIALECT_NANOJEV | DIALECT_OPENAI => Ok(()),
         _ => Err(NO_CLASSIFY_WRITER),
     }
 }
@@ -89,9 +141,9 @@ pub(crate) const fn classify_reaches(target: u32) -> Result<()> {
 /// route of its own is judged by the read alone.
 pub(crate) const fn request(ingress: u32) -> &'static Rules {
     match ingress {
-        tail::DIALECT_JEV => &jev::read::REQUEST,
-        tail::DIALECT_NANOJEV => &nanojev::read::REQUEST,
-        tail::DIALECT_GEMINI => &gemini_decisions::REQUEST,
+        DIALECT_JEV => &jev::read::REQUEST,
+        DIALECT_NANOJEV => &nanojev::read::REQUEST,
+        DIALECT_GEMINI => &gemini_decisions::REQUEST,
         _ => &Rules::PLAIN,
     }
 }
@@ -101,8 +153,8 @@ pub(crate) const fn request(ingress: u32) -> &'static Rules {
 /// envelope of its own answers in System One's.
 pub(crate) fn refusal_body(dialect: u32, status: u16, text: &str, put: Put<'_>) {
     match dialect {
-        tail::DIALECT_GEMINI => gemini_decisions::write::refusal(status, text, put),
-        tail::DIALECT_NANOJEV => nanojev::write::refusal(text, put),
+        DIALECT_GEMINI => gemini_decisions::write::refusal(status, text, put),
+        DIALECT_NANOJEV => nanojev::write::refusal(text, put),
         _ => jev::write::refusal(status, text, put),
     }
 }
@@ -117,7 +169,7 @@ pub(crate) fn write_request(
     bytes: &mut Vec<u8>,
 ) -> Option<Result<()>> {
     match target {
-        tail::DIALECT_GEMINI => Some(
+        DIALECT_GEMINI => Some(
             openai_decisions::read::request(body)
                 .and_then(|request| gemini_decisions::write::encode(&request, model, bytes)),
         ),
@@ -129,7 +181,7 @@ pub(crate) fn write_request(
 /// whose request was rendered from the caller's typed-question `body` ([`write_request`]).
 pub(crate) fn read_answer(far: u32, body: &[u8], reply: &[u8], bytes: &mut Vec<u8>) -> Result<()> {
     match far {
-        tail::DIALECT_GEMINI => openai_decisions::read::request(body).and_then(|request| {
+        DIALECT_GEMINI => openai_decisions::read::request(body).and_then(|request| {
             gemini_decisions::read::normalize(&request, gemini_decisions::MODEL, reply, bytes)
         }),
         _ => Err("the member's dialect relays its answer as it is"),
@@ -140,9 +192,9 @@ pub(crate) fn read_answer(far: u32, body: &[u8], reply: &[u8], bytes: &mut Vec<u
 /// does not name is read as System One's.
 pub(crate) const fn usage(far: u32) -> &'static Usage {
     match far {
-        tail::DIALECT_NANOJEV => &nanojev::USAGE,
-        tail::DIALECT_GEMINI => &gemini_decisions::USAGE,
-        tail::DIALECT_OPENAI => &openai_decisions::USAGE,
+        DIALECT_NANOJEV => &nanojev::USAGE,
+        DIALECT_GEMINI => &gemini_decisions::USAGE,
+        DIALECT_OPENAI => &openai_decisions::USAGE,
         _ => &jev::USAGE,
     }
 }
@@ -156,8 +208,8 @@ pub(crate) fn classify_request(
     out: &mut Vec<u8>,
 ) {
     match target {
-        tail::DIALECT_OPENAI => openai_decisions::write::classification(request, upstream, out),
-        tail::DIALECT_NANOJEV => nanojev::write::classification(request, out),
+        DIALECT_OPENAI => openai_decisions::write::classification(request, upstream, out),
+        DIALECT_NANOJEV => nanojev::write::classification(request, out),
         _ => jev::write::classification(request, upstream, out),
     }
 }
@@ -171,8 +223,8 @@ pub(crate) fn classify_answer(
     out: &mut Vec<u8>,
 ) -> classify::Result<()> {
     let read: classify::Reader = match far {
-        tail::DIALECT_OPENAI => openai_decisions::read::classification,
-        tail::DIALECT_NANOJEV => nanojev::read::classification,
+        DIALECT_OPENAI => openai_decisions::read::classification,
+        DIALECT_NANOJEV => nanojev::read::classification,
         _ => jev::read::classification,
     };
     request.normalize(reply, read, out)

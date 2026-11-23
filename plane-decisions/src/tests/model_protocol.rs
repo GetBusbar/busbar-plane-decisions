@@ -2,7 +2,8 @@
 //! entry states it, and core refuses a restated one. The plane reads the dialect of a target from
 //! `Target.dialect` alone and reads no model-level word.
 
-use crate::driven::{self, tail};
+use crate::dialect;
+use crate::driven;
 use crate::plane::FOREIGN_DIALECT;
 use busbar_plugin_abi::plane::tag;
 use busbar_plugin_test::fake_needs::FakeNeeds;
@@ -69,7 +70,7 @@ fn documented_fragment_shows_the_provider_entry_stating_the_protocol() {
 
 #[test]
 fn dialect_is_read_from_the_target_word_alone() {
-    for (index, word) in tail::DIALECTS.iter().enumerate() {
+    for (index, word) in dialect::DIALECTS.iter().enumerate() {
         assert_eq!(driven::dialect_of(word), Some(index as u32));
     }
 }

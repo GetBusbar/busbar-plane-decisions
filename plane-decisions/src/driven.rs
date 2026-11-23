@@ -17,25 +17,6 @@ pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 
 /// The plane's static facts, as data.
 pub mod tail {
-    use crate::{ir::classify, ops};
-
-    /// The dialects this plane speaks, in index order: `jev` ([`DIALECT_JEV`]), `nanojev`
-    /// ([`DIALECT_NANOJEV`]), `gemini-decisions` ([`DIALECT_GEMINI`]) and `openai-decisions`
-    /// ([`DIALECT_OPENAI`]). They are the words a member's `Target.dialect` carries.
-    pub const DIALECTS: &[&str] = &["jev", "nanojev", "gemini-decisions", "openai-decisions"];
-
-    /// The index of `jev` in [`DIALECTS`].
-    pub const DIALECT_JEV: u32 = 0;
-
-    /// The index of `nanojev` in [`DIALECTS`].
-    pub const DIALECT_NANOJEV: u32 = 1;
-
-    /// Google's native Decisions endpoint; credentials remain host-owned.
-    pub const DIALECT_GEMINI: u32 = 2;
-
-    /// OpenAI's own Decisions endpoint: route 4's wire, relayed as it came, `model` alone spliced.
-    pub const DIALECT_OPENAI: u32 = 3;
-
     /// The billable classes, in index order, each with its unit (`UNIT_*`) and the amount one
     /// request is expected to use when none is stated (`NaN`: none): the decision count, the
     /// request fee (a count of 0 or 1), and the far end's input and output tokens.
@@ -80,39 +61,22 @@ pub mod tail {
 
     /// The index of `CLASS_OUTPUT_TOKENS` in [`BILLABLE_CLASSES`].
     pub const CLASS_OUTPUT_TOKENS_INDEX: u32 = 3;
-
-    /// The routes this plane declares, `(route id, path, dialect index, op class)`. The id is
-    /// what core hands back in `PlaneReq.route`; the classification route is jev's.
-    pub const ROUTES: &[(u32, &str, u32, &str)] = &[
-        (1, ops::PATH_SYSTEMONE, DIALECT_JEV, ops::OP_SYSTEMONE),
-        (2, ops::PATH_EVALUATE, DIALECT_NANOJEV, ops::OP_EVALUATE),
-        (3, classify::PATH, DIALECT_JEV, ops::OP_CLASSIFY),
-        (4, ops::PATH_DECISIONS, DIALECT_GEMINI, ops::OP_DECISIONS),
-    ];
-
-    /// The claims a member's dialect is sent at, `(verb, target, dialect)`: each dialect's one decision
-    /// call.
-    pub const CLAIMS: &[(&str, &str, u32)] = &[
-        ("POST", ops::PATH_SYSTEMONE, DIALECT_JEV),
-        ("POST", ops::PATH_EVALUATE, DIALECT_NANOJEV),
-        ("POST", "/v1beta/decisions", DIALECT_GEMINI),
-        ("POST", ops::PATH_DECISIONS, DIALECT_OPENAI),
-    ];
 }
 
-/// A protocol's index in [`tail::DIALECTS`], where this plane speaks it.
+/// A protocol's index in [`crate::dialect::DIALECTS`], where this plane speaks it.
 #[must_use]
 pub fn dialect_of(protocol: &str) -> Option<u32> {
-    tail::DIALECTS
+    crate::dialect::DIALECTS
         .iter()
         .position(|d| *d == protocol)
         .and_then(|i| u32::try_from(i).ok())
 }
 
-/// Which route core matched: its dialect and op class, where it is one of [`tail::ROUTES`].
+/// Which route core matched: its dialect and op class, where it is one of
+/// [`crate::dialect::ROUTES`].
 #[must_use]
 pub fn route_of(route: u32) -> Option<(u32, &'static str)> {
-    tail::ROUTES
+    crate::dialect::ROUTES
         .iter()
         .find(|(id, ..)| *id == route)
         .map(|(_, _, dialect, op)| (*dialect, *op))
@@ -124,7 +88,7 @@ pub fn dialect_at(path: &str) -> Option<u32> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::DIALECT_LOOKUPS);
     let path = path_of(path);
-    tail::ROUTES
+    crate::dialect::ROUTES
         .iter()
         .find(|(_, p, ..)| *p == path)
         .map(|(_, _, dialect, _)| *dialect)
@@ -463,7 +427,7 @@ pub struct FarEndRequest {
 /// claim names.
 #[must_use]
 pub fn attempt_request(dialect: u32) -> Option<FarEndRequest> {
-    let (verb, target, _) = tail::CLAIMS
+    let (verb, target, _) = crate::dialect::CLAIMS
         .iter()
         .copied()
         .find(|(_, _, d)| *d == dialect)?;

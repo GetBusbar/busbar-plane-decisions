@@ -1,7 +1,7 @@
 //! The classify contract the site promises (`/busbar/decisions/v1/classify`): 2 to 32 tiers, a
 //! checked answer, and the units a success bills. Every refusal sits beside its accepted neighbour.
 //! The plane's docs state no probability-sum tolerance, so only structural checks are asserted.
-use crate::dialect::{classify_answer, classify_request};
+use crate::dialect::{self, classify_answer, classify_request};
 use crate::driven::tail;
 use crate::ir::classify::{Request, PATH};
 use crate::reading::{FarEndReading, Source, Units};
@@ -28,7 +28,7 @@ fn request(n: usize) -> Result<Request, &'static str> {
 
 fn normalize(r: &Request, answer: &str) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
-    classify_answer(tail::DIALECT_JEV, r, answer.as_bytes(), &mut out).map(|()| out)
+    classify_answer(dialect::DIALECT_JEV, r, answer.as_bytes(), &mut out).map(|()| out)
 }
 
 fn answer(choice: &str, probabilities: &str) -> String {
@@ -108,7 +108,9 @@ fn read(dialect: u32, answer: &str) -> FarEndReading {
 }
 
 fn counts(answer: &str) -> [Option<Units>; 4] {
-    read(tail::DIALECT_JEV, answer).counts(Some(200)).unwrap()
+    read(dialect::DIALECT_JEV, answer)
+        .counts(Some(200))
+        .unwrap()
 }
 
 #[test]
@@ -137,10 +139,10 @@ fn a_reported_count_and_the_token_classes_are_recorded() {
 
 #[test]
 fn a_failed_answer_bills_nothing() {
-    let reading = read(tail::DIALECT_JEV, r#"{"error":"boom"}"#);
+    let reading = read(dialect::DIALECT_JEV, r#"{"error":"boom"}"#);
     assert_eq!(reading.counts(Some(500)).unwrap(), [None; 4]);
     assert_eq!(
-        read(tail::DIALECT_JEV, r#"{"error":"boom"}"#)
+        read(dialect::DIALECT_JEV, r#"{"error":"boom"}"#)
             .counts(Some(200))
             .unwrap(),
         [None; 4]
@@ -173,7 +175,7 @@ const PUBLISHED_PROBABILITIES: &str =
 
 fn normalize_openai(r: &Request, answer: &str) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
-    classify_answer(tail::DIALECT_OPENAI, r, answer.as_bytes(), &mut out).map(|()| out)
+    classify_answer(dialect::DIALECT_OPENAI, r, answer.as_bytes(), &mut out).map(|()| out)
 }
 
 #[test]
@@ -192,7 +194,7 @@ fn openai_request_is_input_messages_and_one_choice_question() {
     )
     .unwrap();
     let mut out = Vec::new();
-    classify_request(tail::DIALECT_OPENAI, &r, Some("gpt-6-luna"), &mut out);
+    classify_request(dialect::DIALECT_OPENAI, &r, Some("gpt-6-luna"), &mut out);
     let instructions = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
     let expected = format!(
         r#"{{"input":[{{"content":"hello","role":"assistant","type":"message"}},{{"content":"hi","role":"user","type":"message"}}],"model":"gpt-6-luna","questions":[{{"choices":[{{"description":"{{\"description\":\"d\",\"examples\":[]}}","value":"t00"}},{{"description":"{{\"description\":\"e\",\"examples\":[]}}","value":"t01"}}],"instructions":"{instructions}","name":"complexity","type":"choice"}}]}}"#
@@ -200,7 +202,7 @@ fn openai_request_is_input_messages_and_one_choice_question() {
     assert_eq!(String::from_utf8(out).unwrap(), expected);
     // Without an upstream model the caller's own is sent.
     let mut caller = Vec::new();
-    classify_request(tail::DIALECT_OPENAI, &r, None, &mut caller);
+    classify_request(dialect::DIALECT_OPENAI, &r, None, &mut caller);
     assert!(String::from_utf8(caller)
         .unwrap()
         .contains(r#""model":"classifier""#));
@@ -213,7 +215,7 @@ fn openai_tiers_fit_the_published_choice_bounds() {
     for n in [2, 32] {
         let r = request(n).unwrap();
         let mut out = Vec::new();
-        classify_request(tail::DIALECT_OPENAI, &r, None, &mut out);
+        classify_request(dialect::DIALECT_OPENAI, &r, None, &mut out);
         use sonic_rs::JsonContainerTrait;
         let sent: sonic_rs::Value = sonic_rs::from_slice(&out).unwrap();
         let choices = sent["questions"][0]["choices"].as_array().unwrap().len();
@@ -359,7 +361,7 @@ fn openai_usage_bills_tokens_as_reported_with_no_decision_floor() {
     pinned(629, "`confidence: number`");
     let answer =
         r#"{"answers":[],"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}"#;
-    let [decision, input, output, fee] = read(tail::DIALECT_OPENAI, answer)
+    let [decision, input, output, fee] = read(dialect::DIALECT_OPENAI, answer)
         .counts(Some(200))
         .unwrap();
     assert!(decision.is_none() && fee.is_none(), "no decision, no fee");

@@ -8,6 +8,14 @@ pub(crate) mod form;
 pub(crate) mod read;
 pub(crate) mod write;
 
+/// `POST /v1/systemone` — the decision call. Priced on the request it carries and metered on the
+/// usage the success response reports (billable on success only). Its op class is a durable
+/// string.
+pub(crate) const OP: &str = "systemone";
+
+/// The path jev's decision call is mounted on.
+pub(crate) const PATH: &str = "/v1/systemone";
+
 use crate::codec::{PTR_USAGE_INPUT_TOKENS, PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS};
 use crate::ir::usage::Usage;
 

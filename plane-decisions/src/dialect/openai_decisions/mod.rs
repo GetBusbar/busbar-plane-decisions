@@ -6,7 +6,14 @@
 pub(crate) mod read;
 pub(crate) mod write;
 
+/// OpenAI's answer is relayed as it came, its wait (`Retry-After`) with it.
+pub(crate) const ANSWER: Answer = Answer {
+    rendered: false,
+    relays_wait: true,
+};
+
 use crate::codec::{PTR_USAGE_INPUT_TOKENS, PTR_USAGE_OUTPUT_TOKENS};
+use crate::ir::answer::Answer;
 use crate::ir::usage::Usage;
 
 /// Where an OpenAI Decisions answer states what it bills: native tokens; its total bills nothing

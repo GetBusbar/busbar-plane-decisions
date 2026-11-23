@@ -9,6 +9,18 @@ pub(crate) mod write;
 /// other, and [`read::normalize`] names it in the answer).
 pub(crate) const MODEL: &str = "gemini-decision-1";
 
+/// The header Gemini's decisions endpoint takes the key in; the other dialects take
+/// `Authorization: Bearer` (no key header).
+pub(crate) const KEY_HEADER: &str = "x-goog-api-key";
+
+/// A native answer is read whole and the caller's decision answer rendered from it
+/// ([`read::normalize`]); the far end's wait reaches the caller with it.
+pub(crate) const ANSWER: Answer = Answer {
+    rendered: true,
+    relays_wait: false,
+};
+
+use crate::ir::answer::Answer;
 use crate::ir::request::Rules;
 use crate::ir::usage::Usage;
 

@@ -15,7 +15,7 @@ use busbar_plugin_test::suites::{self, MigrateExpect, PlaneCase, PlaneIn};
 const OPERATOR_BAG: &[u8] =
     br#"{"models": {"jev": {"provider": "typesafe", "upstream_model": "jev-1.13.0"}}, "hooks": []}"#;
 
-/// The route ids this plane declares (`tail::ROUTES`): jev's decision call, nanojev's, the classification.
+/// The route ids this plane declares (`dialect::ROUTES`): jev's decision call, nanojev's, the classification.
 const R_SYSTEMONE: u32 = 1;
 const R_EVALUATE: u32 = 2;
 

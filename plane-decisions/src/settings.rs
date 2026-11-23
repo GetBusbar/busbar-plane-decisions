@@ -39,7 +39,7 @@ mod tests {
     fn an_empty_bag_and_an_object_open() {
         assert!(judge(b"").is_ok());
         assert!(judge(b"{}").is_ok());
-        assert!(judge(br#" {"models":{"jev":{"provider":"p"}},"hooks":[]} "#).is_ok());
+        assert!(judge(br#" {"models":{"fraud-screen":{"provider":"p"}},"hooks":[]} "#).is_ok());
     }
 
     #[test]

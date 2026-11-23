@@ -27,7 +27,7 @@ use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The plane's caller routes, as the table names them: the caller, its route id and path
-/// (`tail::ROUTES`), and the table's operation. A route the plane adds fails
+/// (`dialect::ROUTES`), and the table's operation. A route the plane adds fails
 /// [`every_declared_route_is_a_caller_of_the_table`] until it is a caller here and in the table.
 const CALLERS: &[(&str, u32, &str, &str)] = &[
     ("jev", 1, "/v1/systemone", "decide"),

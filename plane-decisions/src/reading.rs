@@ -142,7 +142,7 @@ pub struct FarEndReading {
 }
 
 impl FarEndReading {
-    /// A reading of an answer in `dialect` ([`tail::DIALECTS`]' index), nothing received.
+    /// A reading of an answer in `dialect` ([`crate::dialect::DIALECTS`]' index), nothing received.
     #[must_use]
     pub fn for_dialect(dialect: u32) -> Self {
         Self {

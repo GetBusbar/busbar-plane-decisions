@@ -23,6 +23,7 @@ use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
 use crate::doc;
 use crate::driven::{self, tail, FarEndReading, RelayedFields, Source, UnreadableUsage};
+use crate::ir::answer::Answer;
 use crate::ir::request::{self, At, ModelRead};
 use crate::ir::{classify, decision};
 use crate::ops;
@@ -64,7 +65,8 @@ impl Decisions {
 /// One request's state, from `request` to `end`.
 #[derive(Debug, Default)]
 pub struct Session {
-    /// The route's dialect ([`tail::DIALECTS`] index): the envelope of this plane's own refusals.
+    /// The route's dialect ([`crate::dialect::DIALECTS`] index): the envelope of this plane's own
+    /// refusals.
     dialect: u32,
     /// The classification request, on the classification route.
     classification: Option<classify::Request>,
@@ -81,6 +83,8 @@ pub struct Session {
     caller: RelayedFields,
     /// The dialect of the member this attempt goes to.
     far_dialect: u32,
+    /// How that dialect's answer reaches the caller: relayed, or read whole and rendered.
+    far_answer: Answer,
     /// The far end's answer, read as it is relayed (a new one per attempt).
     reading: FarEndReading,
     /// The far end's status, read off its head; the request fee is judged on it.
@@ -111,7 +115,7 @@ impl Open for Decisions {
     fn describe(d: &mut Describe<'_>) {
         d.methods(METHODS).schema(settings::SCHEMA);
         d.item_text(tag::D_ROOT_TERM, ROOT_TERM);
-        for (id, path, ..) in tail::ROUTES {
+        for (id, path, ..) in crate::dialect::ROUTES {
             route_item(d, *id, path);
             d.item(tag::D_ROUTE_CALLER, &caller_body(*id));
             // The route's record: every route states it, so none can be mounted unadmitted.
@@ -120,8 +124,8 @@ impl Open for Decisions {
             // an unverified caller included (TypeSafe OpenAPI 0.2.0: `authentication_error`).
             d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(*id));
         }
-        for dialect in tail::DIALECTS {
-            d.item_text(tag::D_DIALECT, dialect);
+        for word in crate::dialect::DIALECTS {
+            d.item_text(tag::D_DIALECT, word);
         }
         d.item_text(tag::D_PROVIDER_SCHEMA, PROVIDER_SCHEMA);
         // Where this plane's members sit in its block: every `models` entry is one member, read by
@@ -131,14 +135,13 @@ impl Open for Decisions {
         // core picks a keyed provider's style from these rows when it states no `auth:` (a 1.5.5
         // provider is migrated, never refused: BUSBAR-9007 otherwise). They stay until core's
         // providers library states that default itself (additive first; STREAM-AUTHSTYLE).
-        for dialect in tail::DIALECTS {
+        for (index, word) in (0u32..).zip(crate::dialect::DIALECTS) {
             d.item_nested(tag::D_DIALECT_AUTH, |n| {
-                n.put_text(rtag::TEXT, dialect)?;
+                n.put_text(rtag::TEXT, word)?;
                 n.put_text(rtag::TEXT, PRESENT_HEADER)?;
-                if *dialect == tail::DIALECTS[tail::DIALECT_GEMINI as usize] {
-                    n.put_text(tag::DA_KEY_HEADER, GEMINI_KEY_HEADER)
-                } else {
-                    Ok(())
+                match crate::dialect::key_header(index) {
+                    Some(header) => n.put_text(tag::DA_KEY_HEADER, header),
+                    None => Ok(()),
                 }
             });
         }
@@ -161,10 +164,6 @@ pub(crate) const ROOT_TERM: &str = "decisions";
 
 /// The presentation word of a header-carried key (core's `PRESENT_HEADER`).
 const PRESENT_HEADER: &str = "header";
-
-/// The header Gemini's decisions endpoint takes the key in; the other dialects take `Authorization:
-/// Bearer` (no key header).
-const GEMINI_KEY_HEADER: &str = "x-goog-api-key";
 
 /// Where this plane's members sit in its `decisions:` block (D_UPSTREAM_PATH).
 const MEMBER_PATH: &str = "/models/*";
@@ -390,6 +389,7 @@ impl Plane for Decisions {
         s.invalid = None;
         // A new attempt starts a new far-end answer.
         s.far_dialect = dialect;
+        s.far_answer = crate::dialect::answer(dialect);
         s.reading = FarEndReading::for_dialect(dialect);
         s.status = None;
         s.classified.clear();
@@ -558,7 +558,7 @@ impl Plane for Decisions {
         if what != plane::RENDER_REFUSAL {
             return Err(Fail::unsupported());
         }
-        let dialect = driven::dialect_at(req.path.get()).unwrap_or(tail::DIALECT_JEV);
+        let dialect = driven::dialect_at(req.path.get()).unwrap_or(crate::dialect::UNROUTED);
         let (status, text) = refusal_of(arg.get())?;
         respond_local(out, dialect, status, text)
     }
@@ -577,7 +577,7 @@ impl Decisions {
         if flags & plane::P_HEAD != 0 {
             let head = Head::of(bytes)?;
             s.status = Some(head.status);
-            if s.far_dialect == tail::DIALECT_GEMINI {
+            if s.far_answer.rendered {
                 if let Some(retry_after) = head.retry_after {
                     s.retry_after.extend_from_slice(retry_after);
                 }
@@ -591,7 +591,7 @@ impl Decisions {
                 };
                 out.put_pod_tail(tag::ATTEMPT, &attempt, b"")?;
             }
-            if s.classification.is_none() && s.far_dialect != tail::DIALECT_GEMINI {
+            if s.classification.is_none() && !s.far_answer.rendered {
                 out.put_pod(
                     tag::RESPOND,
                     &Respond {
@@ -602,8 +602,8 @@ impl Decisions {
                 if let Some(content_type) = head.content_type {
                     out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, content_type)?;
                 }
-                // OpenAI's wait reaches the caller with OpenAI's answer.
-                if s.far_dialect == tail::DIALECT_OPENAI {
+                // A dialect whose wait is relayed hands it to the caller with its answer.
+                if s.far_answer.relays_wait {
                     if let Some(wait) = head.retry_after {
                         out.put_pair(rtag::PAIR, crate::codec::FIELD_RETRY_AFTER, wait)?;
                     }
@@ -613,9 +613,9 @@ impl Decisions {
         }
         if flags & plane::P_BODY != 0 {
             s.reading.piece(bytes);
-            if s.classification.is_some() || s.far_dialect == tail::DIALECT_GEMINI {
+            if s.classification.is_some() || s.far_answer.rendered {
                 if !s.overflow {
-                    let limit = if s.far_dialect == tail::DIALECT_GEMINI {
+                    let limit = if s.far_answer.rendered {
                         decision::REPLY_LIMIT
                     } else {
                         classify::MAX_BYTES
@@ -653,8 +653,8 @@ impl Decisions {
             }
         };
         if !cut {
-            if s.far_dialect == tail::DIALECT_GEMINI {
-                self.gemini_reply(s, out)?;
+            if s.far_answer.rendered {
+                self.rendered_reply(s, out)?;
             }
             if let Some(request) = &s.classification {
                 s.encoded.clear();
@@ -711,8 +711,8 @@ impl Decisions {
         pointer: &'static str,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        let refused = s.reading.success(s.status)
-            && (s.reading.refused_count() || s.far_dialect == tail::DIALECT_GEMINI);
+        let refused =
+            s.reading.success(s.status) && (s.reading.refused_count() || s.far_answer.rendered);
         let consequence = if s.reading.native() {
             "unknown or inconsistent native token usage remains unknown; no floor is substituted"
         } else if refused {
@@ -725,7 +725,7 @@ impl Decisions {
         cold::unreadable_count(h, at, pointer, consequence, refused, out)
     }
 
-    fn gemini_reply(&self, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> {
+    fn rendered_reply(&self, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> {
         s.encoded.clear();
         let status = s.status.unwrap_or(502);
         let result = if s.overflow {
@@ -931,16 +931,16 @@ mod tests {
 
     #[test]
     fn every_route_names_a_dialect_and_an_op_class_it_serves() {
-        for (id, path, dialect, op) in tail::ROUTES {
+        for (id, path, dialect, op) in crate::dialect::ROUTES {
             assert_eq!(driven::route_of(*id), Some((*dialect, *op)));
             assert!(path.starts_with('/'));
-            assert!((*dialect as usize) < tail::DIALECTS.len());
+            assert!((*dialect as usize) < crate::dialect::DIALECTS.len());
         }
         assert_eq!(driven::route_of(0), None);
     }
 
     #[test]
-    fn gemini_projection_is_bounded_after_json_escaping() {
+    fn the_projection_is_bounded_after_json_escaping() {
         let mut bytes = Vec::new();
         bounded_projection(br#"{"input":"a\"b"}"#, decision::REQUEST_LIMIT, &mut bytes).unwrap();
         assert_eq!(
@@ -958,10 +958,10 @@ mod tests {
 
     #[test]
     fn route_ids_are_unique_and_nonzero() {
-        let mut ids: Vec<u32> = tail::ROUTES.iter().map(|r| r.0).collect();
+        let mut ids: Vec<u32> = crate::dialect::ROUTES.iter().map(|r| r.0).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), tail::ROUTES.len());
+        assert_eq!(ids.len(), crate::dialect::ROUTES.len());
         assert!(!ids.contains(&0));
     }
 
