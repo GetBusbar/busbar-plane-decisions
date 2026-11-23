@@ -249,6 +249,18 @@ fn the_core_and_the_ir_name_no_dialect_beyond_the_shrinking_list() {
 }
 
 #[test]
+fn request_governance_reads_facts_through_the_ir_registry() {
+    let source = std::fs::read_to_string(src().join("plane.rs")).unwrap();
+    let source = code(&source);
+    for bypass in ["driven::read_model(", "driven::chars_of("] {
+        assert!(
+            !source.contains(bypass),
+            "plane.rs bypasses the request IR with {bypass}"
+        );
+    }
+}
+
+#[test]
 fn no_dialect_imports_another_dialect() {
     let root = src();
     let mut all = Vec::new();
