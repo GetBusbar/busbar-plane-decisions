@@ -271,12 +271,21 @@ fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
 
 #[test]
 fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
-    for body in [
-        br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":18}}"#
-            .as_slice(),
-        br#"{"usage":{"total_input_tokens":17,"total_output_tokens":null,"total_tokens":17}}"#,
-        br#"{"usage":{"total_input_tokens":17,"total_output_tokens":2,"total_tokens":19}}"#,
-        br#"{"usage":{"total_input_tokens":17}}"#,
+    for (body, output) in [
+        (
+            br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":18}}"#
+                .as_slice(),
+            Some(0),
+        ),
+        (
+            br#"{"usage":{"total_input_tokens":17,"total_output_tokens":null,"total_tokens":17}}"#,
+            None,
+        ),
+        (
+            br#"{"usage":{"total_input_tokens":17,"total_output_tokens":2,"total_tokens":19}}"#,
+            None,
+        ),
+        (br#"{"usage":{"total_input_tokens":17}}"#, None),
     ] {
         let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
         reading.piece(body);
@@ -284,6 +293,7 @@ fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
         let counts = reading.floored(Some(200));
         assert_eq!(counts[0], None);
         assert_eq!(counts[1].unwrap().amount, 17);
+        assert_eq!(counts[2].map(|units| units.amount), output);
         assert_eq!(counts[3], None);
     }
     let mut empty = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);

@@ -195,7 +195,7 @@ fn a_valid_answer_is_normalized_and_each_malformed_one_is_not() {
     // Each malformed neighbour of the accepted answer above.
     for (why, bad) in [
         ("missing", answer("t00", r#"{"t00":0.75}"#)),
-        ("negative", answer("t00", r#"{"t00":1.25,"t01":-0.25}"#)),
+        ("negative", answer("t00", r#"{"t00":1,"t01":-0.0000001}"#)),
         (
             "not a number",
             answer("t00", r#"{"t00":"0.75","t01":0.25}"#),
@@ -612,7 +612,9 @@ fn gemini_refuses_another_model_and_an_assistant_turn() {
     .unwrap();
     assert_eq!(
         classify_request(dialect::DIALECT_GEMINI, &assisted, None, &mut out),
-        Err("Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request")
+        Err(
+            "Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request"
+        )
     );
     assert!(out.is_empty());
     let own = Request::parse(
