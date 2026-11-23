@@ -106,6 +106,8 @@ impl<'a> Request<'a> {
 /// The words a required member that is absent is refused in.
 pub(crate) const MISSING: &str = "missing required decision field";
 
+pub(crate) const OUTPUT_TOO_LARGE: &str = "decision document exceeds byte limit";
+
 /// One bounded output buffer. Escaping also goes through the checked append.
 pub(crate) struct Output<'a> {
     bytes: &'a mut Vec<u8>,
@@ -144,7 +146,7 @@ impl<'a> Output<'a> {
     pub(crate) fn finish(self) -> Result<()> {
         if self.overflow {
             self.bytes.clear();
-            Err("decision document exceeds byte limit")
+            Err(OUTPUT_TOO_LARGE)
         } else {
             Ok(())
         }
