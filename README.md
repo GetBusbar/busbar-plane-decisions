@@ -40,8 +40,14 @@ A missing NanoJev count or a non-object success body also raises a usage warning
 Off unless the deployment writes a `decisions:` section. The plane has no settings of its own: the `decisions:`
 section's members (`models`, `hooks`, `upstream_credentials`, `catalog`, `rate_card` and `fees`) are
 core's, read and validated by core, which picks the provider for the model the plane states, prices the
-plane's classes and relays the credential. A model's dialect is its own `protocol`, else its provider's; the
-plane speaks `jev`, `nanojev`, `gemini-decisions` and `openai-decisions`, and core refuses a model naming another. Decisions traffic is served on the root data listener (`listen`); the plane opens no listener of its own, so a `decisions.ingress` block is refused at load. The plane opens on any older
+plane's classes and relays the credential.
+
+Every model must name a `provider:` entry. Set connection fields such as `base_url` and `auth` on
+that provider. A model's optional `protocol` overrides the provider's protocol.
+Without an override, core uses the provider's protocol. The resolved dialect must be `jev`,
+`nanojev`, `gemini-decisions` or `openai-decisions`.
+
+Decisions traffic is served on the root data listener (`listen`); the plane opens no listener of its own, so a `decisions.ingress` block is refused at load. The plane opens on any older
 bag that is one JSON object and writes nothing back: it holds no data, so there is nothing to convert.
 
 ## Diagnostics
@@ -57,11 +63,12 @@ measurement diagnostic. Valid sibling token counts still settle.
 
 ## Gemini Decision 1 inline compatibility
 
-Configure the selected model or provider with `protocol: gemini-decisions`, native
-`upstream_model: gemini-decision-1`, and provider origin
-`https://generativelanguage.googleapis.com`. Core owns selection, origin policy, credentials,
-admission, quota and pricing. This plugin declares
-`POST /v1beta/decisions`; it never reads a key or makes its own HTTP calls. The key travels as the
+Point the model's `provider:` at a provider with the origin
+`https://generativelanguage.googleapis.com`. Set `protocol: gemini-decisions` on the provider or
+as the model's override, and set `upstream_model: gemini-decision-1` on the model. Core owns
+selection, origin policy, credentials,
+admission, quota and pricing. The plugin declares Google's upstream route,
+`POST /v1beta/decisions`. It never reads a key or makes its own HTTP calls. The key travels as the
 provider's `auth` binding states (for Google, `style: api-key` with `header: x-goog-api-key`). A caller cannot override
 the origin or credential in the request.
 
@@ -69,26 +76,32 @@ the origin or credential in the request.
 {"model":"your-configured-alias","input":"The parcel arrived broken.","questions":[{"name":"damaged","type":"predicate","instructions":"Does the customer report damage?"}]}
 ```
 
-The public question array accepts predicates, choices with distinct boolean/string values, and
-scores with labelled levels. The response array preserves question order, repeated or omitted
-names, typed choice values and score labels. Native `noul`, choice and score results are validated
-before any success body is sent; confidence values are never synthesized. Toward a Gemini member
-this is a bounded compatibility subset. Toward an `openai-decisions` member (provider origin
-`https://api.openai.com`) the same `POST /v1/decisions` request is relayed whole to OpenAI's own
-endpoint with only `model` spliced. The response retains its body, status and
-`Retry-After` header (up to 128 bytes). It bills only `usage.input_tokens` and
-`usage.output_tokens` as exact non-negative integers.
+Before selecting a provider for `POST /v1/decisions`, Busbar requires valid JSON within
+32 MiB and a maximum nesting depth of 100, with unique keys in every object and a nonempty
+top-level `model` string. These checks apply to both Gemini translation and the native OpenAI relay.
+
+For an `openai-decisions` member (provider origin `https://api.openai.com`), Busbar relays the
+request to OpenAI's own `POST /v1/decisions`. The relay preserves the request body apart from
+the configured `model` splice and any bound request-stage hook rewrite. The response retains
+its body, status and `Retry-After` header (up to 128 bytes). It bills only `usage.input_tokens`
+and `usage.output_tokens` as exact non-negative integers.
+
+For Gemini translation, the public question array accepts predicates, choices with distinct
+boolean/string values, and scores with labelled levels. The response array preserves question
+order, repeated or omitted names, typed choice values and score labels. Busbar validates native
+`noul`, choice and score results before sending a success body. Choice and score answers
+include the provider's confidence values.
 
 Input can be text or ordered user messages containing text and inline image parts. Top-level
 `audio` and `videos` accept base64 data URLs or `{content_type,base64}` objects and follow input
 parts in that order. Limits are 128 questions, 2–255 choices, 2–10 score levels, 16 images,
-four audio clips, two videos, 20 MiB aggregate decoded inline media, 32 MiB input/encoded request,
-4 MiB upstream/normalized response and JSON depth 100. Google enforces actual media validity,
+four audio clips, two videos, 20 MiB aggregate decoded inline media, a 32 MiB encoded upstream
+request and a 4 MiB upstream/normalized response. Google enforces actual media validity,
 dimensions, duration and context tokens. Configured host bounds may be smaller.
 
 Remote media, PDFs, box questions, non-user roles, tool/history blocks, streaming, caching and
-generation options are explicitly unsupported. The translator rejects unsupported fields and
-duplicate object members before egress. When the plane renders a local `/v1/decisions` error,
+generation options are explicitly unsupported in Gemini translation. The translator rejects
+unsupported fields before egress. When the plane renders a local `/v1/decisions` error,
 the body contains an `error` object with `type`, `code`, `message` and `param`. The host handles
 `401` authentication refusals. Gemini non-successes preserve the upstream status and body when
 the body is valid JSON within the size and depth limits, its object keys are unique, and
@@ -143,7 +156,8 @@ Apache-2.0. See [LICENSE](LICENSE).
 ```
 
 The window must end in a nonempty user message, contain only user and assistant roles, and
-contain at most 33 messages. Each request names 2–32 distinct tiers.
+contain at most 33 messages. Each request names 2–32 distinct tiers. Each tier requires a
+nonempty `label` of at most 128 UTF-8 bytes and a nonempty `description`.
 
 | Target dialect | Provider request | Provider answer | Result schema |
 |---|---|---|---|

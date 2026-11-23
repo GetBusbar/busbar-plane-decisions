@@ -2,9 +2,10 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The **decisions plane as a droppable busbar plugin**: the `cdylib` a signed tarball of the plane carries
-//! (`kind: plane`, module `decisions`, dialects `jev` and `nanojev`). The logic crate holds the plugin
-//! (`busbar_plane_decisions::PLUGIN`); this crate exports it as the image's one symbol, `busbar_plugin`
-//! (`export!`). A build that links the logic crate registers `PLUGIN` and carries no symbol.
+//! (`kind: plane`, module `decisions`, dialects `jev`, `nanojev`, `gemini-decisions` and
+//! `openai-decisions`). The logic crate holds the plugin (`busbar_plane_decisions::PLUGIN`).
+//! This crate exports it as the image's one symbol, `busbar_plugin` (`export!`).
+//! A build that links the logic crate registers `PLUGIN` and carries no symbol.
 
 pub use busbar_plane_decisions::{Decisions, PLUGIN};
 

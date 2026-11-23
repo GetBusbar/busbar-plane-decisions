@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Busbar's decisions plane: Jev/NanoJev relay and Gemini Decision 1 inline compatibility."
+description = "Busbar's decisions plane with Jev, NanoJev and OpenAI Decisions relays and Gemini Decision 1 inline compatibility."
 
 [lints]
 workspace = true

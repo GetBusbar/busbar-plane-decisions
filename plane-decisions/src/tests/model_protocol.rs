@@ -1,6 +1,5 @@
-//! MODEL PROTOCOL (PV-8): a decisions model that names `provider:` states no protocol; the provider
-//! entry states it, and core refuses a restated one. The plane reads the dialect of a target from
-//! `Target.dialect` alone and reads no model-level word.
+//! Each decisions model names a provider. Core resolves the model's optional protocol override
+//! or the provider's protocol into `Target.dialect`, which the plane uses for routing.
 
 use crate::dialect;
 use crate::driven;
@@ -10,6 +9,7 @@ use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 
 const DOC: &str = include_str!("../../../docs/decisions.md");
+const README: &str = include_str!("../../../README.md");
 
 /// The YAML fragment under "Configure a model".
 fn fragment() -> &'static str {
@@ -42,7 +42,7 @@ fn stanza<'a>(
 }
 
 #[test]
-fn documented_fragment_opens_a_model_that_names_a_provider_and_no_protocol() {
+fn documented_fragment_uses_the_provider_protocol() {
     let text = fragment();
     let models = stanza(stanza(text.lines(), "decisions:"), "  models:");
     let model: Vec<_> = stanza(models, "    classifier:").collect();
@@ -51,17 +51,27 @@ fn documented_fragment_opens_a_model_that_names_a_provider_and_no_protocol() {
         "{text}"
     );
     assert!(
-        !model.iter().any(|line| line.starts_with("      protocol:")),
-        "a model that names provider: states no protocol; the provider entry states it:\n{text}"
+        !model.iter().any(|line| {
+            let field = line.trim_start();
+            field.starts_with("protocol:") || field.starts_with("dialect:")
+        }),
+        "the example uses the provider protocol by omitting the model override:\n{text}"
     );
-    assert!(
-        !DOC.contains("A model can inherit its protocol from its provider"),
-        "the retired inheritance sentence is gone"
-    );
-    assert!(
-        DOC.contains("the provider entry states the protocol"),
-        "the doc says where the protocol is stated"
-    );
+}
+
+#[test]
+fn docs_describe_the_required_provider_and_optional_protocol_override() {
+    for (name, doc) in [("docs/decisions.md", DOC), ("README.md", README)] {
+        assert!(
+            doc.contains("Every model must name a `provider:` entry."),
+            "{name} must document the required provider reference"
+        );
+        assert!(
+            doc.contains("A model's optional `protocol` overrides the provider's protocol.")
+                && doc.contains("Without an override, core uses the provider's protocol."),
+            "{name} must document protocol precedence"
+        );
+    }
 }
 
 #[test]
@@ -101,7 +111,7 @@ fn a_dialect_that_is_not_the_planes_is_refused_in_the_planes_words() {
 }
 
 #[test]
-fn plane_states_no_model_level_protocol_key() {
+fn plane_leaves_protocol_configuration_to_core() {
     let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new())
         .unwrap_or_else(|refusal| panic!("the plane is admitted: {refusal:?}"));
     let items = harness
@@ -109,15 +119,20 @@ fn plane_states_no_model_level_protocol_key() {
         .described(harness.identity())
         .expect("the admitted image has a describe")
         .items;
+    let schema = items
+        .iter()
+        .find_map(|(item, body)| (*item == tag::D_PROVIDER_SCHEMA).then_some(body))
+        .expect("the plane declares its provider schema");
+    assert_eq!(
+        String::from_utf8_lossy(schema),
+        r#"{"type":"object","additionalProperties":false,"properties":{}}"#
+    );
+
     for (item, body) in items {
-        if item == tag::D_PROVIDER_SCHEMA {
-            let text = String::from_utf8_lossy(&body);
-            assert!(!text.contains("protocol"), "provider schema: {text}");
-        }
         let text = String::from_utf8_lossy(&body);
         assert!(
             !text.contains("/protocol"),
-            "describe item {item:#06x} reads a model-level protocol"
+            "describe item {item:#06x} declares a plugin-owned protocol path"
         );
     }
 }

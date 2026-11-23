@@ -11,7 +11,8 @@ pub const PTR_USAGE_INPUT_TOKENS: &str = "/usage/input_tokens";
 pub const PTR_USAGE_OUTPUT_TOKENS: &str = "/usage/output_tokens";
 
 /// The pointer a SUCCESSFUL `nanojev` answer states the upstream's own billing unit at: the states
-/// its evaluation ran (a success with no count bills the plane's floor and raises 5029).
+/// its evaluation ran. A success without a count bills the one-decision floor and logs a
+/// usage diagnostic.
 pub const PTR_EXECUTION_STATES: &str = "/execution/states";
 
 /// The envelope member naming the document type of an outbound body.

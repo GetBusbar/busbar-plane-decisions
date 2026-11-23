@@ -81,7 +81,11 @@ decisions:
       upstream_model: classifier-v1
 ```
 
-This is a section fragment: the `decision-service` entry carries the service's credentials in the complete configuration. A model that names a `provider:` states no protocol: the provider entry states the protocol, and a model that restates it is refused. A model that writes its connection inline states its protocol there. Unknown keys and unsupported decision dialects are refused.
+In the complete configuration, the `decision-service` entry also carries the service's
+credentials. Every model must name a `provider:` entry. Set connection fields such as
+`base_url` and `auth` on that provider. A model's optional `protocol` overrides the provider's protocol.
+Without an override, core uses the provider's protocol. Core refuses unknown keys and
+unsupported decision dialects.
 
 Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
 
@@ -125,7 +129,9 @@ The returned decision is the service's answer. Busbar does not claim to evaluate
 
 ## Versioned text classification
 
-`POST /busbar/decisions/v1/classify` provides a bounded, normalized classification response over configured decision models. Requests name a model, a short user/assistant message window, and 2–32 distinct tiers. Responses carry a label and only the confidence or probabilities the supported provider contract supplies; missing confidence remains missing.
+`POST /busbar/decisions/v1/classify` provides a bounded, normalized classification response over configured decision models. Requests name a model, a short user/assistant message window, and 2–32 distinct tiers.
+Each tier requires a nonempty `label` of at most 128 UTF-8 bytes and a nonempty `description`.
+Responses carry a label and only the confidence or probabilities the supported provider contract supplies; missing confidence remains missing.
 
 Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization. Reported upstream usage still bills when normalization fails. Native `/v1/systemone` and `/api/evaluate` calls keep their separate relay behavior.
 
@@ -135,7 +141,9 @@ For a `gemini-decisions` member the plane writes `model` (the member's `upstream
 
 ## Adding a dialect
 
-A dialect is a far end's wire: the word a provider entry's `protocol` names, the path the plane sends to, and where the answer states what it bills. Adding one changes this plugin only; core, the plugin interface and the catalog reader learn the word from the plane's describe at boot. The steps, as `openai-decisions` took them:
+A dialect specifies the `protocol` word, the upstream path, and the usage fields the plane
+bills. Adding one changes this plugin only. Core learns the word from the plane's describe
+record at boot. Follow the steps used to add `openai-decisions`.
 
 1. Pin the vendor's published document under `plane-decisions-plugin/tests/vendor_spec/`: the verbatim file, its sha256 and its fetch date, with any machine-readable source recorded by commit and sha256. Write the cases from it, each first asserting the pinned line it rests on, and push them red before the fix.
 2. In `plane-decisions/src/dialect/mod.rs` (the registry), add the word to `DIALECTS`, its index constant, and its claim in `CLAIMS` (verb and far-end path). Add a route only if callers speak a new wire: `openai-decisions` has none, since callers already speak OpenAI's wire on `POST /v1/decisions`.
@@ -145,4 +153,4 @@ A dialect is a far end's wire: the word a provider entry's `protocol` names, the
 6. Add the catalog entry (name, `protocol`, `base_url`, `auth`) to the engine's `providers.yaml` and its row to the engine's provider docs, and the dialect's row to the table above.
 7. Register the vendor's own test suite if it publishes one; otherwise say that none exists.
 
-What it cost, measured on `openai-decisions`: about 45 lines of product code in those three files, against the 441-line codec and some 20 branch sites of the translating `gemini-decisions`. A relay dialect is a few table rows and a pair rule; a translating one is a codec. Nothing changed in core, the plugin interface or the catalog code. The plane lists its dialect words and then emits one shared provider schema (`D_PROVIDER_SCHEMA`, the closed empty object), so a provider naming any of those words resolves to the schema whether the image is linked or dropped in.
+What it cost, measured on `openai-decisions`: about 45 lines of product code in those three files, against the 441-line codec and some 20 branch sites of the translating `gemini-decisions`. A relay dialect is a few table rows and a pair rule; a translating one is a codec. Nothing changed in core, the plugin interface or the catalog code. The plane lists its dialect words and emits one shared provider schema (`D_PROVIDER_SCHEMA`, the closed empty object). Core applies that schema to providers reached through models whose resolved dialect is one of those words, in both linked and dropped-in builds.
