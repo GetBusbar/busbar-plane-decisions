@@ -5,7 +5,9 @@ directory, `BUSBAR_CHECKOUT` set to the assembled host checkout, and `BUSBAR_PIN
 checkout's commit SHA. The runner defaults `BUSBAR_BIN` to
 `$BUSBAR_CHECKOUT/target/release/busbar`, `BUSBAR_LABEL` to `$BUSBAR_PIN`, and `P` to the
 `busbar-release` checkout beside the host checkout. Set those variables to override their
-defaults. The suite is staged by `ci/instruments/jevcompat-stage.sh` in `busbar-release`.
+defaults. The launcher uses `python3` and runs `busbar-conformance` from `PATH` unless
+`BUSBAR_CONFORMANCE_BIN` points to the product tool. The suite is staged by
+`ci/instruments/jevcompat-stage.sh` in `busbar-release`.
 
 The runner executes the full, unmodified
 [mandu5/jevcompat suite](https://github.com/mandu5/jevcompat/tree/9f861a856ba4a2ae5e792178f649d356c783bc29)
@@ -27,11 +29,24 @@ response-normalizing proxy:
    caller key minted through the admin API, the provider being the suite's reference
    server.
 
-The verdict is `busbar.conformance.verdict/2` (`verdict.json`): pass, partial, failed or
-not-run, with counts and every case id. `auth.ignored-when-off` is the suite's one
+The product tool writes `busbar.conformance.verdict/2` to
+`$CONFORMANCE_OUT/decisions-jev/verdict.json`, with counts and every case ID. The same
+directory holds the raw reports and logs. `auth.ignored-when-off` is the suite's one
 conditional requirement that does not apply when authentication is on; it is listed as
 not applicable, and every other skip counts as a skip. A failed SHOULD is a failed case:
 the page shows green only when every owed requirement passes.
+
+The conformance judge for the registered suite `jev` reads `busbar.conformance.verdict/1` from
+`$CONFORMANCE_OUT/verdict.json`. The launcher reports `pass` when the product tool
+exits successfully and its verdict reports `pass`. Product `partial` and `failed`
+become `fail` with the product's reason. Product `not-run` remains `not-run` with its
+reason and `armed: false`. Missing or invalid product verdicts produce `fail`.
+Direct reruns validate the host inputs before clearing the previous verdicts under an
+output-directory lock. The launcher refuses symbolic links at the output directory and
+its `decisions-jev` subdirectory.
+
+Run `bash testing/conformance/external-jev-selftest.sh` on a conformance runner to
+exercise the verdict mapping with a stub product tool.
 
 Known at the time of restoring: the shared `GET /v1/models` is served by the LLM plane's
 model catalogue in its OpenAI envelope, while Jev expects its own envelope. The suite's
@@ -43,4 +58,4 @@ the gateway's API contract; it does not claim inference quality, live TypeSafe s
 behaviour or nanojev compatibility.
 
 Our earlier adapter around this suite (385 lines, not Rust) is not restored: the legs
-above are driven by the Rust tool, and nothing of ours is written in the suite's language.
+above are driven by the Rust tool.
