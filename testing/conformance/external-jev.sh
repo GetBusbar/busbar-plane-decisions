@@ -16,7 +16,16 @@ set -euo pipefail
 #   BUSBAR_LABEL  = $BUSBAR_PIN
 #   P             = the busbar-release checkout beside the host checkout
 die() { echo "external-jev: $*" >&2; exit 2; }
-: "${CONFORMANCE_OUT:?the evidence directory}" "${BUSBAR_CHECKOUT:?the assembled host checkout}"
+: "${CONFORMANCE_OUT:?the evidence directory}"
+out="$CONFORMANCE_OUT"
+# Test the final entry itself, including when the caller appends a slash or /.
+while [[ "$out" == ?*/ || "$out" == */. ]]; do
+  out="${out%/*}"
+  out="${out:-/}"
+done
+[ ! -L "$out" ] || die "the evidence directory is a symbolic link: $out"
+
+: "${BUSBAR_CHECKOUT:?the assembled host checkout}"
 : "${BUSBAR_PIN:?the assembled host sha}"
 BUSBAR_BIN="${BUSBAR_BIN:-$BUSBAR_CHECKOUT/target/release/busbar}"
 BUSBAR_LABEL="${BUSBAR_LABEL:-$BUSBAR_PIN}"
@@ -25,6 +34,107 @@ P="${P:-$(dirname "$BUSBAR_CHECKOUT")/busbar-release}"
 [ -d "$P" ] || die "the busbar-release checkout is absent: $P"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tool="${BUSBAR_CONFORMANCE_BIN:-busbar-conformance}"
-exec "$tool" product suite decisions-jev --policy "$P" --bin "$BUSBAR_BIN" --label "$BUSBAR_LABEL" \
-  --out "$CONFORMANCE_OUT" --plane "$here" --port-base "${CONFORMANCE_PORT_BASE:-18460}" \
-  --tools "${BUSBAR_CONFORMANCE_TOOLS:-/opt/busbar-conformance}"
+
+mkdir -p -- "$out" || die "could not create the evidence directory"
+# Direct runs can reuse this directory. Own it until the verdict has been written.
+exec 7<"$out"
+python3 -I - "$out" <<'PY'
+import fcntl
+import os
+import sys
+
+
+def clear_verdict(directory):
+    try:
+        os.unlink("verdict.json", dir_fd=directory)
+    except FileNotFoundError:
+        pass
+
+
+try:
+    fcntl.flock(7, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if not os.path.samestat(os.lstat(sys.argv[1]), os.fstat(7)):
+        raise OSError("the evidence directory changed before cleanup")
+    clear_verdict(7)
+    try:
+        suite = os.open("decisions-jev", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=7)
+    except FileNotFoundError:
+        sys.exit(0)
+    try:
+        clear_verdict(suite)
+    finally:
+        os.close(suite)
+except OSError as error:
+    print(f"external-jev: could not prepare the evidence directory: {error}", file=sys.stderr)
+    sys.exit(2)
+PY
+
+rc=0
+"$tool" product suite decisions-jev --policy "$P" --bin "$BUSBAR_BIN" --label "$BUSBAR_LABEL" \
+  --out "$out" --plane "$here" --port-base "${CONFORMANCE_PORT_BASE:-18460}" \
+  --tools "${BUSBAR_CONFORMANCE_TOOLS:-/opt/busbar-conformance}" 7>&- || rc=$?
+
+# Read the product tool's result, leaving its evidence in the suite directory.
+python3 -I - "$rc" <<'PY'
+import json
+import os
+import stat
+import sys
+
+rc = int(sys.argv[1])
+
+
+def read_product_verdict():
+    suite = os.open("decisions-jev", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=7)
+    try:
+        fd = os.open("verdict.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=suite)
+    finally:
+        os.close(suite)
+    with os.fdopen(fd, encoding="utf-8") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("expected a regular verdict file")
+        return json.load(stream)
+
+
+def translate(verdict, command_exit):
+    if not isinstance(verdict, dict):
+        raise ValueError("expected a JSON object")
+    if verdict.get("schema") != "busbar.conformance.verdict/2":
+        raise ValueError("expected busbar.conformance.verdict/2")
+    if verdict.get("suite") != "decisions-jev":
+        raise ValueError("expected suite decisions-jev")
+    status, reason = verdict.get("status"), verdict.get("reason")
+    if status not in ("pass", "partial", "failed", "not-run"):
+        raise ValueError("expected status pass, partial, failed or not-run")
+    if not isinstance(reason, str) or (status != "pass" and not reason.strip()):
+        raise ValueError(f"expected a reason for {status}")
+    if status == "pass":
+        if command_exit:
+            raise ValueError(f"the verdict says pass but the product command exited {command_exit}")
+        return "pass", reason
+    return ("not-run" if status == "not-run" else "fail"), reason
+
+
+try:
+    status, reason = translate(read_product_verdict(), rc)
+except FileNotFoundError:
+    status, reason = "fail", f"decisions-jev/verdict.json: no verdict file (product command exit {rc})"
+except (OSError, ValueError, RecursionError) as error:
+    status, reason = "fail", f"decisions-jev/verdict.json: {error}"
+
+verdict = {
+    "schema": "busbar.conformance.verdict/1",
+    "suite": "jev",
+    "status": status,
+    "armed": status != "not-run",
+    "reason": reason,
+}
+try:
+    fd = os.open("verdict.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=7)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(json.dumps(verdict) + "\n")
+except OSError as error:
+    print(f"external-jev: could not write verdict.json: {error}", file=sys.stderr)
+    sys.exit(2)
+sys.exit(rc or (0 if status == "pass" else 1))
+PY
