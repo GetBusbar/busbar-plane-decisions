@@ -58,6 +58,17 @@ pub(crate) fn refusal_body(dialect: u32, status: u16, text: &str, put: Put<'_>) 
     }
 }
 
+/// Read the caller's governance facts through its ingress dialect's reader. The typed-question
+/// ingress and its native relay share a reader; each legacy dialect states its own facts.
+pub(crate) fn read_facts(ingress: u32, body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
+    match ingress {
+        tail::DIALECT_JEV => jev::read::facts(body),
+        tail::DIALECT_NANOJEV => nanojev::read::facts(body),
+        tail::DIALECT_GEMINI | tail::DIALECT_OPENAI => openai_decisions::read::facts(body),
+        _ => crate::ir::decision::RequestFacts::read(body),
+    }
+}
+
 /// The far end's request for an attempt at a member of the `target` dialect, in `bytes`: `None`
 /// where the attempt relays the caller's bytes as they are; else the caller's typed-question
 /// `body` read into the IR and rendered for `model`, or the reason it cannot be.
@@ -81,7 +92,8 @@ pub(crate) fn write_request(
 pub(crate) fn read_answer(far: u32, body: &[u8], reply: &[u8], bytes: &mut Vec<u8>) -> Result<()> {
     match far {
         tail::DIALECT_GEMINI => openai_decisions::read::request(body).and_then(|request| {
-            gemini_decisions::read::normalize(&request, gemini_decisions::MODEL, reply, bytes)
+            let answer = gemini_decisions::read::answer(&request, reply)?;
+            openai_decisions::write::answer(&request, &answer, bytes)
         }),
         _ => Err("the member's dialect relays its answer as it is"),
     }

@@ -1,0 +1,297 @@
+cell	jev	jev	jev-predicate
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"noul\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
+down	usage	decision	1	0	3
+down	usage	input_tokens	120	0	1
+down	usage	output_tokens	12	0	1
+down	usage	request	1	0	1
+cell	jev	jev	jev-choice
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"questions\":{\"tone\":{\"criteria\":{\"angry\":\"An upset or hostile message\",\"calm\":\"A neutral or polite message\",\"excited\":\"An enthusiastic or eager message\"},\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":{\"tone\":{\"choice\":\"calm\",\"confidence\":0.7,\"probabilities\":{\"angry\":0.15,\"calm\":0.8,\"excited\":0.05},\"type\":\"choice\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
+down	usage	decision	1	0	3
+down	usage	input_tokens	120	0	1
+down	usage	output_tokens	12	0	1
+down	usage	request	1	0	1
+cell	jev	jev	jev-score
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"questions\":{\"urgency\":{\"criteria\":[\"Can wait\",\"Needs attention this week\",\"Needs attention today\"],\"instructions\":\"How urgent is this message?\",\"type\":\"score\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":{\"urgency\":{\"confidence\":0.55,\"legend\":{\"0\":\"Can wait\",\"1\":\"Needs attention this week\",\"2\":\"Needs attention today\"},\"probabilities\":{\"0\":0.1,\"1\":0.1,\"2\":0.8},\"score\":1.7,\"type\":\"score\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
+down	usage	decision	1	0	3
+down	usage	input_tokens	120	0	1
+down	usage	output_tokens	12	0	1
+down	usage	request	1	0	1
+cell	jev	jev	jev-image
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	header	typesafe-danger-zone-images	true
+up	body	{\"assets\":{\"photo\":{\"data_base64\":\"iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHElEQVR4nGP4TyJgoKcGBgbsaFQDfTUQB4aDBgDAen2fpitsVAAAAABJRU5ErkJggg==\",\"format\":\"png\",\"type\":\"image\"}},\"model\":\"m-jev\",\"questions\":{\"red_rectangle\":{\"instructions\":\"Locate the red rectangle.\",\"type\":\"box\"}},\"state\":\"photo\"}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":{\"red_rectangle\":{\"box\":{\"bottom\":0.66,\"left\":0.19,\"right\":0.68,\"top\":0.2},\"confidence\":null,\"type\":\"box\"}},\"model\":\"jev-preview\",\"usage\":{\"input_tokens\":285,\"output_tokens\":20}}
+down	usage	decision	1	0	3
+down	usage	input_tokens	285	0	1
+down	usage	output_tokens	20	0	1
+down	usage	request	1	0	1
+cell	jev	jev	jev-error
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"noul\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}
+down	status	400
+down	header	content-type	application/json
+down	body	{\"detail\":\"Model m-jev is not available.\"}
+cell	jev	jev	jev-unreadable
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"noul\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":10000000000000,\"output_tokens\":12}}
+down	usage	decision	1	0	3
+down	usage	output_tokens	12	0	1
+down	usage	request	1	0	1
+down	audit	2	usage.count_refused	/usage/input_tokens
+cell	nanojev	nanojev	nanojev-predicate
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"billing\":{\"p_true\":0.9,\"probabilities\":{\"false\":0.1,\"true\":0.9},\"type\":\"boolean\",\"value\":true}},\"id\":\"s1\"}]}
+down	usage	decision	1	0	1
+down	usage	request	1	0	1
+cell	nanojev	nanojev	nanojev-choice
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"tone\":{\"criteria\":{\"angry\":\"An upset or hostile message\",\"calm\":\"A neutral or polite message\"},\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"tone\":{\"choice\":\"calm\",\"probabilities\":{\"angry\":0.2,\"calm\":0.8},\"type\":\"choice\",\"value\":\"calm\"}},\"id\":\"s1\"}]}
+down	usage	decision	1	0	1
+down	usage	request	1	0	1
+cell	nanojev	nanojev	nanojev-score
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"urgency\":{\"criteria\":[\"Can wait\",\"Needs attention today\"],\"instructions\":\"How urgent is this message?\",\"type\":\"score\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"urgency\":{\"level\":1,\"probabilities\":{\"0\":0.3,\"1\":0.7},\"score\":0.7,\"type\":\"score\",\"value\":0.7}},\"id\":\"s1\"}]}
+down	usage	decision	1	0	1
+down	usage	request	1	0	1
+cell	nanojev	nanojev	nanojev-error
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice.\"}]}
+down	status	400
+down	header	content-type	application/json
+down	body	{\"error\":\"Local demo limit:32 states,96 questions,256 candidate paths per request\"}
+cell	nanojev	nanojev	nanojev-unreadable
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"questions\":1,\"states\":10000000000000},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"billing\":{\"p_true\":0.9,\"probabilities\":{\"false\":0.1,\"true\":0.9},\"type\":\"boolean\",\"value\":true}},\"id\":\"s1\"}]}
+down	usage	request	1	0	1
+down	audit	2	usage.count_refused	/execution/states
+cell	openai-decisions	gemini-decisions	openai-predicate
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"The package arrived with a broken screen.\"}],\"questions\":{\"q000\":{\"instructions\":\"Does the customer report a damaged item?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	gemini-decisions	openai-choice
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"I was charged twice this month.\"}],\"questions\":{\"q000\":{\"instructions\":\"Which team should handle this ticket?\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"billing\\\",\\\"description\\\":\\\"Charges and refunds\\\"}\",\"c001\":\"{\\\"value\\\":\\\"technical_support\\\"}\"}}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"route\",\"type\":\"choice\",\"choice\":\"billing\",\"confidence\":0.9,\"probabilities\":[{\"value\":\"billing\",\"probability\":0.9},{\"value\":\"technical_support\",\"probability\":0.1}]}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	gemini-decisions	openai-score
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"The checkout page is down for every customer.\"}],\"questions\":{\"q000\":{\"instructions\":\"How urgent is this ticket?\",\"type\":\"score\",\"criteria\":[\"{\\\"label\\\":\\\"Can wait\\\"}\",\"{\\\"label\\\":\\\"Needs attention today\\\",\\\"description\\\":\\\"Customers are blocked\\\"}\"]}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"urgency\",\"type\":\"score\",\"score\":0.8,\"confidence\":0.8,\"probabilities\":[{\"value\":0,\"label\":\"Can wait\",\"probability\":0.2},{\"value\":1,\"label\":\"Needs attention today\",\"probability\":0.8}]}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	gemini-decisions	openai-image
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"The photo the customer sent.\"},{\"type\":\"image\",\"mime_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHElEQVR4nGP4TyJgoKcGBgbsaFQDfTUQB4aDBgDAen2fpitsVAAAAABJRU5ErkJggg==\"}],\"questions\":{\"q000\":{\"instructions\":\"Does the photo show a damaged item?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.9}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	gemini-decisions	openai-error
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"The package arrived with a broken screen.\"}],\"questions\":{\"q000\":{\"instructions\":\"Does the customer report a damaged item?\",\"type\":\"noul\"}}}
+down	status	400
+down	header	content-type	application/json
+down	body	{\"error\":{\"code\":\"safety\",\"message\":\"Request blocked due to safety violations (harmful content). Please modify your input and retry.\"}}
+cell	openai-decisions	gemini-decisions	openai-unreadable
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"The package arrived with a broken screen.\"}],\"questions\":{\"q000\":{\"instructions\":\"Does the customer report a damaged item?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"output_tokens\":0}}
+down	usage	output_tokens	0	0	1
+down	audit	2	usage.count_refused	/usage/total_tokens
+cell	openai-decisions	openai-decisions	openai-predicate
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"input\":\"The package arrived with a broken screen.\",\"model\":\"m-openai-decisions\",\"questions\":[{\"instructions\":\"Does the customer report a damaged item?\",\"name\":\"damaged\",\"type\":\"predicate\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":[{\"name\":\"damaged\",\"probability\":0.97,\"type\":\"predicate\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	openai-decisions	openai-choice
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"input\":\"I was charged twice this month.\",\"model\":\"m-openai-decisions\",\"questions\":[{\"choices\":[{\"description\":\"Charges and refunds\",\"value\":\"billing\"},{\"value\":\"technical_support\"}],\"instructions\":\"Which team should handle this ticket?\",\"name\":\"route\",\"type\":\"choice\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":[{\"choice\":\"billing\",\"confidence\":0.9,\"name\":\"route\",\"probabilities\":[{\"probability\":0.9,\"value\":\"billing\"},{\"probability\":0.1,\"value\":\"technical_support\"}],\"type\":\"choice\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	openai-decisions	openai-score
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"input\":\"The checkout page is down for every customer.\",\"model\":\"m-openai-decisions\",\"questions\":[{\"instructions\":\"How urgent is this ticket?\",\"levels\":[{\"label\":\"Can wait\"},{\"description\":\"Customers are blocked\",\"label\":\"Needs attention today\"}],\"name\":\"urgency\",\"type\":\"score\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":[{\"confidence\":0.8,\"name\":\"urgency\",\"probabilities\":[{\"label\":\"Can wait\",\"probability\":0.2,\"value\":0},{\"label\":\"Needs attention today\",\"probability\":0.8,\"value\":1}],\"score\":0.8,\"type\":\"score\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	openai-decisions	openai-image
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"input\":[{\"content\":[{\"text\":\"The photo the customer sent.\",\"type\":\"input_text\"},{\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHElEQVR4nGP4TyJgoKcGBgbsaFQDfTUQB4aDBgDAen2fpitsVAAAAABJRU5ErkJggg==\",\"type\":\"input_image\"}],\"role\":\"user\",\"type\":\"message\"}],\"model\":\"m-openai-decisions\",\"questions\":[{\"instructions\":\"Does the photo show a damaged item?\",\"name\":\"damaged\",\"type\":\"predicate\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":[{\"name\":\"damaged\",\"probability\":0.9,\"type\":\"predicate\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1
+cell	openai-decisions	openai-decisions	openai-error
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"input\":\"The package arrived with a broken screen.\",\"model\":\"m-openai-decisions\",\"questions\":[{\"instructions\":\"Does the customer report a damaged item?\",\"name\":\"damaged\",\"type\":\"predicate\"}]}
+down	status	400
+down	header	content-type	application/json
+down	body	{\"error\":{\"code\":\"invalid_value\",\"message\":\"Invalid value for model.\",\"param\":\"model\",\"type\":\"invalid_request_error\"}}
+cell	openai-decisions	openai-decisions	openai-unreadable
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"input\":\"The package arrived with a broken screen.\",\"model\":\"m-openai-decisions\",\"questions\":[{\"instructions\":\"Does the customer report a damaged item?\",\"name\":\"damaged\",\"type\":\"predicate\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":[{\"name\":\"damaged\",\"probability\":0.97,\"type\":\"predicate\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":-1,\"output_tokens\":0,\"total_tokens\":-1}}
+down	usage	output_tokens	0	0	1
+down	audit	2	usage.count_refused	/usage/input_tokens
+cell	classify	jev	classify-jev
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"questions\":{\"complexity\":{\"criteria\":{\"easy\":\"{\\\"description\\\":\\\"A short factual answer\\\",\\\"examples\\\":[]}\",\"hard\":\"{\\\"description\\\":\\\"Multi-step reasoning across sources\\\",\\\"examples\\\":[\\\"Plan a migration\\\"]}\"},\"instructions\":\"Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.\",\"type\":\"choice\"}},\"state\":[{\"role\":\"user\",\"text\":\"Plan the database migration for our three regions.\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"jev-choice-v1\",\"source\":\"jev\",\"version\":1}
+down	usage	decision	1	0	3
+down	usage	input_tokens	40	0	1
+down	usage	output_tokens	2	0	1
+down	usage	request	1	0	1
+cell	classify	nanojev	classify-nanojev
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"complexity\",\"questions\":{\"complexity\":{\"criteria\":{\"easy\":\"{\\\"description\\\":\\\"A short factual answer\\\",\\\"examples\\\":[]}\",\"hard\":\"{\\\"description\\\":\\\"Multi-step reasoning across sources\\\",\\\"examples\\\":[\\\"Plan a migration\\\"]}\"},\"instructions\":\"Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.\",\"type\":\"choice\"}},\"state\":\"[{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"Plan the database migration for our three regions.\\\"}]\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"confidence\":null,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"nanojev-choice-v1\",\"source\":\"nanojev\",\"version\":1}
+down	usage	decision	1	0	1
+down	usage	request	1	0	1
+cell	classify	openai-decisions	classify-openai
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"input\":[{\"content\":\"Plan the database migration for our three regions.\",\"role\":\"user\",\"type\":\"message\"}],\"model\":\"m-openai-decisions\",\"questions\":[{\"choices\":[{\"description\":\"{\\\"description\\\":\\\"A short factual answer\\\",\\\"examples\\\":[]}\",\"value\":\"easy\"},{\"description\":\"{\\\"description\\\":\\\"Multi-step reasoning across sources\\\",\\\"examples\\\":[\\\"Plan a migration\\\"]}\",\"value\":\"hard\"}],\"instructions\":\"Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.\",\"name\":\"complexity\",\"type\":\"choice\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"openai-choice-v1\",\"source\":\"openai-decisions\",\"version\":1}
+down	usage	input_tokens	40	0	1
+down	usage	output_tokens	2	0	1
+cell	jev	jev	billing
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"noul\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
+down	usage	decision	1	0	3
+down	usage	input_tokens	120	0	1
+down	usage	output_tokens	12	0	1
+down	usage	request	1	0	1
+cell	nanojev	nanojev	billing
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"billing\":{\"p_true\":0.9,\"probabilities\":{\"false\":0.1,\"true\":0.9},\"type\":\"boolean\",\"value\":true}},\"id\":\"s1\"}]}
+down	usage	decision	1	0	1
+down	usage	request	1	0	1
+cell	openai-decisions	gemini-decisions	billing
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"The package arrived with a broken screen.\"}],\"questions\":{\"q000\":{\"instructions\":\"Does the customer report a damaged item?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
+down	usage	input_tokens	152	0	1
+down	usage	output_tokens	0	0	1

@@ -1694,7 +1694,7 @@ fn the_plane_never_searches_a_body_it_already_read() {
     assert!(!plane.contains("request::spliced("));
     assert!(plane.contains("request::spliced_kept("));
     assert_eq!(
-        plane.matches("request::read_model(").count(),
+        plane.matches("crate::dialect::read_facts(").count(),
         2,
         "one read at request, one of a hook's rewritten body"
     );

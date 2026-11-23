@@ -26,3 +26,8 @@ pub(crate) fn classification<'a>(request: &Request, value: &'a [u8]) -> Result<A
 /// What a NanoJev request asks beyond the plane's read: none; its server answers every malformed
 /// request 400.
 pub(crate) const REQUEST: Rules = Rules::PLAIN;
+
+/// The native request's model, splice location and hook document as borrowed IR facts.
+pub(crate) fn facts(body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
+    crate::ir::decision::RequestFacts::read(body)
+}
