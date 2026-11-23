@@ -10,7 +10,7 @@
 //! rewrites limited to the request part. It rejects a preamble, boundaries without a leading
 //! CRLF after the first boundary, repeated `Content-Type` or `Content-Disposition` within a
 //! part, repeated `name` parameters or the RFC 2231 `name*` spelling, backslashes in quoted
-//! parameters, and content after the closing boundary other than its line end.
+//! parameters, and epilogues after the closing delimiter.
 
 use core::ops::Range;
 use std::collections::BTreeSet;
@@ -154,16 +154,20 @@ fn request_part(body: &[u8], boundary: &[u8]) -> Result<(Range<usize>, bool), &'
     let mut names = BTreeSet::new();
     let mut request = None;
     loop {
-        // Past a boundary: `--` closes the form, else transport padding and a CRLF open a part.
-        if body.get(at..at + 2) == Some(&b"--"[..]) {
-            let rest = &body[at + 2..];
+        // Both delimiter forms allow transport padding. The closing delimiter can end at EOF.
+        let closing = body.get(at..at + 2) == Some(&b"--"[..]);
+        if closing {
+            at += 2;
+        }
+        while matches!(body.get(at), Some(b' ' | b'\t')) {
+            at += 1;
+        }
+        if closing {
+            let rest = &body[at..];
             if !rest.is_empty() && rest != b"\r\n" {
                 return Err(MALFORMED);
             }
             return request.map(|at| (at, names.len() > 1)).ok_or(REQUEST_FIRST);
-        }
-        while matches!(body.get(at), Some(b' ' | b'\t')) {
-            at += 1;
         }
         at = past_crlf(body, at).ok_or(MALFORMED)?;
         let (headers, content_start) = part_headers(body, at)?;
@@ -385,6 +389,24 @@ mod tests {
     }
 
     #[test]
+    fn closing_delimiter_allows_transport_padding() {
+        let form_with_suffix = |suffix: &[u8]| {
+            let body = [
+                &b"--b0\r\nContent-Disposition: form-data; name=request\r\n\r\n{}\r\n--b0--"[..],
+                suffix,
+            ]
+            .concat();
+            form(&body)
+        };
+        for suffix in [&b" \t "[..], b"\t \r\n"] {
+            assert!(matches!(form_with_suffix(suffix), Ok(Some((_, false)))));
+        }
+        for suffix in [&b" \t\n"[..], b" \tspurious", b" \t\r\nepilogue"] {
+            assert_eq!(form_with_suffix(suffix), Err(MALFORMED));
+        }
+    }
+
+    #[test]
     fn the_boundary_is_one_and_sound() {
         let quoted = b"Multipart/Form-Data ; boundary=\"a b:c\"";
         assert_eq!(boundary_of(quoted).map(|at| &quoted[at]), Ok(&b"a b:c"[..]));
@@ -455,13 +477,14 @@ mod tests {
 
     #[test]
     fn a_rewrite_replaces_the_request_part_alone_and_never_splits_the_form() {
-        let body = b"--b0\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{}\r\n--b0\r\nContent-Disposition: form-data; name=img\r\n\r\nX\r\n--b0--";
+        let body = b"--b0\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{}\r\n--b0\r\nContent-Disposition: form-data; name=img\r\n\r\nX\r\n--b0-- \t\r\n";
         let (mut read, _) = form(body).unwrap().unwrap();
         let mut kept = body.to_vec();
         assert!(read.replace_request(&mut kept, br#"{"a":1}"#));
         assert_eq!(read.document(&kept), br#"{"a":1}"#);
-        assert!(kept
-            .ends_with(b"\r\n--b0\r\nContent-Disposition: form-data; name=img\r\n\r\nX\r\n--b0--"));
+        assert!(kept.ends_with(
+            b"\r\n--b0\r\nContent-Disposition: form-data; name=img\r\n\r\nX\r\n--b0-- \t\r\n"
+        ));
         assert!(!read.replace_request(&mut kept, b"{}\r\n--b0\r\n"));
         assert!(!read.replace_request(&mut kept, b"--b0{}"));
         assert_eq!(read.document(&kept), br#"{"a":1}"#);
