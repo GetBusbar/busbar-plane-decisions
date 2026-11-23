@@ -192,7 +192,8 @@ fn openai_request_is_input_messages_and_one_choice_question() {
     )
     .unwrap();
     let mut out = Vec::new();
-    classify_request(tail::DIALECT_OPENAI, &r, Some("gpt-6-luna"), &mut out);
+    classify_request(tail::DIALECT_OPENAI, &r, Some("gpt-6-luna"), &mut out)
+        .expect("an OpenAI Decisions writer renders every classify request");
     let instructions = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
     let expected = format!(
         r#"{{"input":[{{"content":"hello","role":"assistant","type":"message"}},{{"content":"hi","role":"user","type":"message"}}],"model":"gpt-6-luna","questions":[{{"choices":[{{"description":"{{\"description\":\"d\",\"examples\":[]}}","value":"t00"}},{{"description":"{{\"description\":\"e\",\"examples\":[]}}","value":"t01"}}],"instructions":"{instructions}","name":"complexity","type":"choice"}}]}}"#
@@ -200,7 +201,8 @@ fn openai_request_is_input_messages_and_one_choice_question() {
     assert_eq!(String::from_utf8(out).unwrap(), expected);
     // Without an upstream model the caller's own is sent.
     let mut caller = Vec::new();
-    classify_request(tail::DIALECT_OPENAI, &r, None, &mut caller);
+    classify_request(tail::DIALECT_OPENAI, &r, None, &mut caller)
+        .expect("an OpenAI Decisions writer renders every classify request");
     assert!(String::from_utf8(caller)
         .unwrap()
         .contains(r#""model":"classifier""#));
@@ -213,7 +215,8 @@ fn openai_tiers_fit_the_published_choice_bounds() {
     for n in [2, 32] {
         let r = request(n).unwrap();
         let mut out = Vec::new();
-        classify_request(tail::DIALECT_OPENAI, &r, None, &mut out);
+        classify_request(tail::DIALECT_OPENAI, &r, None, &mut out)
+            .expect("an OpenAI Decisions writer renders every classify request");
         use sonic_rs::JsonContainerTrait;
         let sent: sonic_rs::Value = sonic_rs::from_slice(&out).unwrap();
         let choices = sent["questions"][0]["choices"].as_array().unwrap().len();
@@ -369,4 +372,177 @@ fn openai_usage_bills_tokens_as_reported_with_no_decision_floor() {
     let output = output.unwrap();
     assert_eq!(output.class, tail::CLASS_OUTPUT_TOKENS_INDEX);
     assert_eq!((output.source, output.amount), (Source::Reported, 3));
+}
+
+fn normalize_gemini(r: &Request, answer: &str) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::new();
+    classify_answer(tail::DIALECT_GEMINI, r, answer.as_bytes(), &mut out).map(|()| out)
+}
+
+/// Card DECISIONS-IR-S3-S1: a classify request is rendered as Gemini's native request (google
+/// guide: `model` is `gemini-decision-1`, `input` is `Content[]`, `questions` a map of `Question`
+/// whose `choice` criteria are a map of strings): the window as text parts, one `choice` question
+/// whose criteria are the tiers in label order, each the decision option text
+/// `{value, description}`.
+#[test]
+fn gemini_request_is_text_parts_and_one_choice_question() {
+    let r = Request::parse(
+        br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"earlier"},{"role":"user","text":"hi"}],"tiers":[{"label":"t01","description":"e","examples":["x"]},{"label":"t00","description":"d"}]}"#,
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    classify_request(
+        tail::DIALECT_GEMINI,
+        &r,
+        Some("gemini-decision-1"),
+        &mut out,
+    )
+    .expect("a user-only window is rendered for gemini-decision-1");
+    let instructions = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
+    let expected = format!(
+        r#"{{"model":"gemini-decision-1","input":[{{"type":"text","text":"earlier"}},{{"type":"text","text":"hi"}}],"questions":{{"q000":{{"instructions":"{instructions}","type":"choice","criteria":{{"c000":"{{\"value\":\"t00\",\"description\":\"{{\\\"description\\\":\\\"d\\\",\\\"examples\\\":[]}}\"}}","c001":"{{\"value\":\"t01\",\"description\":\"{{\\\"description\\\":\\\"e\\\",\\\"examples\\\":[\\\"x\\\"]}}\"}}"}}}}}}}}"#
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    // Each criterion is a JSON text: the option's value is the tier label, its description the
+    // criterion text the OpenAI writer sends.
+    let sent: sonic_rs::Value = sonic_rs::from_str(&expected).unwrap();
+    use sonic_rs::JsonValueTrait;
+    let option: sonic_rs::Value = sonic_rs::from_str(
+        sent["questions"]["q000"]["criteria"]["c001"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(option["value"].as_str(), Some("t01"));
+    assert_eq!(
+        option["description"].as_str(),
+        Some(r#"{"description":"e","examples":["x"]}"#)
+    );
+}
+
+/// The caller's model is sent where the member names no upstream model, and Gemini's requests
+/// are for `gemini-decision-1` alone: any other model is refused, nothing written. Gemini's input
+/// has no role, so a window with an assistant turn is refused, never sent as the user's.
+#[test]
+fn gemini_refuses_another_model_and_an_assistant_turn() {
+    let r = request(2).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(
+        classify_request(tail::DIALECT_GEMINI, &r, None, &mut out),
+        Err("Gemini Decisions requires upstream model gemini-decision-1")
+    );
+    assert_eq!(
+        classify_request(tail::DIALECT_GEMINI, &r, Some("gemini-pro"), &mut out),
+        Err("Gemini Decisions requires upstream model gemini-decision-1")
+    );
+    assert!(out.is_empty());
+    let assisted = Request::parse(
+        br#"{"version":1,"model":"gemini-decision-1","messages":[{"role":"assistant","text":"hello"},{"role":"user","text":"hi"}],"tiers":[{"label":"t00","description":"d"},{"label":"t01","description":"e"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        classify_request(tail::DIALECT_GEMINI, &assisted, None, &mut out),
+        Err("Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request")
+    );
+    assert!(out.is_empty());
+    let own = Request::parse(
+        br#"{"version":1,"model":"gemini-decision-1","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":"t00","description":"d"},{"label":"t01","description":"e"}]}"#,
+    )
+    .unwrap();
+    classify_request(tail::DIALECT_GEMINI, &own, None, &mut out)
+        .expect("the caller's own gemini-decision-1 is sent");
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .starts_with(r#"{"model":"gemini-decision-1","#));
+}
+
+/// Gemini's `choice` answer (google guide: `choice`, `probabilities`, `confidence`, under the
+/// question's key) is read back by criterion key into the tier labels.
+#[test]
+fn gemini_choice_answer_is_normalized() {
+    let r = request(2).unwrap();
+    let ok = r#"{"answers":{"q000":{"type":"choice","choice":"c001","confidence":0.75,"probabilities":{"c000":0.25,"c001":0.75}}},"usage":{"total_input_tokens":12,"total_output_tokens":0,"total_tokens":12}}"#;
+    assert_eq!(
+        String::from_utf8(normalize_gemini(&r, ok).unwrap()).unwrap(),
+        r#"{"confidence":0.75,"label":"t01","probabilities":{"t00":0.25,"t01":0.75},"schema":"gemini-choice-v1","source":"gemini-decisions","version":1}"#
+    );
+}
+
+#[test]
+fn gemini_each_unsupported_answer_is_refused() {
+    let r = request(2).unwrap();
+    let wrap = |answer: &str| format!(r#"{{"answers":{{"q000":{answer}}}}}"#);
+    let good = r#"{"type":"choice","choice":"c000","confidence":0.75,"probabilities":{"c000":0.75,"c001":0.25}}"#;
+    assert!(normalize_gemini(&r, &wrap(good)).is_ok());
+    for (why, bad) in [
+        (
+            "a second answer",
+            format!(r#"{{"answers":{{"q000":{good},"q001":{good}}}}}"#),
+        ),
+        ("another key", format!(r#"{{"answers":{{"q001":{good}}}}}"#)),
+        ("no answers", r#"{"usage":{}}"#.to_owned()),
+        (
+            "a noul answer",
+            wrap(r#"{"type":"noul","noul":0.5,"confidence":0.5}"#),
+        ),
+        (
+            "a label, not a key",
+            wrap(
+                r#"{"type":"choice","choice":"t00","confidence":0.75,"probabilities":{"c000":0.75,"c001":0.25}}"#,
+            ),
+        ),
+        (
+            "an unknown key",
+            wrap(
+                r#"{"type":"choice","choice":"c002","confidence":0.75,"probabilities":{"c000":0.75,"c001":0.25}}"#,
+            ),
+        ),
+        (
+            "no confidence",
+            wrap(r#"{"type":"choice","choice":"c000","probabilities":{"c000":0.75,"c001":0.25}}"#),
+        ),
+        (
+            "a confidence above one",
+            wrap(
+                r#"{"type":"choice","choice":"c000","confidence":1.5,"probabilities":{"c000":0.75,"c001":0.25}}"#,
+            ),
+        ),
+        (
+            "no probabilities",
+            wrap(r#"{"type":"choice","choice":"c000","confidence":0.75}"#),
+        ),
+        (
+            "a missing key",
+            wrap(
+                r#"{"type":"choice","choice":"c000","confidence":0.75,"probabilities":{"c000":1.0}}"#,
+            ),
+        ),
+        (
+            "a foreign key",
+            wrap(
+                r#"{"type":"choice","choice":"c000","confidence":0.75,"probabilities":{"c000":0.75,"c009":0.25}}"#,
+            ),
+        ),
+        (
+            "unnormalized",
+            wrap(
+                r#"{"type":"choice","choice":"c000","confidence":0.75,"probabilities":{"c000":0.75,"c001":0.75}}"#,
+            ),
+        ),
+        (
+            "a contradicted choice",
+            wrap(
+                r#"{"type":"choice","choice":"c001","confidence":0.75,"probabilities":{"c000":0.75,"c001":0.25}}"#,
+            ),
+        ),
+        (
+            "an error",
+            format!(r#"{{"answers":{{"q000":{good}}},"error":{{"message":"m","code":"safety"}}}}"#),
+        ),
+    ] {
+        assert!(
+            normalize_gemini(&r, &bad).is_err(),
+            "{why} is accepted: {bad}"
+        );
+    }
 }

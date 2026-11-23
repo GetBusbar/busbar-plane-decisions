@@ -43,7 +43,7 @@ Which endpoint reaches which model's dialect:
 |---|---|---|---|---|
 | `POST /v1/systemone` | relayed | refused | refused | refused |
 | `POST /api/evaluate` | refused | relayed | refused | refused |
-| `POST /busbar/decisions/v1/classify` | translated | translated | refused | translated |
+| `POST /busbar/decisions/v1/classify` | translated | translated | translated | translated |
 | `POST /v1/decisions` | refused | refused | translated | relayed |
 
 A refused pair is not sent: the model is passed over, and when no model is left the caller reads 400 in the endpoint's own error document, with nothing billed, naming why the pair is refused:
@@ -51,7 +51,7 @@ A refused pair is not sent: the model is passed over, and when no model is left 
 - `/v1/systemone` to a `nanojev` model, `/api/evaluate` to a `jev` one: `jev and nanojev have no published mapping between them`. A `jev` body is not a NanoJev request and the plane invents no translation either way.
 - `/v1/systemone` or `/api/evaluate` to a `gemini-decisions` or `openai-decisions` model: `a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile`.
 - `/v1/decisions` to a `jev` or `nanojev` model: `an OpenAI Decisions request has no published mapping to a legacy Decisions dialect`.
-- The classify route to a `gemini-decisions` model: `the classify contract has no gemini-decisions request writer`.
+- The classify route to a `gemini-decisions` model, for a window with an `assistant` message (Gemini's `input` carries no role): `Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request`; for a model other than `gemini-decision-1`: `Gemini Decisions requires upstream model gemini-decision-1`.
 
 The table every pair is proven against is `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
 
@@ -101,7 +101,9 @@ The returned decision is the service's answer. Busbar does not claim to evaluate
 
 Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization. Reported upstream usage still bills when normalization fails. Native `/v1/systemone` and `/api/evaluate` calls keep their separate relay behavior.
 
-The classify route reaches a `jev`, `nanojev` or `openai-decisions` member. For an `openai-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's), `input` as the ordered `{type: message, role, content}` window, and one `choice` question named `complexity` whose choices are the tiers (the tier label as `value`, its criterion JSON text as `description`); 2 to 32 tiers fits OpenAI's 2 to 255 unique choices. The answer must hold exactly one element, of type `choice`, whose `choice` is a string equal to one tier label; `confidence` must be a number from 0 to 1 (absent stays null); `probabilities`, an array of `{value, probability}`, must name every tier once and nothing else, sum to one and not contradict the choice. The response carries `"schema":"openai-choice-v1"` and `"source":"openai-decisions"`. A refusal answer, a boolean choice, a second answer or any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input and output tokens as OpenAI reports them, with no decision floor and no request fee. `/v1/systemone` still never reaches an `openai-decisions` member.
+The classify route reaches a `jev`, `nanojev`, `openai-decisions` or `gemini-decisions` member. For an `openai-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's), `input` as the ordered `{type: message, role, content}` window, and one `choice` question named `complexity` whose choices are the tiers (the tier label as `value`, its criterion JSON text as `description`); 2 to 32 tiers fits OpenAI's 2 to 255 unique choices. The answer must hold exactly one element, of type `choice`, whose `choice` is a string equal to one tier label; `confidence` must be a number from 0 to 1 (absent stays null); `probabilities`, an array of `{value, probability}`, must name every tier once and nothing else, sum to one and not contradict the choice. The response carries `"schema":"openai-choice-v1"` and `"source":"openai-decisions"`. A refusal answer, a boolean choice, a second answer or any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input and output tokens as OpenAI reports them, with no decision floor and no request fee. `/v1/systemone` still never reaches an `openai-decisions` member.
+
+For a `gemini-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's; only `gemini-decision-1`), `input` as the window's texts in order, each a `{type: text, text}` part (a window with an `assistant` message is refused: Gemini's input carries no role), and one `choice` question under the key `q000` whose `criteria` are the tiers in label order under the keys `c000`, `c001`, ..., each the JSON text `{value, description}` (the tier label as `value`, its criterion JSON text as `description`). The answer must hold exactly the one answer `q000`, of type `choice`, whose `choice` is one criterion key; `confidence` must be a number from 0 to 1 and `probabilities` must name every criterion key once and nothing else, sum to one and not contradict the choice (Google requires both of a `choice` answer). The response carries `"schema":"gemini-choice-v1"` and `"source":"gemini-decisions"`. Any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input tokens as Google reports them, with no decision floor and no request fee.
 
 ## Adding a dialect
 
