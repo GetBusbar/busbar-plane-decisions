@@ -78,6 +78,70 @@ fn classification_preserves_absent_confidence_and_validates_probabilities() {
 }
 
 #[test]
+fn classification_preserves_confidence_when_float_encoding_changes_its_value() {
+    use crate::dialect::{DIALECT_GEMINI, DIALECT_JEV, DIALECT_OPENAI};
+
+    let r = request();
+    for (source, expected) in [
+        ("1E0", b"1.0".as_slice()),
+        ("0.999999999999999999", b"0.999999999999999999"),
+        ("1E-400", b"1E-400"),
+    ] {
+        let jev = format!(
+            r#"{{"answers":{{"complexity":{{"type":"choice","choice":"easy","confidence":{source}}}}}}}"#
+        );
+        let gemini = format!(
+            r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":{source},"probabilities":{{"c000":0.9,"c001":0.1}}}}}}}}"#
+        );
+        let openai =
+            format!(r#"{{"answers":[{{"type":"choice","choice":"easy","confidence":{source}}}]}}"#);
+        for (dialect, answer) in [
+            (DIALECT_JEV, jev),
+            (DIALECT_GEMINI, gemini),
+            (DIALECT_OPENAI, openai),
+        ] {
+            let out = normalized(&r, answer.as_bytes(), dialect).unwrap();
+            assert_eq!(
+                doc::member(&out, "confidence"),
+                Some(expected),
+                "dialect {dialect}, source {source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn classification_accepts_probability_sums_on_both_tolerance_boundaries() {
+    let r = request();
+    for (easy, hard, accepted) in [
+        ("0.999999", "0", true),
+        ("1", "0.000001", true),
+        ("0.905001", "0.095", true),
+        ("0.999998999999", "0", false),
+        ("1", "0.000001000001", false),
+    ] {
+        let answer = format!(
+            r#"{{"answers":{{"complexity":{{"type":"choice","choice":"easy","probabilities":{{"easy":{easy},"hard":{hard}}}}}}}}}"#
+        );
+        let result = normalized(&r, answer.as_bytes(), crate::dialect::DIALECT_JEV);
+        if accepted {
+            assert!(result.is_ok(), "{easy} + {hard}: {result:?}");
+        } else {
+            assert_eq!(result, Err("unnormalized probabilities"), "{easy} + {hard}");
+        }
+    }
+}
+
+#[test]
+fn openai_classification_refuses_excess_probabilities_before_checking_their_members() {
+    let answer = br#"{"answers":[{"type":"choice","choice":"easy","probabilities":[{"value":"easy","probability":0.9},{"value":"hard","probability":0.1},{"value":"easy"}]}]}"#;
+    assert_eq!(
+        normalized(&request(), answer, crate::dialect::DIALECT_OPENAI),
+        Err("incomplete probabilities")
+    );
+}
+
+#[test]
 fn classification_compares_written_probabilities_exactly() {
     let r = request();
     let answer = |easy: &str, hard: &str| {

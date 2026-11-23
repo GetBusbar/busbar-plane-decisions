@@ -187,7 +187,7 @@ pub(crate) fn classification<'a>(
         })
         .ok_or("unknown classifier label")?;
     let confidence = doc::member(answer, "confidence")
-        .and_then(classify::probability)
+        .and_then(classify::Confidence::parse)
         .ok_or("invalid confidence")?;
     let numbers = doc::member(answer, "probabilities")
         .filter(|map| doc::member_count(map) == Some(tiers.len()))
