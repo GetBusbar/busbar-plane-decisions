@@ -10,6 +10,33 @@ pub(crate) const REQUEST_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const REPLY_LIMIT: usize = 4 * 1024 * 1024;
 pub(crate) type Result<T> = core::result::Result<T, &'static str>;
 
+/// The facts every request exposes to governance, including a native byte relay. The document
+/// stays borrowed so controls outside the translated question vocabulary are retained verbatim.
+/// Its model and splice location come from the same syntax walk; no owned document is built.
+pub(crate) struct RequestFacts<'a> {
+    pub(crate) document: &'a [u8],
+    pub(crate) model:
+        core::result::Result<Option<(driven::ModelRead, driven::At)>, driven::Unrouted>,
+}
+
+impl<'a> RequestFacts<'a> {
+    pub(crate) fn read(document: &'a [u8]) -> Self {
+        Self {
+            document,
+            model: driven::read_model(document),
+        }
+    }
+
+    pub(crate) fn named(&self) -> core::result::Result<Option<&str>, driven::Unrouted> {
+        driven::named_in(&self.model)
+    }
+
+    /// The hook's character fact counts the original document, including native controls.
+    pub(crate) fn chars(&self) -> usize {
+        driven::chars_of(self.document)
+    }
+}
+
 pub(crate) struct Question<'a> {
     pub(crate) name: Option<&'a [u8]>,
     pub(crate) instructions: &'a [u8],
@@ -214,6 +241,91 @@ impl<'a> Options<'a> {
             .flatten()
             .map(self.option)
     }
+}
+
+/// The far end's answer to a decision request, as a dialect's reader states it: the model that
+/// answered, its answer to each question (read as it is reached, in the request's order), and the
+/// counts it reports. Nothing is copied out of the far end's document.
+pub(crate) struct Answer<'a> {
+    pub(crate) model: &'a str,
+    /// The far end's answers, judged to hold one per question when the answer was read.
+    answers: &'a [u8],
+    /// The reader that judged them, stating the answer to question `at` as it is reached.
+    verdict: for<'b> fn(&'b [u8], usize, &Question<'b>) -> Result<Verdict<'b>>,
+    /// The counts, where the far end reported any.
+    pub(crate) usage: Option<Usage<'a>>,
+}
+
+impl<'a> Answer<'a> {
+    /// The answer a dialect's reader judged: `answers` holds one answer per question, each stated
+    /// by `verdict`.
+    pub(crate) const fn new(
+        model: &'a str,
+        answers: &'a [u8],
+        verdict: for<'b> fn(&'b [u8], usize, &Question<'b>) -> Result<Verdict<'b>>,
+        usage: Option<Usage<'a>>,
+    ) -> Self {
+        Self {
+            model,
+            answers,
+            verdict,
+            usage,
+        }
+    }
+
+    /// The answer to `question`, the request's question at `at`.
+    pub(crate) fn verdict<'q>(&'q self, at: usize, question: &Question<'q>) -> Result<Verdict<'q>> {
+        (self.verdict)(self.answers, at, question)
+    }
+}
+
+/// The far end's answer to one question.
+pub(crate) enum Verdict<'a> {
+    /// A predicate's probability.
+    Predicate { probability: &'a [u8] },
+    /// The option chosen (its value, as the request states it), with the confidence and each
+    /// option's probability, in the order of the question's options.
+    Choice {
+        value: &'a [u8],
+        confidence: &'a [u8],
+        options: Options<'a>,
+        probabilities: Probabilities<'a>,
+    },
+    /// The score on the rubric, with the confidence and each option's probability.
+    Score {
+        score: &'a [u8],
+        confidence: &'a [u8],
+        options: Options<'a>,
+        probabilities: Probabilities<'a>,
+    },
+}
+
+/// Each option's probability in a question's answer, read as it is reached.
+pub(crate) struct Probabilities<'a> {
+    raw: &'a [u8],
+    /// The reader that states the probability of option `index`, judged as it is read.
+    at: for<'b> fn(&'b [u8], usize) -> Result<&'b [u8]>,
+}
+
+impl<'a> Probabilities<'a> {
+    pub(crate) const fn new(
+        raw: &'a [u8],
+        at: for<'b> fn(&'b [u8], usize) -> Result<&'b [u8]>,
+    ) -> Self {
+        Self { raw, at }
+    }
+
+    /// The probability of option `index`.
+    pub(crate) fn of(&self, index: usize) -> Result<&'a [u8]> {
+        (self.at)(self.raw, index)
+    }
+}
+
+/// The counts an answer reports, each a count the plane's answer can state as it is.
+pub(crate) struct Usage<'a> {
+    pub(crate) input_tokens: Option<&'a [u8]>,
+    pub(crate) output_tokens: Option<&'a [u8]>,
+    pub(crate) total_tokens: Option<&'a [u8]>,
 }
 
 /// A count a document states: a JSON non-negative integer within `u64`.
