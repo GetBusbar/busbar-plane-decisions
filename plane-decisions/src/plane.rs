@@ -15,7 +15,7 @@ use busbar_plugin_abi::plane::{
     self, tag, AttemptRec, Forward, PlaneReq, RefusalRec, Respond, Target, UsageRec,
 };
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as rtag, Out, Records, U32Rec, Writer};
+use busbar_plugin_abi::records::{tag as rtag, Out, Records, Reply, U32Rec, Writer};
 use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_abi::Plane;
 
@@ -134,6 +134,20 @@ pub struct Session {
     candidate_preparation: CandidatePreparation,
     /// Native retry advice retained until the bounded response has been validated.
     retry_after: Vec<u8>,
+    /// Method advice retained until a translated 405 has been validated.
+    allow: AllowFields,
+}
+
+/// Only the Allow records, with the same SDK size cap as the upstream head.
+#[derive(Default)]
+struct AllowFields(Reply);
+
+impl std::fmt::Debug for AllowFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AllowFields")
+            .field("bytes", &self.0.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -494,6 +508,7 @@ impl Plane for Decisions {
         s.classified.clear();
         s.overflow = false;
         s.retry_after.clear();
+        s.allow = AllowFields::default();
 
         // The path is the member's base and the claim's target, written as the one record's two parts.
         let base = target.base_path.get().trim_end_matches('/');
@@ -693,6 +708,9 @@ impl Decisions {
                 if let Some(retry_after) = head.retry_after {
                     s.retry_after.extend_from_slice(retry_after);
                 }
+                if s.classification.is_none() && head.status == 405 {
+                    write_allow(bytes, &mut s.allow.0)?;
+                }
             }
             // A non-success is the far end's own answer, relayed whole: no retry, no failover.
             if let Some(class) = failure_class(head.status) {
@@ -720,17 +738,8 @@ impl Decisions {
                         out.put_pair(rtag::PAIR, crate::codec::FIELD_RETRY_AFTER, wait)?;
                     }
                 }
-                // Keep every Allow field line of a native 405, including empty values.
                 if head.status == 405 {
-                    for record in Records::new(bytes) {
-                        let record = record?;
-                        if record.tag == rtag::PAIR {
-                            let (name, value) = record.pair()?;
-                            if name.eq_ignore_ascii_case("allow") {
-                                out.put_pair(rtag::PAIR, "allow", value)?;
-                            }
-                        }
-                    }
+                    write_allow(bytes, out)?;
                 }
             }
             return Ok(());
@@ -894,6 +903,11 @@ impl Decisions {
             if !s.retry_after.is_empty() {
                 out.put_pair(rtag::PAIR, "retry-after", &s.retry_after)?;
             }
+            if status == 405 {
+                for record in Records::new(s.allow.0.as_bytes()) {
+                    out.put(rtag::PAIR, record?.body)?;
+                }
+            }
             out.put(
                 tag::BODY,
                 if (200..300).contains(&status) {
@@ -905,6 +919,20 @@ impl Decisions {
         }
         Ok(())
     }
+}
+
+/// Write every Allow field line in order, including empty values.
+fn write_allow(bytes: &[u8], out: &mut impl Writer) -> Result<(), Fail> {
+    for record in Records::new(bytes) {
+        let record = record?;
+        if record.tag == rtag::PAIR {
+            let (name, value) = record.pair()?;
+            if name.eq_ignore_ascii_case("allow") {
+                out.put_pair(rtag::PAIR, "allow", value)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `at`, a place in a form's request part, as a place in the whole body (`offset`: the part's start).
@@ -1050,7 +1078,6 @@ fn bounded_projection(body: &[u8], limit: usize, bytes: &mut Vec<u8>) -> decisio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::records::Reply;
 
     fn word(body: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(body[at * 4..at * 4 + 4].try_into().unwrap())
