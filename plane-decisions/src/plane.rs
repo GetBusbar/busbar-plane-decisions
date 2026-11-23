@@ -312,7 +312,7 @@ impl Plane for Decisions {
         // and is what the rest of this read judges. A form the plane cannot read as the far end
         // would is a body the spec does not admit: 422, before anything is forwarded. Busbar's
         // own classify contract is no dialect's and takes none.
-        if op != ops::OP_CLASSIFY {
+        let has_attachments = if op != ops::OP_CLASSIFY {
             let types = req
                 .headers
                 .get()
@@ -320,13 +320,19 @@ impl Plane for Decisions {
                 .filter(|pair| pair.name.get().eq_ignore_ascii_case(FIELD_CONTENT_TYPE))
                 .map(|pair| pair.value.get());
             match crate::dialect::read_form(dialect, types, whole) {
-                Ok(form) => session.form = form,
+                Ok(Some((form, has_attachments))) => {
+                    session.form = Some(form);
+                    has_attachments
+                }
+                Ok(None) => false,
                 Err(why) => {
                     respond_local(out, dialect, 422, why)?;
                     return Ok(session);
                 }
             }
-        }
+        } else {
+            false
+        };
         let body = session
             .form
             .as_ref()
@@ -372,7 +378,7 @@ impl Plane for Decisions {
         };
         // The one conversation turn a hook is shown, built before anything is answered: a dialect
         // that bounds its request bounds it too, and refuses a request whose turn outgrows the
-        // bound.
+        // bound. A form contributes only its request part, so a form with attachments is incomplete.
         let projected = req.flags & plane::RQ_PROJECT != 0;
         if projected {
             let limit = rules.bound.unwrap_or(usize::MAX);
@@ -396,7 +402,7 @@ impl Plane for Decisions {
             out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
         if projected {
-            project(out, model, &facts, &session.encoded)?;
+            project(out, model, &facts, !has_attachments, &session.encoded)?;
             session.encoded.clear();
         }
         session.caller = driven::relayed_fields(
@@ -969,6 +975,7 @@ fn project(
     out: &mut Out<'_>,
     model: Option<&str>,
     facts: &decision::RequestFacts<'_>,
+    text_complete: bool,
     turn: &[u8],
 ) -> Result<(), Fail> {
     if let Some(model) = model {
@@ -978,7 +985,7 @@ fn project(
     out.put_fact(fact::PJ_MESSAGE_COUNT, 1)?;
     out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
-    out.put_fact(fact::PJ_TEXT_COMPLETE, 1)?;
+    out.put_fact(fact::PJ_TEXT_COMPLETE, u64::from(text_complete))?;
     out.put(rtag::CONVERSATION, turn)?;
     Ok(())
 }
