@@ -204,6 +204,14 @@ pub(crate) fn member_raw<'a>(object: &'a [u8], raw_key: &[u8]) -> Option<&'a [u8
     object.get(start..end)
 }
 
+/// How many members `object` holds, counting every occurrence of a repeated name. A name count
+/// can use this after the document has passed duplicate-name validation.
+pub(crate) fn member_count(object: &[u8]) -> Option<usize> {
+    let mut count = 0;
+    scan(object, 0, |_| count += 1)?;
+    Some(count)
+}
+
 /// How many names `object` holds, a repeated one counted once.
 pub(crate) fn distinct_keys(object: &[u8]) -> Option<usize> {
     let mut count = 0;
