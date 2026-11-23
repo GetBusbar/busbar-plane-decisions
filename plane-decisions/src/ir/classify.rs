@@ -183,7 +183,7 @@ impl Request {
     }
 
     /// The window, in order: each message's role and text.
-    pub(crate) fn messages(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(crate) fn messages(&self) -> impl DoubleEndedIterator<Item = (&str, &str)> {
         self.messages
             .iter()
             .map(|message| (message.role.as_str(), message.text.as_str()))

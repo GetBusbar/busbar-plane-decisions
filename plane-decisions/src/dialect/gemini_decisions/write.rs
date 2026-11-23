@@ -22,6 +22,8 @@ const MODEL_REQUIRED: &str = "Gemini Decisions requires upstream model gemini-de
 /// content with no role, and an assistant turn is never sent as the user's.
 const NO_ROLES: &str = "Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request";
 
+const MULTI_TURN_INSTRUCTIONS: &str = "Select the tier that best describes the complexity of the JSON field latest_user_request, using the context array only as background.";
+
 #[derive(Default)]
 struct Media {
     images: usize,
@@ -91,8 +93,8 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
 }
 
 /// The native request a classify `request` asks of a member, for `upstream` (else the caller's own
-/// model), appended to `out`, or why it has none: the window as text parts in order, and the one
-/// `choice` question whose criteria are the tiers in label order, each the option text
+/// model), appended to `out`, or why it has none. One text part carries the user-only window,
+/// and one `choice` question has the tiers as criteria in label order, each the option text
 /// `{value, description}` [`encode`] writes for a decision option (the tier label as `value`, its
 /// criterion JSON text as `description`, as the `openai-decisions` writer states a tier).
 pub(crate) fn classification(
@@ -107,22 +109,39 @@ pub(crate) fn classification(
     if request.messages().any(|(role, _)| role != "user") {
         return Err(NO_ROLES);
     }
+    let mut context = request.messages().peekable();
+    let (_, latest) = context
+        .next_back()
+        .ok_or("classification window must not be empty")?;
     let mut put = |piece: &[u8]| out.extend_from_slice(piece);
     put(br#"{"model":"#);
     doc::put_string(model, &mut put);
-    put(br#","input":["#);
-    for (at, (_, text)) in request.messages().enumerate() {
-        if at != 0 {
-            put(b",");
+    put(br#","input":[{"type":"text","text":"#);
+    let instructions = if context.peek().is_some() {
+        // Gemini concatenates adjacent text parts without separators. Preserve turn boundaries
+        // by writing a JSON object inside a single text part.
+        put(b"\"");
+        let mut text = |piece: &[u8]| doc::put_escaped(piece, &mut put);
+        text(br#"{"context":["#);
+        for (at, (_, message)) in context.enumerate() {
+            if at != 0 {
+                text(b",");
+            }
+            doc::put_string(message, &mut text);
         }
-        put(br#"{"type":"text","text":"#);
-        doc::put_string(text, &mut put);
-        put(b"}");
-    }
-    put(br#"],"questions":{""#);
+        text(br#"],"latest_user_request":"#);
+        doc::put_string(latest, &mut text);
+        text(b"}");
+        put(b"\"");
+        MULTI_TURN_INSTRUCTIONS
+    } else {
+        doc::put_string(latest, &mut put);
+        INSTRUCTIONS
+    };
+    put(br#"}],"questions":{""#);
     put(&id(b'q', 0));
     put(br#"":{"instructions":"#);
-    doc::put_string(INSTRUCTIONS, &mut put);
+    doc::put_string(instructions, &mut put);
     put(br#","type":"choice","criteria":{"#);
     for (at, tier) in request.tiers().iter().enumerate() {
         if at != 0 {
