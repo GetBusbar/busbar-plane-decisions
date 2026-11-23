@@ -349,6 +349,7 @@ dependencies = [
  "busbar-plugin-abi",
  "busbar-plugin-test",
  "memchr",
+ "percent-encoding",
  "serde",
  "sonic-rs",
 ]

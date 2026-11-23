@@ -370,7 +370,15 @@ fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -
             .split_once(';')
             .filter(|(_, marker)| marker.eq_ignore_ascii_case("base64"))
             .ok_or("invalid base64 media type")?;
-        emit_media(kind, mime, data, media, out)
+        let data = if memchr::memchr(b'%', data.as_bytes()).is_some() {
+            // A malformed escape leaves a '%' for the base64 validator to reject.
+            percent_encoding::percent_decode_str(data)
+                .decode_utf8()
+                .map_err(|_| "invalid media base64")?
+        } else {
+            Cow::Borrowed(data)
+        };
+        emit_media(kind, mime, &data, media, out)
     } else {
         fields(raw, &["content_type", "base64"])?;
         let mime = media_string(member(raw, "content_type")?).ok_or("invalid media type")?;
