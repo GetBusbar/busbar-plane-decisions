@@ -64,6 +64,20 @@ the endpoint's own error format.
 
 The table every pair is proven against is `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
 
+### Public Gemini translation
+
+On `POST /v1/decisions`, Busbar projects a plain string or a single user message directly into
+Gemini content parts. A request with multiple user messages uses newline-separated JSON records in
+the text parts because Gemini concatenates adjacent text parts without a separator. Each text
+record contains the one-based `message` number and the original `text` string. An `image` record
+contains the `message` number and the one-based `image` number across the request, followed
+immediately by the corresponding native image part. An empty content array is represented by a
+record with just the `message` number. Empty records alone do not satisfy the input requirement.
+
+An `input_image` part requires `image_url` to be a string with an inline base64 data URL. Top-level
+`audio` and `videos` entries may also use objects with `content_type` and `base64`. They follow all
+message content, with audio before video. Gemini receives the caller's question instructions verbatim.
+
 ## Configure a model
 
 The model name the application uses maps to a provider connection and, optionally, an upstream model name:

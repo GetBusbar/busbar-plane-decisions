@@ -31,6 +31,7 @@ struct Media {
     videos: usize,
     decoded: usize,
     parts: usize,
+    empty_messages: usize,
 }
 
 pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) -> Result<()> {
@@ -167,36 +168,15 @@ fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
     let raw = request.input;
     if raw.first() == Some(&b'"') {
         string(raw, true)?;
-        text_part(raw, &mut media, out);
+        text_part(raw, None, &mut media, out);
     } else {
-        for message in doc::Elems::new(raw).ok_or("input must be text or user messages")? {
-            fields(message, &["type", "role", "content"])?;
-            if doc::member(message, "type").is_some_and(|kind| !doc::names(Some(kind), "message"))
-                || !doc::names(doc::member(message, "role"), "user")
-            {
-                return Err("Gemini compatibility accepts only user message input");
-            }
-            let content = member(message, "content")?;
-            if content.first() == Some(&b'"') {
-                string(content, true)?;
-                text_part(content, &mut media, out);
-            } else {
-                for part in
-                    doc::Elems::new(content).ok_or("message content must be text or parts")?
-                {
-                    let kind = member(part, "type")?;
-                    if doc::names(Some(kind), "input_text") {
-                        fields(part, &["type", "text"])?;
-                        let text = member(part, "text")?;
-                        string(text, true)?;
-                        text_part(text, &mut media, out);
-                    } else if doc::names(Some(kind), "input_image") {
-                        fields(part, &["type", "image_url"])?;
-                        media_part(member(part, "image_url")?, "image", &mut media, out)?;
-                    } else {
-                        return Err("unsupported Gemini input content type");
-                    }
-                }
+        let mut messages = doc::Elems::new(raw).ok_or("input must be text or user messages")?;
+        if let Some(first) = messages.next() {
+            let mut rest = messages.peekable();
+            let multiple = rest.peek().is_some();
+            // The lookahead holds only a borrowed span, including for messages with large images.
+            for (at, raw) in std::iter::once(first).chain(rest).enumerate() {
+                message(raw, multiple.then_some(at + 1), &mut media, out)?;
             }
         }
     }
@@ -207,8 +187,55 @@ fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
             }
         }
     }
-    if media.parts == 0 {
+    if media.parts == media.empty_messages {
         return Err("input must not be empty");
+    }
+    Ok(())
+}
+
+fn message(
+    raw: &[u8],
+    number: Option<usize>,
+    media: &mut Media,
+    out: &mut Output<'_>,
+) -> Result<()> {
+    fields(raw, &["type", "role", "content"])?;
+    if doc::member(raw, "type").is_some_and(|kind| !doc::names(Some(kind), "message"))
+        || !doc::names(doc::member(raw, "role"), "user")
+    {
+        return Err("Gemini compatibility accepts only user message input");
+    }
+    let content = member(raw, "content")?;
+    if content.first() == Some(&b'"') {
+        string(content, true)?;
+        text_part(content, number, media, out);
+    } else {
+        let mut parts = doc::Elems::new(content)
+            .ok_or("message content must be text or parts")?
+            .peekable();
+        if let Some(number) = number.filter(|_| parts.peek().is_none()) {
+            message_record(number, MessagePart::Empty, media, out);
+            media.empty_messages += 1;
+        }
+        for part in parts {
+            let kind = member(part, "type")?;
+            if doc::names(Some(kind), "input_text") {
+                fields(part, &["type", "text"])?;
+                let text = member(part, "text")?;
+                string(text, true)?;
+                text_part(text, number, media, out);
+            } else if doc::names(Some(kind), "input_image") {
+                fields(part, &["type", "image_url"])?;
+                let url = member(part, "image_url")?;
+                string(url, false)?;
+                if let Some(number) = number {
+                    message_record(number, MessagePart::Image(media.images + 1), media, out);
+                }
+                media_part(url, "image", media, out)?;
+            } else {
+                return Err("unsupported Gemini input content type");
+            }
+        }
     }
     Ok(())
 }
@@ -220,11 +247,60 @@ fn separator(media: &mut Media, out: &mut Output<'_>) {
     media.parts += 1;
 }
 
-fn text_part(raw: &[u8], media: &mut Media, out: &mut Output<'_>) {
+fn text_part(raw: &[u8], message: Option<usize>, media: &mut Media, out: &mut Output<'_>) {
+    if let Some(number) = message {
+        message_record(number, MessagePart::Text(raw), media, out);
+        return;
+    }
     separator(media, out);
     out.raw(b"{\"type\":\"text\",\"text\":");
     out.raw(raw);
     out.raw(b"}");
+}
+
+#[derive(Clone, Copy)]
+enum MessagePart<'a> {
+    Text(&'a [u8]),
+    Image(usize),
+    Empty,
+}
+
+/// Gemini joins adjacent text parts without separators. End each record with a newline and
+/// embed text as a JSON string so its quotes, escapes and line breaks stay inside the record.
+fn message_record(number: usize, part: MessagePart<'_>, media: &mut Media, out: &mut Output<'_>) {
+    separator(media, out);
+    out.raw(br#"{"type":"text","text":"#);
+    out.quoted(|put| {
+        put(br#"{"message":"#);
+        put_index(number, put);
+        match part {
+            MessagePart::Text(text) => {
+                put(br#","text":"#);
+                put(text);
+            }
+            MessagePart::Image(image) => {
+                put(br#","image":"#);
+                put_index(image, put);
+            }
+            MessagePart::Empty => {}
+        }
+        put(b"}\n");
+    });
+    out.raw(b"}");
+}
+
+fn put_index(mut number: usize, put: doc::Put<'_>) {
+    let mut digits = [0; usize::MAX.ilog10() as usize + 1];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 {
+            put(&digits[start..]);
+            return;
+        }
+    }
 }
 
 /// Read a string span from the validated request, borrowing its contents when there are no escapes.

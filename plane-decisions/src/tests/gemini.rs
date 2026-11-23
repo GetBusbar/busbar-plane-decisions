@@ -1,3 +1,5 @@
+use sonic_rs::{json, JsonContainerTrait, JsonValueTrait, Value};
+
 use super::{
     gemini_decisions::{read, write},
     openai_decisions,
@@ -143,6 +145,98 @@ fn a_keyed_systemone_request_is_not_this_ingress() {
 }
 
 #[test]
+fn multiple_user_messages_keep_distinct_boundaries_when_the_text_joins_identically() {
+    let first = "a\"\\\n\u{1}雪";
+    let instructions = "Compare the first and second messages.\nUse the caller's criterion.";
+    for (input, expected) in [
+        (
+            json!([
+                {"role": "user", "content": [
+                    {"type": "input_text", "text": first},
+                    {"type": "input_text", "text": "b"}
+                ]},
+                {"role": "user", "content": "c"}
+            ]),
+            [
+                json!({"message": 1, "text": first}),
+                json!({"message": 1, "text": "b"}),
+                json!({"message": 2, "text": "c"}),
+            ],
+        ),
+        (
+            json!([
+                {"role": "user", "content": first},
+                {"role": "user", "content": [
+                    {"type": "input_text", "text": "b"},
+                    {"type": "input_text", "text": "c"}
+                ]}
+            ]),
+            [
+                json!({"message": 1, "text": first}),
+                json!({"message": 2, "text": "b"}),
+                json!({"message": 2, "text": "c"}),
+            ],
+        ),
+    ] {
+        let body = json!({
+            "model": "alias", "input": input,
+            "questions": [{"type": "predicate", "instructions": instructions}]
+        });
+        let wire = encoded(&sonic_rs::to_vec(&body).unwrap()).unwrap();
+        let sent: Value = sonic_rs::from_slice(&wire).unwrap();
+        // Simulate Gemini's concatenation of adjacent parts, then parse each record independently.
+        let joined: String = sent["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| {
+                assert_eq!(part["type"].as_str(), Some("text"));
+                part["text"].as_str().unwrap()
+            })
+            .collect();
+        let records: Vec<Value> = joined
+            .lines()
+            .map(|line| sonic_rs::from_str(line).unwrap())
+            .collect();
+        assert_eq!(records.as_slice(), expected.as_slice());
+        assert_eq!(
+            sent["questions"]["q000"]["instructions"].as_str(),
+            Some(instructions)
+        );
+    }
+}
+
+#[test]
+fn image_records_keep_images_with_their_user_messages_and_preserve_order() {
+    let body = br#"{"model":"alias","input":[{"role":"user","content":[{"type":"input_text","text":"before"},{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_text","text":"after"}]},{"role":"user","content":[]},{"role":"user","content":[{"type":"input_image","image_url":"data:image/jpeg;base64,/w=="},{"type":"input_text","text":"last"}]}],"audio":[{"content_type":"audio/wav","base64":"/w=="}],"videos":[{"content_type":"video/mp4","base64":"AA=="}],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    let wire = encoded(body).unwrap();
+    let expected = concat!(
+        r#"[{"type":"text","text":"{\"message\":1,\"text\":\"before\"}\n"},"#,
+        r#"{"type":"text","text":"{\"message\":1,\"image\":1}\n"},"#,
+        r#"{"type":"image","mime_type":"image/png","data":"AA=="},"#,
+        r#"{"type":"text","text":"{\"message\":1,\"text\":\"after\"}\n"},"#,
+        r#"{"type":"text","text":"{\"message\":2}\n"},"#,
+        r#"{"type":"text","text":"{\"message\":3,\"image\":2}\n"},"#,
+        r#"{"type":"image","mime_type":"image/jpeg","data":"/w=="},"#,
+        r#"{"type":"text","text":"{\"message\":3,\"text\":\"last\"}\n"},"#,
+        r#"{"type":"audio","mime_type":"audio/wav","data":"/w=="},"#,
+        r#"{"type":"video","mime_type":"video/mp4","data":"AA=="}]"#,
+    );
+    assert_eq!(doc::member(&wire, "input"), Some(expected.as_bytes()));
+}
+
+#[test]
+fn empty_message_records_alone_do_not_make_input_nonempty() {
+    let body = br#"{"model":"alias","input":[{"role":"user","content":[]},{"role":"user","content":[]}],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    assert_eq!(encoded(body), Err("input must not be empty"));
+
+    let with_audio = br#"{"model":"alias","input":[{"role":"user","content":[]},{"role":"user","content":[]}],"audio":["data:audio/wav;base64,AA=="],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    let wire = encoded(with_audio).unwrap();
+    let expected = br#"[{"type":"text","text":"{\"message\":1}\n"},{"type":"text","text":"{\"message\":2}\n"},{"type":"audio","mime_type":"audio/wav","data":"AA=="}]"#;
+    assert_eq!(doc::member(&wire, "input"), Some(expected.as_slice()));
+}
+
+#[test]
 fn inline_media_preserves_content_order_then_audio_then_video() {
     let body = r#"{"model":"alias","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"before"},{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_text","text":"after"}]}],"audio":[{"content_type":"audio/wav","base64":"/w=="}],"videos":["data:video/mp4;base64,AA=="],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
     let wire = encoded(body.as_bytes()).unwrap();
@@ -178,6 +272,14 @@ fn inline_media_preserves_content_order_then_audio_then_video() {
         let malformed = body.replace("data:image/png;base64,AA==", replacement);
         assert!(encoded(malformed.as_bytes()).is_err(), "{replacement}");
     }
+    let object = body.replace(
+        r#""data:image/png;base64,AA==""#,
+        r#"{"content_type":"image/png","base64":"AA=="}"#,
+    );
+    assert_eq!(
+        encoded(object.as_bytes()),
+        Err("decision field must be a string")
+    );
 }
 
 #[test]
