@@ -428,7 +428,7 @@ impl Plane for Decisions {
         let Some((dialect, request)) = driven::dialect_of(target.dialect.get())
             .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
         else {
-            return decline(out);
+            return decline(out, FOREIGN_DIALECT);
         };
         // The registry decides whether the caller's request is represented to this member: the
         // classify contract where the member's dialect writes it, any other request where the
@@ -441,7 +441,7 @@ impl Plane for Decisions {
         };
         if let Err(why) = represented {
             s.invalid = Some(why);
-            return decline(out);
+            return decline(out, why);
         }
         s.encoded.clear();
         let upstream = target.model.get();
@@ -463,7 +463,7 @@ impl Plane for Decisions {
         if let Some(Err(why)) = translated {
             s.encoded.clear();
             s.invalid = Some(why);
-            return decline(out);
+            return decline(out, why);
         }
         s.invalid = None;
         // A new attempt starts a new far-end answer.
@@ -817,7 +817,7 @@ impl Decisions {
         } else {
             decision::document(&s.classified, decision::REPLY_LIMIT).and_then(|()| {
                 let error = decision::member(&s.classified, "error")?;
-                if doc::distinct_keys(error).is_none() {
+                if error.first() != Some(&b'{') {
                     return Err("invalid provider error envelope");
                 }
                 decision::string(decision::member(error, "message")?, false)
@@ -925,14 +925,14 @@ fn failure_class(status: u32) -> Option<u32> {
     }
 }
 
-/// ATTEMPT(ATT_DECLINE) alone: this member speaks a dialect the plane does not, so core's walk moves on.
-fn decline(out: &mut Out<'_>) -> Result<(), Fail> {
+/// ATTEMPT(ATT_DECLINE) alone, with the reason this member cannot serve the request.
+fn decline(out: &mut Out<'_>, why: &str) -> Result<(), Fail> {
     let attempt = AttemptRec {
         verdict: plane::ATT_DECLINE,
         class: plane::FC_PROTOCOL,
         retry_after_s: 0,
     };
-    out.put_pod_tail(tag::ATTEMPT, &attempt, FOREIGN_DIALECT.as_bytes())?;
+    out.put_pod_tail(tag::ATTEMPT, &attempt, why.as_bytes())?;
     Ok(())
 }
 
