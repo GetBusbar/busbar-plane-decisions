@@ -150,10 +150,13 @@ contain at most 33 messages. Each request names 2–32 distinct tiers.
 | `jev` | Window as `state` and a Choice at `questions.complexity` | Choice at `answers.complexity` | `jev-choice-v1` |
 | `nanojev` | One `states` item named `complexity`, with the window as JSON text and a Choice at `questions.complexity` | One `complexity` state whose `answers.complexity` is a Choice | `nanojev-choice-v1` |
 | `openai-decisions` | Window as ordered input messages and one `complexity` choice question with tier labels as values | One choice answer naming a tier label | `openai-choice-v1` |
-| `gemini-decisions` | User-only window as ordered text parts and one choice question at `q000` with keyed criteria | Choice at `answers.q000` naming a criterion key, with confidence and probabilities | `gemini-choice-v1` |
+| `gemini-decisions` | User-only window in one text part and one choice question at `q000` with keyed criteria | Choice at `answers.q000` naming a criterion key, with confidence and probabilities | `gemini-choice-v1` |
 
 Gemini requires the effective upstream model `gemini-decision-1` and refuses a window with
-any assistant message before egress. The NanoJev request contains only the `states` envelope.
+any assistant message before egress. For one user message, the text part contains the
+message itself. For multiple user messages, it contains a JSON object with earlier messages
+in the ordered `context` array and the final message in `latest_user_request`. The NanoJev
+request contains only the `states` envelope.
 The plane buffers at most 64 KiB of provider response and returns `version`, `label`,
 `confidence`, `probabilities`, `source` and `schema`. Probability keys in the result are tier
 labels. Missing confidence and probabilities are represented as `null`. Jev and OpenAI report

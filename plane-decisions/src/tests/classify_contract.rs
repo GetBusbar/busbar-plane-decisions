@@ -6,7 +6,7 @@ use busbar_plugin_abi::plane as p;
 use busbar_plugin_abi::records::{tag, Reply, U32Rec, Writer};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, PortError, TargetIn};
-use sonic_rs::{JsonValueTrait, Value};
+use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 use crate::dialect::{self, classify_answer, classify_request};
 use crate::driven::tail;
@@ -346,7 +346,6 @@ fn openai_tiers_fit_the_published_choice_bounds() {
         let mut out = Vec::new();
         classify_request(dialect::DIALECT_OPENAI, &r, None, &mut out)
             .expect("an OpenAI Decisions writer renders every classify request");
-        use sonic_rs::JsonContainerTrait;
         let sent: sonic_rs::Value = sonic_rs::from_slice(&out).unwrap();
         let choices = sent["questions"][0]["choices"].as_array().unwrap().len();
         assert_eq!(choices, n);
@@ -510,11 +509,10 @@ fn normalize_gemini(r: &Request, answer: &str) -> Result<Vec<u8>, &'static str> 
 
 /// Card DECISIONS-IR-S3-S1: a classify request is rendered as Gemini's native request (google
 /// guide: `model` is `gemini-decision-1`, `input` is `Content[]`, `questions` a map of `Question`
-/// whose `choice` criteria are a map of strings): the window as text parts, one `choice` question
-/// whose criteria are the tiers in label order, each the decision option text
-/// `{value, description}`.
+/// whose `choice` criteria are a map of strings). The window is one text part and the choice
+/// question has the tiers in label order, each the decision option text `{value, description}`.
 #[test]
-fn gemini_request_is_text_parts_and_one_choice_question() {
+fn gemini_request_is_one_text_part_and_one_choice_question() {
     let r = Request::parse(
         br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"earlier"},{"role":"user","text":"hi"}],"tiers":[{"label":"t01","description":"e","examples":["x"]},{"label":"t00","description":"d"}]}"#,
     )
@@ -527,15 +525,14 @@ fn gemini_request_is_text_parts_and_one_choice_question() {
         &mut out,
     )
     .expect("a user-only window is rendered for gemini-decision-1");
-    let instructions = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
+    let instructions = "Select the tier that best describes the complexity of the JSON field latest_user_request, using the context array only as background.";
     let expected = format!(
-        r#"{{"model":"gemini-decision-1","input":[{{"type":"text","text":"earlier"}},{{"type":"text","text":"hi"}}],"questions":{{"q000":{{"instructions":"{instructions}","type":"choice","criteria":{{"c000":"{{\"value\":\"t00\",\"description\":\"{{\\\"description\\\":\\\"d\\\",\\\"examples\\\":[]}}\"}}","c001":"{{\"value\":\"t01\",\"description\":\"{{\\\"description\\\":\\\"e\\\",\\\"examples\\\":[\\\"x\\\"]}}\"}}"}}}}}}}}"#
+        r#"{{"model":"gemini-decision-1","input":[{{"type":"text","text":"{{\"context\":[\"earlier\"],\"latest_user_request\":\"hi\"}}"}}],"questions":{{"q000":{{"instructions":"{instructions}","type":"choice","criteria":{{"c000":"{{\"value\":\"t00\",\"description\":\"{{\\\"description\\\":\\\"d\\\",\\\"examples\\\":[]}}\"}}","c001":"{{\"value\":\"t01\",\"description\":\"{{\\\"description\\\":\\\"e\\\",\\\"examples\\\":[\\\"x\\\"]}}\"}}"}}}}}}}}"#
     );
     assert_eq!(String::from_utf8(out).unwrap(), expected);
     // Each criterion is a JSON text: the option's value is the tier label, its description the
     // criterion text the OpenAI writer sends.
     let sent: sonic_rs::Value = sonic_rs::from_str(&expected).unwrap();
-    use sonic_rs::JsonValueTrait;
     let option: sonic_rs::Value = sonic_rs::from_str(
         sent["questions"]["q000"]["criteria"]["c001"]
             .as_str()
@@ -547,6 +544,50 @@ fn gemini_request_is_text_parts_and_one_choice_question() {
         option["description"].as_str(),
         Some(r#"{"description":"e","examples":["x"]}"#)
     );
+}
+
+#[test]
+fn gemini_keeps_turns_distinct_when_their_text_joins_identically() {
+    let first = "a\"\\\n\u{1}雪";
+    let first_two = format!("{first}b");
+    let joined = format!("{first_two}c");
+    for window in [
+        &[first, "b", "c"][..],
+        &[first_two.as_str(), "c"][..],
+        &[first, "bc"][..],
+        &["", first_two.as_str(), "c"][..],
+        &["a", "\"\\\n\u{1}雪bc"][..],
+    ] {
+        assert_eq!(window.concat(), joined);
+        let (latest, context) = window.split_last().unwrap();
+        let messages: Vec<_> = window
+            .iter()
+            .map(|text| sonic_rs::json!({"role": "user", "text": text}))
+            .collect();
+        let body = sonic_rs::json!({
+            "version": 1,
+            "model": "gemini-decision-1",
+            "messages": messages,
+            "tiers": [
+                {"label": "easy", "description": "A simple request"},
+                {"label": "hard", "description": "A complex request"}
+            ]
+        });
+        let request = Request::parse(&sonic_rs::to_vec(&body).unwrap()).unwrap();
+        let mut out = Vec::new();
+        classify_request(dialect::DIALECT_GEMINI, &request, None, &mut out).unwrap();
+
+        let sent: Value = sonic_rs::from_slice(&out).unwrap();
+        let parts = sent["input"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["type"].as_str(), Some("text"));
+        let text = parts[0]["text"].as_str().unwrap();
+        let prompt: Value = sonic_rs::from_str(text).unwrap();
+        assert_eq!(
+            prompt,
+            sonic_rs::json!({"context": context, "latest_user_request": latest})
+        );
+    }
 }
 
 /// The caller's model is sent where the member names no upstream model, and Gemini's requests
@@ -580,9 +621,10 @@ fn gemini_refuses_another_model_and_an_assistant_turn() {
     .unwrap();
     classify_request(dialect::DIALECT_GEMINI, &own, None, &mut out)
         .expect("the caller's own gemini-decision-1 is sent");
-    assert!(String::from_utf8(out)
-        .unwrap()
-        .starts_with(r#"{"model":"gemini-decision-1","#));
+    assert_eq!(
+        out,
+        br#"{"model":"gemini-decision-1","input":[{"type":"text","text":"hi"}],"questions":{"q000":{"instructions":"Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.","type":"choice","criteria":{"c000":"{\"value\":\"t00\",\"description\":\"{\\\"description\\\":\\\"d\\\",\\\"examples\\\":[]}\"}","c001":"{\"value\":\"t01\",\"description\":\"{\\\"description\\\":\\\"e\\\",\\\"examples\\\":[]}\"}"}}}}"#
+    );
 }
 
 /// Gemini's `choice` answer (google guide: `choice`, `probabilities`, `confidence`, under the
