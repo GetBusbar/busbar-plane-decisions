@@ -12,6 +12,8 @@ use crate::ir::decision::{
 };
 
 const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
+const MEDIA_URL_HEADER_LIMIT: usize = 256;
+const INLINE_MEDIA_REQUIRED: &str = "remote media is unsupported; supply an inline base64 data URL";
 
 /// Why a request for another model is not encoded: the dialect's requests are for [`super::MODEL`].
 const MODEL_REQUIRED: &str = "Gemini Decisions requires upstream model gemini-decision-1";
@@ -218,14 +220,51 @@ fn media_string(raw: &[u8]) -> Option<Cow<'_, str>> {
     }
 }
 
+/// Decode a bounded escaped URL header while borrowing the payload from the validated JSON span.
+fn escaped_media_url_parts(raw: &[u8]) -> Option<(String, &str)> {
+    let [b'"', content @ .., b'"'] = raw else {
+        return None;
+    };
+    let comma = content
+        .iter()
+        .take(MEDIA_URL_HEADER_LIMIT + 1)
+        .position(|&byte| byte == b',')?;
+    let header = &content[..comma];
+    if !header.contains(&b'\\') {
+        return None;
+    }
+    let data = &content[comma + 1..];
+    if data.contains(&b'\\') {
+        return None;
+    }
+    let mut quoted = [b'"'; MEDIA_URL_HEADER_LIMIT + 2];
+    quoted[1..comma + 1].copy_from_slice(header);
+    let header = sonic_rs::from_slice::<String>(&quoted[..comma + 2]).ok()?;
+    // An escaped comma earlier in the header belongs to the whole-string decoding path.
+    if header.contains(',') {
+        return None;
+    }
+    Some((header, core::str::from_utf8(data).ok()?))
+}
+
 fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -> Result<()> {
     if raw.first() == Some(&b'"') {
-        let url = media_string(raw).ok_or("invalid media data URL")?;
-        let (header, data) = url
+        let decoded;
+        let (header, data) = match escaped_media_url_parts(raw) {
+            Some((header, data)) => {
+                decoded = Cow::Owned(header);
+                (decoded.as_ref(), data)
+            }
+            None => {
+                decoded = media_string(raw).ok_or("invalid media data URL")?;
+                decoded.split_once(',').ok_or(INLINE_MEDIA_REQUIRED)?
+            }
+        };
+        let header = header
             .split_at_checked("data:".len())
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("data:"))
-            .and_then(|(_, value)| value.split_once(','))
-            .ok_or("remote media is unsupported; supply an inline base64 data URL")?;
+            .map(|(_, header)| header)
+            .ok_or(INLINE_MEDIA_REQUIRED)?;
         let (mime, _) = header
             .split_once(';')
             .filter(|(_, marker)| marker.eq_ignore_ascii_case("base64"))
@@ -348,4 +387,19 @@ pub(crate) fn refusal(status: u16, text: &str, put: doc::Put<'_>) {
     put(br#", "code":"decision_request_refused","message":"#);
     doc::put_string(text, &mut *put);
     put(br#", "param":null}}"#);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escaped_media_url_parts;
+
+    #[test]
+    fn escaped_media_url_header_borrows_literal_payload() {
+        let prefix = br#""\u0064ata:Image\/PNG;BASE64,"#;
+        let raw = br#""\u0064ata:Image\/PNG;BASE64,/w==""#;
+        let (header, data) = escaped_media_url_parts(raw).unwrap();
+        assert_eq!(header, "data:Image/PNG;BASE64");
+        assert_eq!(data, "/w==");
+        assert_eq!(data.as_ptr(), raw[prefix.len()..].as_ptr());
+    }
 }
