@@ -2660,6 +2660,48 @@ fn vendor_spec_openai_a_429_relays_with_its_retry_after() {
     assert!(unit.answered.usage.is_empty(), "a refusal bills nothing");
 }
 
+/// A native 405 carries every Allow field line verbatim in value and order.
+#[test]
+fn vendor_spec_openai_a_405_relays_each_allow_field_line() {
+    let error = br#"{"error":{"message":"Method Not Allowed"}}"#;
+    let fields: &[(&str, &[u8])] = &[
+        ("Allow", b"GET, HEAD"),
+        ("x-provider-detail", b"internal"),
+        ("allow", b""),
+        ("ALLOW", b"POST"),
+    ];
+    for (status, fields, expected) in [
+        (
+            405,
+            fields,
+            &[&b"GET, HEAD"[..], &b""[..], &b"POST"[..]][..],
+        ),
+        (405, &[][..], &[][..]),
+        (400, fields, &[][..]),
+    ] {
+        let (units, _) = openai_units(
+            openai_published_request(),
+            &openai_member(OPENAI_MODEL, ""),
+            status,
+            fields,
+            &[error.as_slice()],
+            5,
+        );
+        let answer = &units[0].answered;
+        assert_eq!(answer.status.map(u32::from), Some(status));
+        assert_eq!(answer.body, error);
+        let allow: Vec<_> = answer
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("allow"))
+            .map(|(_, value)| value.as_slice())
+            .collect();
+        assert_eq!(allow, expected);
+        assert_eq!(answer.headers.len(), expected.len() + 1);
+        assert!(answer.json_typed());
+    }
+}
+
 /// A far end's 400 `ErrorResponse` is relayed whole and bills nothing.
 #[test]
 fn vendor_spec_openai_a_400_error_response_relays_whole_and_bills_nothing() {

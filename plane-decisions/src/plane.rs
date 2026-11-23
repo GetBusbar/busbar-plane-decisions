@@ -720,6 +720,18 @@ impl Decisions {
                         out.put_pair(rtag::PAIR, crate::codec::FIELD_RETRY_AFTER, wait)?;
                     }
                 }
+                // Keep every Allow field line of a native 405, including empty values.
+                if head.status == 405 {
+                    for record in Records::new(bytes) {
+                        let record = record?;
+                        if record.tag == rtag::PAIR {
+                            let (name, value) = record.pair()?;
+                            if name.eq_ignore_ascii_case("allow") {
+                                out.put_pair(rtag::PAIR, "allow", value)?;
+                            }
+                        }
+                    }
+                }
             }
             return Ok(());
         }
