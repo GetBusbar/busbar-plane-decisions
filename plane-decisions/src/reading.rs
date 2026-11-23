@@ -284,7 +284,7 @@ impl FarEndReading {
             Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
                 members[i] = if self.usage().native {
-                    crate::codec::gemini::token(raw).map_or(Member::Unreadable, Member::Integer)
+                    crate::ir::decision::token(raw).map_or(Member::Unreadable, Member::Integer)
                 } else if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
