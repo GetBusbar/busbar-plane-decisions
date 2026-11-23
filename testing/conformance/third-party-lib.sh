@@ -34,7 +34,8 @@ tp_cleanup() {
   local c p
   for c in $TP_CONTAINERS; do docker rm -f "$c" > /dev/null 2>&1 || true; done
   for p in $TP_PIDS; do kill "$p" 2> /dev/null || true; done
-  rm -f "$TP_W"/engine-*/signing.key "$TP_W"/engine-*/operator-token "$TP_W"/nginx-*.conf
+  rm -f "$TP_W"/engine-*/signing.key "$TP_W"/engine-*/.signing-key.??????.key \
+    "$TP_W"/engine-*/operator-token "$TP_W"/nginx-*.conf
 }
 
 tp_stage_git() { # tp_stage_git <dir> <url> <commit>: the pinned revision, unmodified
@@ -68,9 +69,16 @@ tp_engine() { # tp_engine <name> <data port> <admin port> <providers.yaml text> 
   local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data"
   mkdir -p "$w"
   while [ $# -gt 0 ]; do envs+=(-e "$2"); shift 2; done
-  docker run --rm -u "$(id -u):$(id -g)" -v "$BUSBAR_BIN:/busbar:ro" "$TP_ENGINE_IMAGE" /busbar --generate-signing-key > "$w/signing.key" 2> /dev/null
-  chmod 600 "$w/signing.key"
-  [ -s "$w/signing.key" ] || tp_die "the binary generated no signing key"
+  (
+    umask 077
+    # mktemp requests mode 0600 even with a default ACL. The CI artifact scrub matches *.key.
+    signing_key_tmp=$(mktemp --suffix=.key -- "$w/.signing-key.XXXXXX") || tp_die "could not create a private signing key file"
+    trap 'rm -f -- "$signing_key_tmp"' EXIT
+    docker run --rm -u "$(id -u):$(id -g)" -v "$BUSBAR_BIN:/busbar:ro" "$TP_ENGINE_IMAGE" \
+      /busbar --generate-signing-key > "$signing_key_tmp" 2> /dev/null || tp_die "could not generate a signing key"
+    [ -s "$signing_key_tmp" ] || tp_die "the binary generated no signing key"
+    mv -fT -- "$signing_key_tmp" "$w/signing.key" || tp_die "could not install the signing key"
+  ) || return 1
   TP_ADMIN_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
   ( umask 077; printf '%s' "$TP_ADMIN_TOKEN" > "$w/operator-token" )
   asha=$(printf '%s' "$TP_ADMIN_TOKEN" | sha256sum | cut -c1-64)
