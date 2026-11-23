@@ -1724,7 +1724,7 @@ fn the_plane_never_searches_a_body_it_already_read() {
     let walks = get(&VALIDITY_WALKS);
     let finds = get(&MODEL_FINDS);
     for body in [br#"{"model":"before"}"#.as_slice(), br#"{"model":"after"}"#] {
-        let facts = crate::dialect::read_facts(tail::DIALECT_OPENAI, body);
+        let facts = crate::dialect::read_facts(crate::dialect::DIALECT_OPENAI, body);
         let (named, at) = facts.model.expect("readable body").expect("named model");
         for _ in 0..2 {
             let mut sent = Vec::new();
