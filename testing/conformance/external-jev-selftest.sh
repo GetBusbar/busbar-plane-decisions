@@ -95,6 +95,15 @@ untouched="$scratch/untouched"
 mkdir -p "$untouched/decisions-jev"
 printf '%s\n' "previous registered verdict" > "$untouched/verdict.json"
 printf '%s\n' "previous product verdict" > "$untouched/decisions-jev/verdict.json"
+# Another caller owns the evidence directory before the wrapper starts.
+(
+  exec 8<"$untouched"
+  python3 -I -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)'
+  CONFORMANCE_OUT="$untouched" expect_refusal
+)
+[ "$(cat "$untouched/verdict.json")" = "previous registered verdict" ]
+[ "$(cat "$untouched/decisions-jev/verdict.json")" = "previous product verdict" ]
+
 ln -s -- "$untouched" "$scratch/linked-output"
 CONFORMANCE_OUT="$scratch/linked-output/.//" expect_refusal
 [ "$(cat "$untouched/verdict.json")" = "previous registered verdict" ]

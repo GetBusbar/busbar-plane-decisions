@@ -425,8 +425,8 @@ fn cut_attempt_usage_is_emitted_before_the_next_attempt_resets_buffers() {
     let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
     let port = host.open_plane("gemini-retry", b"{}").unwrap();
     let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
-    let mut input_counts = Vec::new();
     for attempt in [1, 2] {
+        let mut usage = Vec::new();
         let mut candidate = target();
         candidate.attempt = attempt;
         port.upstream(&mut session, &candidate, &mut |_| {})
@@ -466,19 +466,26 @@ fn cut_attempt_usage_is_emitted_before_the_next_attempt_resets_buffers() {
             &[],
             &mut |out| {
                 if let PlaneOut::Usage {
-                    class: "input_tokens",
+                    class,
                     amount,
-                    ..
+                    scale,
+                    source,
                 } = out
                 {
-                    input_counts.push(amount);
+                    usage.push((class.to_owned(), amount, scale, source));
                 }
             },
         )
         .unwrap();
-        assert_eq!(input_counts.len(), attempt as usize);
+        let input = if attempt == 1 { 17 } else { 31 };
+        assert_eq!(
+            usage,
+            [
+                ("input_tokens".to_owned(), input, 0, p::SRC_REPORTED),
+                ("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED),
+            ]
+        );
     }
-    assert_eq!(input_counts, [17, 31]);
     port.end(session, &mut |_| panic!("no third debit"))
         .unwrap();
 }
