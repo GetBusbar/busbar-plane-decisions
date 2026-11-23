@@ -100,7 +100,7 @@ fn inline_media_preserves_content_order_then_audio_then_video() {
 #[test]
 fn unsupported_and_ambiguous_requests_are_refused_before_encoding() {
     for body in [
-        br#"{"model":"a","model":"b","input":"x","questions":[]}"#.as_slice(),
+        br#"{"model":"a","model":"b","input":"x","questions":[{"type":"predicate","instructions":"x"}]}"#.as_slice(),
         br#"{"model":"a","input":"x","questions":[]}"#,
         br#"{"model":"a","input":"x","stream":true,"questions":[{"type":"predicate","instructions":"x"}]}"#,
         br#"{"model":"a","input":"x","questions":[{"type":"box","instructions":"x"}]}"#,

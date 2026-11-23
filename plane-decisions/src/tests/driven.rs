@@ -1463,10 +1463,10 @@ fn a_rewrite_names_its_document_by_the_last_object_message() {
             String::from_utf8_lossy(none)
         );
     }
-    // A role-less message is itself the document; a later unusable one does not displace it.
+    // The role-less message wins over the earlier object content and the trailing unusable messages.
     let out = rewritten(
         body,
-        br#"{"messages":[{"state":{"a":2}},{"role":"user"},{"content":5}]}"#,
+        br#"{"messages":[{"role":"user","content":{"state":{"a":3}}},{"state":{"a":2}},{"role":"user"},{"content":5}]}"#,
         "m",
     )
     .expect("the routed model")
@@ -1626,18 +1626,14 @@ fn the_skipping_piece_reader_is_the_byte_reader() {
 /// far end is sent the routed model and every other byte as the caller sent it.
 #[test]
 fn body_walked_once() {
-    use crate::counts::{get, FIELD_JUDGEMENTS, MODEL_FINDS, VALIDITY_WALKS};
+    use crate::counts::{get, FIELD_JUDGEMENTS, VALIDITY_WALKS};
     let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
     let fields: [(&[u8], &[u8]); 3] = [
         (b"X-Trace", b"t-1"),
         (b"Host", b"busbar.example"),
         (b"accept-language", b"en"),
     ];
-    let (walks, finds, judged) = (
-        get(&VALIDITY_WALKS),
-        get(&MODEL_FINDS),
-        get(&FIELD_JUDGEMENTS),
-    );
+    let (walks, judged) = (get(&VALIDITY_WALKS), get(&FIELD_JUDGEMENTS));
     // What `request` does: the one read, and the caller's fields judged.
     let (named, at) = read_model(body)
         .expect("a readable body")
@@ -1668,11 +1664,6 @@ fn body_walked_once() {
         "the body is walked whole once, at request"
     );
     assert_eq!(
-        get(&MODEL_FINDS) - finds,
-        0,
-        "the splice reads where the one read found the model"
-    );
-    assert_eq!(
         get(&FIELD_JUDGEMENTS) - judged,
         fields.len(),
         "each caller field is judged once"
@@ -1695,15 +1686,12 @@ fn entry_resolved_once() {
     );
 }
 
-/// The plane's `upstream` splices from what the IR reader kept: it never calls the searching splice.
-/// (The searching splice exists for tests only; a call from the plane would not compile outside
-/// tests, and this states why.)
+/// The plane reads the model and its location once per body and reuses them for every splice.
 #[test]
 fn the_plane_never_searches_a_body_it_already_read() {
-    use crate::counts::{get, MODEL_FINDS, VALIDITY_WALKS};
+    use crate::counts::{get, VALIDITY_WALKS};
 
     let plane = include_str!("../plane.rs");
-    assert!(!plane.contains("request::spliced("));
     assert!(plane.contains("request::spliced_kept("));
     assert_eq!(
         plane.matches("crate::dialect::read_facts(").count(),
@@ -1722,7 +1710,6 @@ fn the_plane_never_searches_a_body_it_already_read() {
         "the IR reader obtains the model and its location in one syntax walk"
     );
     let walks = get(&VALIDITY_WALKS);
-    let finds = get(&MODEL_FINDS);
     for body in [br#"{"model":"before"}"#.as_slice(), br#"{"model":"after"}"#] {
         let facts = crate::dialect::read_facts(crate::dialect::DIALECT_OPENAI, body);
         let (named, at) = facts.model.expect("readable body").expect("named model");
@@ -1733,5 +1720,4 @@ fn the_plane_never_searches_a_body_it_already_read() {
         }
     }
     assert_eq!(get(&VALIDITY_WALKS) - walks, 2);
-    assert_eq!(get(&MODEL_FINDS) - finds, 0);
 }

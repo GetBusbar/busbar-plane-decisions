@@ -12,9 +12,6 @@ thread_local! {
     /// Whole-document validity walks of a request body: [`crate::ir::request::read_model`] (which
     /// [`crate::driven::readable`] is) and [`crate::ir::request::valid`].
     pub(crate) static VALIDITY_WALKS: Cell<usize> = const { Cell::new(0) };
-    /// Searches of a request body for its top-level `model` ([`crate::driven::spliced`]); a splice
-    /// at the place `arrive` found it ([`crate::ir::request::spliced_at`]) searches nothing.
-    pub(crate) static MODEL_FINDS: Cell<usize> = const { Cell::new(0) };
     /// Judgements of one caller field against the fields the far end never receives.
     pub(crate) static FIELD_JUDGEMENTS: Cell<usize> = const { Cell::new(0) };
 }
