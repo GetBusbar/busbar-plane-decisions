@@ -24,7 +24,7 @@ use busbar_plugin_abi::plane as p;
 use busbar_plugin_test::spec::{self, Expect, MessageKind, Mode, Table};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
-use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
+use sonic_rs::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value};
 
 /// The plane's caller routes, as the table names them: the caller, its route id and path
 /// (`dialect::ROUTES`), and the table's operation. A route the plane adds fails
@@ -44,6 +44,7 @@ const METHOD_POST: u32 = 1 << 2;
 const MODEL_LISTINGS: &[(u32, &str)] = &[(5, "/busbar/decisions/v1/models"), (6, "/v1/models")];
 
 const TYPESAFE_OPENAPI: &[u8] = include_bytes!("vendor_spec/typesafe-openapi.json");
+const NANOJEV_SCHEMA: &[u8] = include_bytes!("vendor_spec/xdialect/nanojev.schema.json");
 
 /// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.model`).
 fn member_model(dialect: &str) -> String {
@@ -170,7 +171,56 @@ fn every_caller_has_a_row_for_every_declared_dialect() {
     }
 }
 
-/// A scripted Jev answer uses the schema published for its HTTP status on POST /v1/systemone.
+fn check_caller_request(table: &Table, caller: &str, op: &str, body: &Value) -> Result<(), String> {
+    table.shapes.check(caller, op, MessageKind::Request, body)?;
+    if caller == "nanojev" && body.get("model").is_some() {
+        // The Busbar shape validates the routing model. The remaining body is a NanoJev request.
+        let mut native = body.clone();
+        native
+            .as_object_mut()
+            .expect("a request with a routing model is an object")
+            .remove(&"model");
+        let shape = spec::schema("nanojev.schema.json", NANOJEV_SCHEMA, "#/$defs/Request")
+            .map_err(|why| why.to_string())?;
+        shape
+            .check(&native)
+            .map_err(|why| format!("NanoJev request without the routing model: {why}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn nanojev_routed_requests_preserve_the_vendor_request_shape() {
+    let table = table();
+    let caller = expanded(
+        &table.cases["nanojev-routed"].caller["nanojev"],
+        "nanojev",
+        "jev",
+    );
+    let body = &caller["whole"]["body"];
+    check_caller_request(&table, "nanojev", "decide", body)
+        .expect("the pinned routed fixture conforms");
+
+    for (member, invalid) in [
+        ("id", Value::from(" ")),
+        ("state", Value::new_null()),
+        ("questions", sonic_rs::json!({})),
+        (
+            "questions",
+            sonic_rs::json!({"billing": {"type": "choice", "instructions": "Choose a label"}}),
+        ),
+    ] {
+        let mut body = body.clone();
+        body["states"][0][member] = invalid;
+        assert!(
+            check_caller_request(&table, "nanojev", "decide", &body).is_err(),
+            "the routed request accepted an invalid state {member}: {body:?}"
+        );
+    }
+}
+
+/// Scripted answers match the operation's registered shapes and, for Jev and NanoJev, the
+/// endpoint's schema for their HTTP status.
 fn check_scripted_answer(
     table: &Table,
     upstream: &str,
@@ -179,23 +229,45 @@ fn check_scripted_answer(
 ) -> Result<(), String> {
     let null = Value::new_null();
     let body = answer.get("body").unwrap_or(&null);
-    if upstream == "jev" {
-        // The pair-table runner defaults a missing or unreadable status to 200.
-        let status = answer
-            .get("status")
-            .and_then(|value| value.as_u64())
-            .and_then(|status| u16::try_from(status).ok())
-            .unwrap_or(200);
-        let pointer = format!(
-            "#/paths/~1v1~1systemone/post/responses/{status}/content/application~1json/schema"
-        );
-        let shape = spec::schema("typesafe-openapi.json", TYPESAFE_OPENAPI, &pointer)
-            .map_err(|why| why.to_string())?;
-        return shape
-            .check(body)
-            .map_err(|why| format!("Jev HTTP {status}: {why}"));
+    table
+        .shapes
+        .check(upstream, op, MessageKind::Answer, body)?;
+    // The pair-table runner defaults a missing or unreadable status to 200.
+    let status = answer
+        .get("status")
+        .and_then(|value| value.as_u64())
+        .and_then(|status| u16::try_from(status).ok())
+        .unwrap_or(200);
+    match upstream {
+        "jev" => {
+            let pointer = format!(
+                "#/paths/~1v1~1systemone/post/responses/{status}/content/application~1json/schema"
+            );
+            let shape = spec::schema("typesafe-openapi.json", TYPESAFE_OPENAPI, &pointer)
+                .map_err(|why| why.to_string())?;
+            shape
+                .check(body)
+                .map_err(|why| format!("Jev HTTP {status}: {why}"))
+        }
+        "nanojev" => {
+            // nanojev-serve_decisions.txt, Handler.do_POST on /api/evaluate.
+            let pointer = match status {
+                200 => "#/$defs/Answer",
+                400 | 500 => "#/$defs/Error",
+                _ => {
+                    return Err(format!(
+                        "NanoJev /api/evaluate does not return HTTP {status}"
+                    ))
+                }
+            };
+            let shape = spec::schema("nanojev.schema.json", NANOJEV_SCHEMA, pointer)
+                .map_err(|why| why.to_string())?;
+            shape
+                .check(body)
+                .map_err(|why| format!("NanoJev HTTP {status}: {why}"))
+        }
+        _ => Ok(()),
     }
-    table.shapes.check(upstream, op, MessageKind::Answer, body)
 }
 
 #[test]
@@ -220,6 +292,48 @@ fn jev_scripted_answers_match_the_schema_for_their_status() {
 }
 
 #[test]
+fn nanojev_scripted_answers_match_the_schema_for_their_status() {
+    let table = table();
+    for (case, op, success) in [
+        ("nanojev-predicate", "decide", true),
+        ("nanojev-error", "decide", false),
+        ("classify-nanojev", "classify", true),
+    ] {
+        let answer = &table.cases[case].upstream["nanojev"]["whole"]["answer"];
+        check_scripted_answer(&table, "nanojev", op, answer).expect("the pinned fixture conforms");
+        for (status, conforms) in [
+            (200_u64, success),
+            (400, !success),
+            (500, !success),
+            (404, false),
+        ] {
+            let mut answer = answer.clone();
+            answer["status"] = Value::from(status);
+            let result = check_scripted_answer(&table, "nanojev", op, &answer);
+            assert_eq!(
+                result.is_ok(),
+                conforms,
+                "{case} at NanoJev HTTP {status}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn classification_scripts_require_a_registered_answer_shape() {
+    let table = table();
+    for (upstream, case) in [("jev", "jev-error"), ("nanojev", "nanojev-error")] {
+        let answer = &table.cases[case].upstream[upstream]["whole"]["answer"];
+        check_scripted_answer(&table, upstream, "decide", answer)
+            .expect("the vendor error is a valid scripted decide answer");
+        assert!(
+            check_scripted_answer(&table, upstream, "classify", answer).is_err(),
+            "{upstream}: the classify operation registers only a success answer"
+        );
+    }
+}
+
+#[test]
 fn every_spelling_is_its_dialects_documented_message() {
     let table = table();
     let mut faults = Vec::new();
@@ -234,11 +348,7 @@ fn every_spelling_is_its_dialects_documented_message() {
         let caller = expanded(&case.caller[&cell.caller], &cell.caller, &cell.upstream);
         match caller.get("whole").and_then(|w| w.get("body")) {
             Some(body) => {
-                if let Err(why) =
-                    table
-                        .shapes
-                        .check(&cell.caller, &cell.op, MessageKind::Request, body)
-                {
+                if let Err(why) = check_caller_request(&table, &cell.caller, &cell.op, body) {
                     faults.push(format!("{at}: the caller's request: {why}"));
                 }
             }
