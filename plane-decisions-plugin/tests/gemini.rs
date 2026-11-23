@@ -142,29 +142,93 @@ fn gemini_native_exchange_is_bounded_and_settles_only_reported_tokens() {
 fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_after() {
     let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
     let port = host.open_plane("gemini-errors", b"{}").unwrap();
-    for (upstream_status, upstream_body, expected, paid) in [
-        (200, br#"{"answers":{},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#.as_slice(), 502, true),
-        (429, br#"{"error": {"code":"rate_limited","message":"retry later"}}"#, 429, false),
-        (429, br#"{"error":"retry later"}"#, 502, false),
-        (200, br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}"#, 502, false),
-    ] {
-        let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
-        port.upstream(&mut session, &target(), &mut |_| {}).unwrap();
+    let reported = [
+        ("input_tokens".to_owned(), 31, 0, p::SRC_REPORTED),
+        ("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED),
+    ];
+    let cases = [
+        (
+            200,
+            br#"{"answers":{},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#.as_slice(),
+            502,
+            reported.as_slice(),
+        ),
+        (
+            429,
+            br#"{"error": {"code":"rate_limited","message":"retry later"}}"#,
+            429,
+            &[],
+        ),
+        (429, br#"{"error":"retry later"}"#, 502, &[]),
+        (
+            200,
+            br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}"#,
+            502,
+            &[],
+        ),
+    ];
+    for (upstream_status, upstream_body, expected, expected_usage) in cases {
+        let mut usage = Vec::new();
+        let mut collect_usage = |out: PlaneOut<'_>| {
+            if let PlaneOut::Usage {
+                class,
+                amount,
+                scale,
+                source,
+            } = out
+            {
+                usage.push((class.to_owned(), amount, scale, source));
+            }
+        };
+        let mut session = port.request(&request(), INPUT, &mut collect_usage).unwrap();
+        port.upstream(&mut session, &target(), &mut collect_usage)
+            .unwrap();
         let mut head = Reply::new();
-        head.put_pod(tag::H_STATUS, &U32Rec { value: upstream_status, _r: 0 }).unwrap();
+        head.put_pod(
+            tag::H_STATUS,
+            &U32Rec {
+                value: upstream_status,
+                _r: 0,
+            },
+        )
+        .unwrap();
         head.put_pair(tag::PAIR, "retry-after", b"7").unwrap();
-        port.piece(&mut session, p::FROM_UPSTREAM, 0, p::P_HEAD, head.as_bytes(), &mut |_| {}).unwrap();
-        port.piece(&mut session, p::FROM_UPSTREAM, 0, p::P_BODY, upstream_body, &mut |_| {}).unwrap();
-        let (mut status, mut body, mut input, mut retry) = (None, Vec::new(), None, None);
-        port.piece(&mut session, p::FROM_UPSTREAM, 0, p::P_END, &[], &mut |out| match out {
-            PlaneOut::Respond {status: value} => status = Some(value),
-            PlaneOut::Body(value) => body.extend_from_slice(value),
-            PlaneOut::Usage {class: "input_tokens", amount, ..} => input = Some(amount),
-            PlaneOut::Header("retry-after", value) => retry = Some(value.to_vec()),
-            _ => {}
-        }).unwrap();
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_HEAD,
+            head.as_bytes(),
+            &mut collect_usage,
+        )
+        .unwrap();
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_BODY,
+            upstream_body,
+            &mut collect_usage,
+        )
+        .unwrap();
+        let (mut status, mut body, mut retry) = (None, Vec::new(), None);
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_END,
+            &[],
+            &mut |out| match out {
+                PlaneOut::Respond { status: value } => status = Some(value),
+                PlaneOut::Body(value) => body.extend_from_slice(value),
+                PlaneOut::Header("retry-after", value) => retry = Some(value.to_vec()),
+                out => collect_usage(out),
+            },
+        )
+        .unwrap();
+        port.end(session, &mut collect_usage).unwrap();
         assert_eq!(status, Some(expected));
-        assert_eq!(input, paid.then_some(31));
+        assert_eq!(usage.as_slice(), expected_usage);
         match (upstream_status, expected) {
             (429, 429) => {
                 assert_eq!(body, upstream_body);
@@ -180,7 +244,6 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
             }
             _ => {}
         }
-        port.end(session, &mut |_| {}).unwrap();
     }
 }
 

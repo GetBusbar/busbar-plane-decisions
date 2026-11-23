@@ -322,20 +322,22 @@ fn the_plane_declines_exactly_the_refused_rows() {
             .map(|b| sonic_rs::to_vec(b).expect("a body serializes"))
             .unwrap_or_default();
         let mut answered = false;
-        let mut session = match port.request(&plane_in(*route, *path), &body, &mut |out| {
-            if matches!(out, PlaneOut::Respond { .. }) {
-                answered = true;
-            }
-        }) {
-            Ok(session) => session,
-            Err(error) => {
-                faults.push(format!(
-                    "cells.tsv:{}: the request failed: {error:?}",
-                    cell.line
-                ));
-                continue;
-            }
-        };
+        let mut billed = false;
+        let mut session =
+            match port.request(&plane_in(*route, *path), &body, &mut |out| match out {
+                PlaneOut::Respond { .. } => answered = true,
+                PlaneOut::Usage { .. } => billed = true,
+                _ => {}
+            }) {
+                Ok(session) => session,
+                Err(error) => {
+                    faults.push(format!(
+                        "cells.tsv:{}: the request failed: {error:?}",
+                        cell.line
+                    ));
+                    continue;
+                }
+            };
         if answered {
             faults.push(format!(
                 "cells.tsv:{} ({}): the plane answered the caller before any attempt",
@@ -358,10 +360,10 @@ fn the_plane_declines_exactly_the_refused_rows() {
             admission: &[],
         };
         let mut declined = false;
-        if let Err(error) = port.upstream(&mut session, &target, &mut |out| {
-            if let PlaneOut::Attempt { verdict, .. } = out {
-                declined |= verdict == p::ATT_DECLINE;
-            }
+        if let Err(error) = port.upstream(&mut session, &target, &mut |out| match out {
+            PlaneOut::Attempt { verdict, .. } => declined |= verdict == p::ATT_DECLINE,
+            PlaneOut::Usage { .. } => billed = true,
+            _ => {}
         }) {
             faults.push(format!(
                 "cells.tsv:{}: the attempt failed: {error:?}",
@@ -392,6 +394,7 @@ fn the_plane_declines_exactly_the_refused_rows() {
                 &mut |out| match out {
                     PlaneOut::Respond { status: s } => status = Some(s),
                     PlaneOut::Body(bytes) => answer.extend_from_slice(bytes),
+                    PlaneOut::Usage { .. } => billed = true,
                     _ => {}
                 },
             ) {
@@ -401,24 +404,46 @@ fn the_plane_declines_exactly_the_refused_rows() {
                 ));
             }
             let said: Option<Value> = sonic_rs::from_slice(&answer).ok();
-            let words = caller
-                .get("error")
-                .and_then(|e| e.get("words"))
-                .and_then(|w| w.as_str())
-                .and_then(|pointer| said.as_ref().and_then(|said| at(said, pointer)))
-                .and_then(|w| w.as_str());
-            if status != Some(refusal.status) || words != Some(refusal.words.as_str()) {
+            let error = caller.get("error");
+            let field = |name| {
+                error
+                    .and_then(|e| e.get(name))
+                    .and_then(|w| w.as_str())
+                    .and_then(|pointer| said.as_ref().and_then(|said| at(said, pointer)))
+            };
+            let kind = field("kind");
+            let kind_matches = if refusal.kind == "-" {
+                kind.is_none()
+            } else {
+                kind.and_then(|value| value.as_str()) == Some(refusal.kind.as_str())
+            };
+            let words = field("words").and_then(|value| value.as_str());
+            if status != Some(refusal.status)
+                || !kind_matches
+                || words != Some(refusal.words.as_str())
+            {
                 faults.push(format!(
-                    "cells.tsv:{} ({}): the table says {} {:?}, the plane answered {status:?} {}",
+                    "cells.tsv:{} ({}): the table says {} {} {:?}, the plane answered {status:?} {}",
                     cell.line,
                     cell.label(),
                     refusal.status,
+                    refusal.kind,
                     refusal.words,
                     String::from_utf8_lossy(&answer)
                 ));
             }
         }
-        port.end(session, &mut |_| {}).ok();
+        port.end(session, &mut |out| {
+            billed |= matches!(out, PlaneOut::Usage { .. });
+        })
+        .ok();
+        if refused && billed {
+            faults.push(format!(
+                "cells.tsv:{} ({}): the plane billed a refused request",
+                cell.line,
+                cell.label()
+            ));
+        }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
