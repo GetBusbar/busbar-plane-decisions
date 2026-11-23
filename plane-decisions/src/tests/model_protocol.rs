@@ -46,7 +46,10 @@ fn documented_fragment_opens_a_model_that_names_a_provider_and_no_protocol() {
     let text = fragment();
     let models = stanza(stanza(text.lines(), "decisions:"), "  models:");
     let model: Vec<_> = stanza(models, "    classifier:").collect();
-    assert!(model.contains(&"      provider: decision-service"), "{text}");
+    assert!(
+        model.contains(&"      provider: decision-service"),
+        "{text}"
+    );
     assert!(
         !model.iter().any(|line| line.starts_with("      protocol:")),
         "a model that names provider: states no protocol; the provider entry states it:\n{text}"
