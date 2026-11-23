@@ -7,8 +7,8 @@
 pub(crate) struct Usage {
     pub(crate) parent: &'static [u8],
     pub(crate) counted: &'static [(&'static [u8], &'static str)],
-    /// The decision count is required: a success with none bills the plane's floor and raises
-    /// 5029 (the reading's unreadable usage).
+    /// For legacy usage, this flag makes a missing decision count raise a usage diagnostic.
+    /// A success without a count still bills the one-decision floor.
     pub(crate) required: bool,
     /// The native-token rule: only the input and output tokens bill, each only as an exact
     /// non-negative integer; no decision count, no request fee and no floor. The first count (the

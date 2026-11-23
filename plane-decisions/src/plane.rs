@@ -228,10 +228,10 @@ const PRESENT_HEADER: &str = "header";
 /// Where this plane's members sit in its `decisions:` block (D_UPSTREAM_PATH).
 const MEMBER_PATH: &str = "/models/*";
 
-/// The provider keys this plane owns in a `providers:` entry (D_PROVIDER_SCHEMA): none. An attempt
-/// reads only core's projection (`Target.dialect`, `.model`, `.base_path`), so the closed empty
-/// object admits an entry of core's keys alone. Stating it is what makes core build this image a
-/// provider catalog, linked or dropped in alike.
+/// The closed empty provider schema declares that the plane owns no extra provider keys.
+/// Core owns `protocol` and resolves the model's override or the provider's protocol into
+/// `Target.dialect`. This schema registers the plane with core's provider catalog in both linked
+/// and dropped-in builds.
 const PROVIDER_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{}}"#;
 
 /// `CALLER_HOLDER` of the frozen interface names: a credential holder, verified by core. A decision is

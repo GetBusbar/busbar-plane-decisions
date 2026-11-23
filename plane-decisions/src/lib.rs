@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The **decisions plane** (`module: decisions`, kind `plane`) on the MIN-3 plugin interface: a request
-//! routed by its model to a decision provider: legacy `jev`/`nanojev` relays and the opt-in
-//! `gemini-decisions` inline compatibility adapter.
+//! routed by its model to a decision provider. The plane relays `jev`, `nanojev` and
+//! `openai-decisions` requests and translates `POST /v1/decisions` for the opt-in
+//! `gemini-decisions` profile.
 //!
 //! The plane maps the protocol and nothing else. It declares its routes, dialects
 //! and billable classes (no credential: it is the provider's `auth` binding in core); `request` reads the body for its model and answers FORWARD with that model as a
@@ -216,7 +217,7 @@ mod root_term;
 #[path = "tests/session_ceiling.rs"]
 mod session_ceiling;
 
-/// A model that names a provider states no protocol; the plane reads `Target.dialect` alone (PV-8).
+/// Core resolves the model's protocol override or the provider's protocol into `Target.dialect`.
 #[cfg(test)]
 #[path = "tests/model_protocol.rs"]
 mod model_protocol;
