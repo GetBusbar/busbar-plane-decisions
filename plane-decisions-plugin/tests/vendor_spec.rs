@@ -36,9 +36,10 @@
 //! The spec's `multipart/form-data` request (the JSON request as the first part, named `request`,
 //! then each image as its own uniquely named part) is relayed byte for byte (card CF-DECMULTI).
 //!
-//! Not covered here, and why: the spec's `GET /v1/models` is not this plane's route. Core mounts
-//! one plane per path and `/v1/models` is the model listing core already serves; this plane declares
-//! no route there (D/DECISIONS-LOG.md, cards CF-DEC and CF-DECMULTI).
+//! `GET /v1/models` (the spec's `ModelMetadataList`) is this plane's listing route: core lists the
+//! members the caller's grant reaches and this plane renders them; the rendered listing is checked
+//! against the pinned `ModelMetadataList` (card CM-15; the path is shared with the LLM plane's listing
+//! and arbitrated by core; the same listing is also served at `/busbar/decisions/v1/models`).
 
 use busbar_plugin_abi::{
     plane as p,
@@ -2713,5 +2714,96 @@ fn vendor_spec_openai_a_dropped_in_image_states_its_provider_schema() {
     let words: Vec<&str> = described.paths(p::tag::D_DIALECT).collect();
     for word in ["jev", "nanojev", "gemini-decisions", OPENAI_DIALECT] {
         assert!(words.contains(&word), "{word} is declared: {words:?}");
+    }
+}
+
+/// The plane's listing route id at TypeSafe's `/v1/models`.
+const R_MODELS: u32 = 6;
+
+/// `GET /v1/models`: the spec answers it `ModelMetadataList`, and the listing this plane renders over
+/// the members core lists for the caller is an instance of it, the spec's own example included.
+#[test]
+fn vendor_spec_jev_models_listing_is_the_published_model_metadata_list() {
+    let spec = spec();
+    assert_eq!(
+        at(
+            &spec,
+            &[
+                "paths",
+                "/v1/models",
+                "get",
+                "responses",
+                "200",
+                "content",
+                "application/json",
+                "schema",
+                "$ref"
+            ]
+        )
+        .as_str(),
+        Some("#/components/schemas/ModelMetadataList"),
+        "the pinned spec answers GET /v1/models with ModelMetadataList"
+    );
+    let example = &at(
+        named(&spec, "ModelMetadataList"),
+        &["properties", "models", "examples"],
+    )[0];
+    let models = example
+        .as_array()
+        .expect("the spec gives one listing as its example");
+    let mut catalog = String::new();
+    let mut names = Vec::new();
+    for model in models.iter() {
+        let name = model["name"].as_str().expect("an example names its model");
+        if !catalog.is_empty() {
+            catalog.push(',');
+        }
+        catalog.push_str(&format!(
+            "{}:{{\"description\":{},\"release_date\":{}}}",
+            sonic_rs::to_string(name).expect("a name"),
+            sonic_rs::to_string(&model["description"]).expect("a description"),
+            sonic_rs::to_string(&model["release_date"]).expect("a release date"),
+        ));
+        names.push(name.to_owned());
+    }
+    let config = format!("{{\"catalog\":{{{catalog}}}}}");
+    let host = host();
+    let port = host
+        .open_plane("vendor-spec", config.as_bytes())
+        .expect("the plane opens");
+    let mut arg = Reply::new();
+    for name in &names {
+        arg.put_text(p::tag::CAT_MEMBER, name)
+            .expect("a catalog member");
+    }
+    let headers: [Pair<'_>; 0] = [];
+    let listing = PlaneIn {
+        method: "GET",
+        ..request(R_MODELS, "/v1/models", &headers)
+    };
+    let mut answered = Answered::default();
+    port.render(&listing, p::RENDER_CATALOG, arg.as_bytes(), &mut |out| {
+        answered.take(out)
+    })
+    .expect("the listing is rendered");
+    assert_eq!(answered.status, Some(200));
+    assert!(answered.json_typed(), "{:?}", answered.headers);
+    assert_eq!(
+        conforms(&spec, "ModelMetadataList", &answered.body),
+        Ok(()),
+        "{}",
+        String::from_utf8_lossy(&answered.body)
+    );
+    let rendered: Value = sonic_rs::from_slice(&answered.body).expect("JSON");
+    let listed = rendered["models"].as_array().expect("models");
+    assert_eq!(listed.len(), models.len(), "every member core listed");
+    for (listed, given) in listed.iter().zip(models.iter()) {
+        for member in ["name", "description", "release_date"] {
+            assert!(
+                same(&listed[member], &given[member]),
+                "the spec's example `{member}`, rendered from its catalog entry: {}",
+                String::from_utf8_lossy(&answered.body)
+            );
+        }
     }
 }

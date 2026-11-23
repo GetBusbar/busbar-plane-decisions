@@ -37,6 +37,8 @@ The decisions plane gives applications a stable model name for a decision servic
 
 A dialect's endpoint is served only while a configured model uses it. No `decisions:` models means no active decision route.
 
+`GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. The LLM plane lists on the same path, and Busbar picks the listing by what the key may see: when every name the key may see is a decision model it answers in this shape; when the key also reaches LLM pools or models it answers the LLM plane's listing (OpenAI `{"object":"list","data":[...]}`, every visible name). A key granted only decision models therefore reads `ModelMetadataList`. The same jev listing is also served at `GET /busbar/decisions/v1/models` whatever else the key may see.
+
 Which endpoint reaches which model's dialect:
 
 | Endpoint | `jev` model | `nanojev` model | `gemini-decisions` model | `openai-decisions` model |

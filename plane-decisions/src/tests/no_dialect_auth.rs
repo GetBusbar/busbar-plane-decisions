@@ -23,7 +23,7 @@ fn the_admitted_image_states_the_outbound_presentation_of_each_dialect() {
         .map(|row| (row.dialect.to_string(), format!("{:?}", row.present)))
         .collect();
     let mut dialects: Vec<&str> = rows.iter().map(|(dialect, _)| dialect.as_str()).collect();
-    dialects.sort();
+    dialects.sort_unstable();
     assert_eq!(
         dialects,
         ["gemini-decisions", "jev", "nanojev", "openai-decisions"],

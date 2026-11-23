@@ -137,6 +137,7 @@ mod ops;
 )]
 mod plane;
 // busbar:request-path
+mod listing;
 #[cfg_attr(
     not(test),
     deny(
