@@ -37,7 +37,7 @@ The decisions plane gives applications a stable model name for a decision servic
 
 A dialect's endpoint is served only while a configured model uses it. No `decisions:` models means no active decision route.
 
-`GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. The LLM plane lists on the same path, and Busbar picks the listing by what the key may see: when every name the key may see is a decision model it answers in this shape; when the key also reaches LLM pools or models it answers the LLM plane's listing (OpenAI `{"object":"list","data":[...]}`, every visible name). A key granted only decision models therefore reads `ModelMetadataList`. The same jev listing is also served at `GET /busbar/decisions/v1/models` whatever else the key may see.
+`GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. The models plane lists on the same path, and Busbar picks the listing by what the key may see: when every name the key may see is a decision model it answers in this shape; when the key also reaches LLM pools or models it answers the models plane's listing (OpenAI `{"object":"list","data":[...]}`, every visible name). A key granted only decision models therefore reads `ModelMetadataList`. The same jev listing is also served at `GET /busbar/decisions/v1/models` whatever else the key may see.
 
 Which endpoint reaches which model's dialect:
 
@@ -56,6 +56,10 @@ A refused pair is not sent: the model is passed over, and when no model is left 
 - The classify route to a `gemini-decisions` model, for a window with an `assistant` message (Gemini's `input` carries no role): `Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request`; for a model other than `gemini-decision-1`: `Gemini Decisions requires upstream model gemini-decision-1`.
 
 The table every pair is proven against is `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
+
+## Classifying support tickets
+
+Give the triage application a grant for the classifier it calls. The classify route reads the ticket's messages and candidate labels into the decisions plane's intermediate representation. A provider writer renders the supported request and the plane reads back the label and any reported probabilities. For example, a request containing an assistant message cannot cross to Gemini Decisions because its input has no role field. The plane refuses that mapping before dispatch. A decisions backend returns caller-supplied labels and scores and does not advertise content for an output gate.
 
 ## Configure a model
 
