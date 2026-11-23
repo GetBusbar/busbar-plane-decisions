@@ -244,6 +244,8 @@ fn inline_media_preserves_content_order_then_audio_then_video() {
     for replacement in [
         r"\u0064ata:Image\/PNG;BASE64,AA==",
         r"data:image\/png;base64,AA\u003d=",
+        r"data:image/png;base64\u002CAA==",
+        r"data:image/png;base64\u002cAA\u003d=",
     ] {
         let escaped = body.replace("data:image/png;base64,AA==", replacement);
         assert_eq!(encoded(escaped.as_bytes()).unwrap(), wire);

@@ -320,25 +320,31 @@ fn escaped_media_url_parts(raw: &[u8]) -> Option<(String, &str)> {
     let [b'"', content @ .., b'"'] = raw else {
         return None;
     };
-    let comma = content
-        .iter()
-        .take(MEDIA_URL_HEADER_LIMIT + 1)
-        .position(|&byte| byte == b',')?;
-    let header = &content[..comma];
-    if !header.contains(&b'\\') {
+    let mut header_len = 0;
+    let separator_len = loop {
+        if header_len > MEDIA_URL_HEADER_LIMIT {
+            return None;
+        }
+        match content.get(header_len..)? {
+            [b',', ..] => break 1,
+            [b'\\', b'u', b'0', b'0', b'2', b'c' | b'C', ..] => break 6,
+            [b'\\', b'u', ..] => header_len += 6,
+            [b'\\', ..] => header_len += 2,
+            [_, ..] => header_len += 1,
+            [] => return None,
+        }
+    };
+    let header = &content[..header_len];
+    if separator_len == 1 && !header.contains(&b'\\') {
         return None;
     }
-    let data = &content[comma + 1..];
+    let data = &content[header_len + separator_len..];
     if data.contains(&b'\\') {
         return None;
     }
     let mut quoted = [b'"'; MEDIA_URL_HEADER_LIMIT + 2];
-    quoted[1..comma + 1].copy_from_slice(header);
-    let header = sonic_rs::from_slice::<String>(&quoted[..comma + 2]).ok()?;
-    // An escaped comma earlier in the header belongs to the whole-string decoding path.
-    if header.contains(',') {
-        return None;
-    }
+    quoted[1..header_len + 1].copy_from_slice(header);
+    let header = sonic_rs::from_slice::<String>(&quoted[..header_len + 2]).ok()?;
     Some((header, core::str::from_utf8(data).ok()?))
 }
 
@@ -486,15 +492,45 @@ pub(crate) fn refusal(status: u16, text: &str, put: doc::Put<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::escaped_media_url_parts;
+    use super::{escaped_media_url_parts, MEDIA_URL_HEADER_LIMIT};
 
     #[test]
     fn escaped_media_url_header_borrows_literal_payload() {
-        let prefix = br#""\u0064ata:Image\/PNG;BASE64,"#;
-        let raw = br#""\u0064ata:Image\/PNG;BASE64,/w==""#;
+        for prefix in [
+            r#""\u0064ata:Image\/PNG;BASE64,"#,
+            r#""\u0064ata:Image\/PNG;BASE64\u002c"#,
+            r#""data:Image/PNG;BASE64\u002C"#,
+        ] {
+            let raw = format!(r#"{prefix}/w==""#);
+            let (header, data) = escaped_media_url_parts(raw.as_bytes()).unwrap();
+            assert_eq!(header, "data:Image/PNG;BASE64");
+            assert_eq!(data, "/w==");
+            assert_eq!(data.as_ptr(), raw.as_bytes()[prefix.len()..].as_ptr());
+        }
+    }
+
+    #[test]
+    fn escaped_media_url_uses_first_decoded_comma() {
+        let raw = br#""data:\\u002cimage/png;base64,AA==""#;
         let (header, data) = escaped_media_url_parts(raw).unwrap();
-        assert_eq!(header, "data:Image/PNG;BASE64");
-        assert_eq!(data, "/w==");
-        assert_eq!(data.as_ptr(), raw[prefix.len()..].as_ptr());
+        assert_eq!(header, r"data:\u002cimage/png;base64");
+        assert_eq!(data, "AA==");
+
+        let raw = br#""data:\\\u002cAA==,AA==""#;
+        let (header, data) = escaped_media_url_parts(raw).unwrap();
+        assert_eq!(header, r"data:\");
+        assert_eq!(data, "AA==,AA==");
+    }
+
+    #[test]
+    fn escaped_media_url_respects_raw_header_limit() {
+        let header = "a".repeat(MEDIA_URL_HEADER_LIMIT);
+        let raw = format!(r#""{header}\u002cAA==""#);
+        let (decoded_header, data) = escaped_media_url_parts(raw.as_bytes()).unwrap();
+        assert_eq!(decoded_header, header);
+        assert_eq!(data, "AA==");
+
+        let raw = format!(r#""{header}a\u002cAA==""#);
+        assert!(escaped_media_url_parts(raw.as_bytes()).is_none());
     }
 }
