@@ -274,6 +274,9 @@ impl Request {
         }
         sonic_rs::from_slice::<serde::de::IgnoredAny>(bytes)
             .map_err(|_| "invalid classifier JSON")?;
+        if !crate::driven::unique_names(bytes) {
+            return Err("invalid classifier JSON or duplicate object member");
+        }
         let value = doc::trimmed(bytes).ok_or("invalid classifier JSON")?;
         let answer = read(self, value)?;
         let label = &self.tiers[answer.chosen].label;
