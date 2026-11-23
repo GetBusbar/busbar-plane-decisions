@@ -10,6 +10,33 @@ pub(crate) const REQUEST_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const REPLY_LIMIT: usize = 4 * 1024 * 1024;
 pub(crate) type Result<T> = core::result::Result<T, &'static str>;
 
+/// The facts every request exposes to governance, including a native byte relay. The document
+/// stays borrowed so controls outside the translated question vocabulary are retained verbatim.
+/// Its model and splice location come from the same syntax walk; no owned document is built.
+pub(crate) struct RequestFacts<'a> {
+    pub(crate) document: &'a [u8],
+    pub(crate) model:
+        core::result::Result<Option<(driven::ModelRead, driven::At)>, driven::Unrouted>,
+}
+
+impl<'a> RequestFacts<'a> {
+    pub(crate) fn read(document: &'a [u8]) -> Self {
+        Self {
+            document,
+            model: driven::read_model(document),
+        }
+    }
+
+    pub(crate) fn named(&self) -> core::result::Result<Option<&str>, driven::Unrouted> {
+        driven::named_in(&self.model)
+    }
+
+    /// The hook's character fact counts the original document, including native controls.
+    pub(crate) fn chars(&self) -> usize {
+        driven::chars_of(self.document)
+    }
+}
+
 pub(crate) struct Question<'a> {
     pub(crate) name: Option<&'a [u8]>,
     pub(crate) instructions: &'a [u8],

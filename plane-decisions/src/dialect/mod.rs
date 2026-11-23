@@ -10,6 +10,15 @@ pub(crate) mod openai_decisions;
 use crate::driven::tail;
 use crate::ir::decision::Result;
 
+/// Read the caller's governance facts. The typed-question ingress and its native relay share
+/// their reader; legacy dialects retain the common document facts until their readers move here.
+pub(crate) fn read_facts(ingress: u32, body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
+    match ingress {
+        tail::DIALECT_GEMINI | tail::DIALECT_OPENAI => openai_decisions::read::facts(body),
+        _ => crate::ir::decision::RequestFacts::read(body),
+    }
+}
+
 /// The far end's request for an attempt at a member of the `target` dialect, in `bytes`: `None`
 /// where the attempt relays the caller's bytes as they are; else the caller's typed-question
 /// `body` read into the IR and rendered for `model`, or the reason it cannot be.
