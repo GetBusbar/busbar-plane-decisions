@@ -428,15 +428,19 @@ fn same_objects(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// A number as `serde_json` keeps it: the mantissa as written, then `e`, a sign and the digits of an
-/// exponent.
-pub(crate) fn push_number(out: &mut Vec<u8>, number: &[u8]) {
+/// exponent, passed to the writer in pieces.
+pub(crate) fn put_number(number: &[u8], put: Put<'_>) {
     let (mantissa, exponent) = number_parts(number);
-    out.extend_from_slice(mantissa);
+    put(mantissa);
     if let Some((negative, digits)) = exponent {
-        out.push(b'e');
-        out.push(if negative { b'-' } else { b'+' });
-        out.extend_from_slice(digits);
+        put(if negative { b"e-" } else { b"e+" });
+        put(digits);
     }
+}
+
+/// Append the normalized number to the output.
+pub(crate) fn push_number(out: &mut Vec<u8>, number: &[u8]) {
+    put_number(number, &mut |piece| out.extend_from_slice(piece));
 }
 
 /// A borrowed member name, ordered by the UTF-8 bytes it spells after decoding its escapes.

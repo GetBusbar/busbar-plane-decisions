@@ -154,7 +154,7 @@ fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// forwarding the body un-rewritten (IF section 8.6, `rewrite`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRewritten {
-    /// The model the document names.
+    /// The prefix of the model name to log, or a marker for its kind.
     pub named: Cow<'static, str>,
 }
 
@@ -179,22 +179,40 @@ pub enum Rewrite {
     Replaced,
 }
 
-/// How a rewrite's `model` is named in the refusal: a string by its characters, a number as it is
-/// kept, anything else by its kind (its value may carry decision content).
+/// How a rewrite's validated model is logged: the first 64 decoded characters of a string or
+/// normalized number, or a marker for its kind (its value may carry decision content).
 fn describe(named: &[u8], scratch: &mut Scratch) -> Cow<'static, str> {
+    const MAX_CHARS: usize = 64;
+    let prefix = &mut scratch.out;
     match named.first() {
-        Some(b'"') => Cow::Owned(sonic_rs::from_slice::<String>(named).unwrap_or_default()),
-        Some(b'{') => Cow::Borrowed("<an object>"),
-        Some(b'[') => Cow::Borrowed("<an array>"),
-        Some(b'n') => Cow::Borrowed("null"),
-        Some(b't') => Cow::Borrowed("true"),
-        Some(b'f') => Cow::Borrowed("false"),
+        Some(b'{') => return Cow::Borrowed("<an object>"),
+        Some(b'[') => return Cow::Borrowed("<an array>"),
+        Some(b'n') => return Cow::Borrowed("null"),
+        Some(b't') => return Cow::Borrowed("true"),
+        Some(b'f') => return Cow::Borrowed("false"),
+        Some(b'"') => {
+            prefix.clear();
+            let mut chars = 0;
+            for byte in Unescaped::of(named) {
+                // Count UTF-8 leading bytes so that the last character includes its continuation bytes.
+                chars += usize::from(byte & 0xC0 != 0x80);
+                if chars > MAX_CHARS {
+                    break;
+                }
+                prefix.push(byte);
+            }
+        }
         _ => {
-            scratch.out.clear();
-            doc::push_number(&mut scratch.out, named);
-            Cow::Owned(String::from_utf8(core::mem::take(&mut scratch.out)).unwrap_or_default())
+            prefix.clear();
+            // Normalizing an exponent can insert a plus sign.
+            prefix.reserve(named.len().saturating_add(1).min(MAX_CHARS));
+            doc::put_number(named, &mut |piece| {
+                let len = piece.len().min(MAX_CHARS - prefix.len());
+                prefix.extend_from_slice(&piece[..len]);
+            });
         }
     }
+    Cow::Owned(String::from_utf8(core::mem::take(prefix)).unwrap_or_default())
 }
 
 const MODEL_KEY: &[u8] = br#""model""#;
