@@ -24,6 +24,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 base64 = { workspace = true }
+percent-encoding = { workspace = true }
 # The ONE busbar crate a plugin names (IF §15.1); default features only (the host side is core's).
 busbar-plugin-abi = { workspace = true }
 # The object notation the jev dialect speaks, on the fleet's JSON seam (SERDE-JSON-EXIT: no serde_json in

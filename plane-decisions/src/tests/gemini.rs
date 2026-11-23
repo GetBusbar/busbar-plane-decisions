@@ -285,6 +285,46 @@ fn inline_media_preserves_content_order_then_audio_then_video() {
 }
 
 #[test]
+fn media_data_urls_decode_percent_escapes_before_validating_base64() {
+    let body = r#"{"model":"alias","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,+/8="}]}],"audio":["data:audio/wav;base64,AA=="],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    let escaped = body
+        .replace(
+            "data:image/png;base64,+/8=",
+            r"data:Image\/PNG;BASE64\u002c%2b%2F8\u00253D",
+        )
+        .replace(
+            "data:audio/wav;base64,AA==",
+            "data:audio/wav;base64,%41A%3d%3D",
+        );
+    let wire = encoded(body.as_bytes()).unwrap();
+    assert_eq!(encoded(escaped.as_bytes()).unwrap(), wire);
+    let literal_plus = body.replace("+/8=", "+%2F8%3D");
+    assert_eq!(encoded(literal_plus.as_bytes()).unwrap(), wire);
+
+    for invalid in [
+        "AA=%",
+        "%GG%3D",
+        "%FF%2F8%3D",
+        "AB%3D%3D",
+        "AA%3D",
+        "AA%253D%3D",
+    ] {
+        let malformed = body.replace("+/8=", invalid);
+        assert_eq!(
+            encoded(malformed.as_bytes()),
+            Err("invalid media base64"),
+            "{invalid}"
+        );
+    }
+
+    let object = body.replace(
+        r#""data:audio/wav;base64,AA==""#,
+        r#"{"content_type":"audio/wav","base64":"AA%3d%3D"}"#,
+    );
+    assert_eq!(encoded(object.as_bytes()), Err("invalid media base64"));
+}
+
+#[test]
 fn user_message_type_defaults_to_message() {
     let body = |message: &str| {
         format!(
