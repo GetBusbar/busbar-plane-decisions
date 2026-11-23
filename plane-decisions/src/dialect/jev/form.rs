@@ -84,13 +84,13 @@ impl Form {
     }
 }
 
-/// The form `body` is, where the caller's document types (`types`) name `multipart/form-data`;
-/// `Ok(None)` when they do not. A form is the caller's single document type: one named beside
-/// another is refused, as is a form the plane would read otherwise than the far end.
+/// Read the form and whether it has attachments when `types` names `multipart/form-data`.
+/// A form must have a single document type and be readable by both the plane and the far end.
+/// Returns `Ok(None)` for a request with no multipart document type.
 pub(crate) fn read<'t>(
     types: impl Iterator<Item = &'t [u8]>,
     body: &[u8],
-) -> Result<Option<Form>, &'static str> {
+) -> Result<Option<(Form, bool)>, &'static str> {
     let (mut first, mut count, mut form) = (None, 0_usize, false);
     for content_type in types {
         form |= is_form(content_type);
@@ -104,7 +104,7 @@ pub(crate) fn read<'t>(
         return Err(MALFORMED);
     }
     let boundary = boundary_of(content_type)?;
-    let request = request_part(body, &content_type[boundary.clone()])?;
+    let (request, has_attachments) = request_part(body, &content_type[boundary.clone()])?;
     // The form owns the document type it was read under: the session keeps it for every attempt.
     let mut form = Form {
         boundary,
@@ -112,7 +112,7 @@ pub(crate) fn read<'t>(
         ..Form::default()
     };
     form.content_type.extend_from_slice(content_type);
-    Ok(Some(form))
+    Ok(Some((form, has_attachments)))
 }
 
 /// Whether a document type's media type is `multipart/form-data`.
@@ -147,8 +147,8 @@ fn boundary_of(content_type: &[u8]) -> Result<Range<usize>, &'static str> {
     sound.then_some(at).ok_or(NO_BOUNDARY)
 }
 
-/// The form's parts walked: where the request part's content sits, once every part is judged.
-fn request_part(body: &[u8], boundary: &[u8]) -> Result<Range<usize>, &'static str> {
+/// Find the request part's content range and whether any other parts are present.
+fn request_part(body: &[u8], boundary: &[u8]) -> Result<(Range<usize>, bool), &'static str> {
     // No preamble: the body opens with the first boundary.
     let mut at = past_dash_boundary(body, 0, boundary).ok_or(MALFORMED)?;
     let mut names = BTreeSet::new();
@@ -160,7 +160,7 @@ fn request_part(body: &[u8], boundary: &[u8]) -> Result<Range<usize>, &'static s
             if !rest.is_empty() && rest != b"\r\n" {
                 return Err(MALFORMED);
             }
-            return request.ok_or(REQUEST_FIRST);
+            return request.map(|at| (at, names.len() > 1)).ok_or(REQUEST_FIRST);
         }
         while matches!(body.get(at), Some(b' ' | b'\t')) {
             at += 1;
@@ -362,7 +362,7 @@ mod tests {
 
     const TYPE: &[u8] = b"multipart/form-data; boundary=b0";
 
-    fn form(body: &[u8]) -> Result<Option<Form>, &'static str> {
+    fn form(body: &[u8]) -> Result<Option<(Form, bool)>, &'static str> {
         read([TYPE].into_iter(), body)
     }
 
@@ -378,9 +378,10 @@ mod tests {
     #[test]
     fn the_request_part_is_found_where_it_sits() {
         let body = b"--b0\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{}\r\n--b0\r\ncontent-disposition: Form-Data; filename=\"a;b.png\"; name=img\r\n\r\n\x89\r\n--b\r\n--b0--\r\n";
-        let read = form(body).unwrap().unwrap();
+        let (read, has_attachments) = form(body).unwrap().unwrap();
         assert_eq!(read.document(body), b"{}");
         assert_eq!(read.content_type, TYPE);
+        assert!(has_attachments);
     }
 
     #[test]
@@ -455,7 +456,7 @@ mod tests {
     #[test]
     fn a_rewrite_replaces_the_request_part_alone_and_never_splits_the_form() {
         let body = b"--b0\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{}\r\n--b0\r\nContent-Disposition: form-data; name=img\r\n\r\nX\r\n--b0--";
-        let mut read = form(body).unwrap().unwrap();
+        let (mut read, _) = form(body).unwrap().unwrap();
         let mut kept = body.to_vec();
         assert!(read.replace_request(&mut kept, br#"{"a":1}"#));
         assert_eq!(read.document(&kept), br#"{"a":1}"#);

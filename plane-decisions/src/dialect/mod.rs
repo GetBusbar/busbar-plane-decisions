@@ -77,15 +77,13 @@ pub(crate) const fn answer(far: u32) -> Answer {
 /// sent. Only the `jev` dialect has one ([`read_form`]).
 pub(crate) use jev::form::{Form, REWRITE_SPLITS};
 
-/// The form a caller's request of the `ingress` dialect is sent in ([`Form`]), read from its
-/// document types (`types`) and its `body`: `Ok(None)` where the request is the JSON document
-/// itself (a dialect with no form, or a request that is none), else the reason the plane refuses
-/// it (a 422: a form the plane cannot read as the far end would).
+/// Read the caller's [`Form`] and whether it has attachments. Returns `Ok(None)` for a request
+/// sent as JSON and an error for a form the plane cannot read as the far end would.
 pub(crate) fn read_form<'t>(
     ingress: u32,
     types: impl Iterator<Item = &'t [u8]>,
     body: &[u8],
-) -> core::result::Result<Option<Form>, &'static str> {
+) -> core::result::Result<Option<(Form, bool)>, &'static str> {
     match ingress {
         DIALECT_JEV => jev::form::read(types, body),
         _ => Ok(None),
