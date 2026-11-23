@@ -27,9 +27,12 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
                 return Err("provider modality usage exceeds metadata bound");
             }
             fields(modality, &["modality", "tokens"])?;
-            let name = member(modality, "modality")?;
-            string(name, true)?;
-            if name.len() > 128 || token(member(modality, "tokens")?).is_none() {
+            let name = Some(member(modality, "modality")?);
+            if !["text", "image", "audio", "video", "document"]
+                .into_iter()
+                .any(|known| doc::names(name, known))
+                || token(member(modality, "tokens")?).is_none()
+            {
                 return Err("invalid provider modality usage");
             }
         }

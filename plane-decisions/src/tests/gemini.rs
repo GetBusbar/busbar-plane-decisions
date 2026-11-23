@@ -98,6 +98,29 @@ fn inline_media_preserves_content_order_then_audio_then_video() {
 }
 
 #[test]
+fn user_message_type_defaults_to_message() {
+    let body = |message: &str| {
+        format!(
+            r#"{{"model":"alias","input":[{message}],"questions":[{{"type":"predicate","instructions":"Check"}}]}}"#
+        )
+    };
+    let explicit = body(r#"{"type":"message","role":"user","content":"Evidence"}"#);
+    let implicit = body(r#"{"role":"user","content":"Evidence"}"#);
+    let expected = encoded(explicit.as_bytes()).unwrap();
+    assert_eq!(encoded(implicit.as_bytes()).unwrap(), expected);
+
+    for message in [
+        r#"{"type":"other","role":"user","content":"Evidence"}"#,
+        r#"{"type":null,"role":"user","content":"Evidence"}"#,
+        r#"{"role":"assistant","content":"Evidence"}"#,
+        r#"{"content":"Evidence"}"#,
+        r#"{"role":"user","content":"Evidence","extra":true}"#,
+    ] {
+        assert!(encoded(body(message).as_bytes()).is_err(), "{message}");
+    }
+}
+
+#[test]
 fn unsupported_and_ambiguous_requests_are_refused_before_encoding() {
     for body in [
         br#"{"model":"a","model":"b","input":"x","questions":[]}"#.as_slice(),
@@ -249,15 +272,28 @@ fn media_cardinality_limits_are_enforced_at_the_boundary() {
 fn modality_metadata_is_validated_without_duplicating_token_billing() {
     let answer = String::from_utf8(ANSWER.to_vec()).unwrap().replace(
         r#""total_input_tokens":31"#,
-        r#""input_tokens_by_modality":[{"modality":"text","tokens":31}],"total_input_tokens":31"#,
+        concat!(
+            r#""input_tokens_by_modality":[{"modality":"t\u0065xt","tokens":25},"#,
+            r#"{"modality":"image","tokens":2},{"modality":"audio","tokens":2},"#,
+            r#"{"modality":"video","tokens":1},{"modality":"document","tokens":1}],"total_input_tokens":31"#,
+        ),
     );
     let result = normalized(PREDICATE, answer.as_bytes()).unwrap();
     assert_eq!(
         doc::member(&result, "usage"),
         Some(&br#"{"input_tokens":31,"output_tokens":0,"total_tokens":31}"#[..])
     );
-    let bad = answer.replace(r#""tokens":31"#, r#""tokens":-1"#);
+    let bad = answer.replace(r#""tokens":25"#, r#""tokens":-1"#);
     assert!(normalized(PREDICATE, bad.as_bytes()).is_err());
+    for invalid in ["TEXT", "other"] {
+        let bad = answer.replace(r"t\u0065xt", invalid);
+        assert!(normalized(PREDICATE, bad.as_bytes()).is_err(), "{invalid}");
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
+        reading.piece(bad.as_bytes());
+        let counts = reading.counts(Some(200)).unwrap();
+        assert_eq!(counts[1].unwrap().amount, 31);
+        assert_eq!(counts[2].unwrap().amount, 0);
+    }
     let inconsistent = answer.replace(r#""total_tokens":31"#, r#""total_tokens":32"#);
     let result = normalized(PREDICATE, inconsistent.as_bytes()).unwrap();
     assert_eq!(

@@ -76,6 +76,23 @@ fn classification_preserves_absent_confidence_and_validates_probabilities() {
         .is_err());
     }
 }
+
+#[test]
+fn classification_requires_unique_answer_and_probability_names() {
+    let r = request();
+    let valid = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#;
+    assert!(normalized(&r, valid, 0).is_ok());
+    for duplicate in [
+        br#"{"answers":{"complexity":{"type":"choice","choice":"easy"},"complexity":{"type":"choice","choice":"easy"}}}"#.as_slice(),
+        br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1,"h\u0061rd":0.1}}}}"#,
+    ] {
+        assert_eq!(
+            normalized(&r, duplicate, 0),
+            Err("invalid classifier JSON or duplicate object member")
+        );
+    }
+}
+
 #[test]
 fn classification_dialect_requests_and_nano_answer() {
     let r = request();

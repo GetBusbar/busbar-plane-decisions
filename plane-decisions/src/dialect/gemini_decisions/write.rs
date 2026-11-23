@@ -148,7 +148,7 @@ fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
     } else {
         for message in doc::Elems::new(raw).ok_or("input must be text or user messages")? {
             fields(message, &["type", "role", "content"])?;
-            if !doc::names(doc::member(message, "type"), "message")
+            if doc::member(message, "type").is_some_and(|kind| !doc::names(Some(kind), "message"))
                 || !doc::names(doc::member(message, "role"), "user")
             {
                 return Err("Gemini compatibility accepts only user message input");
