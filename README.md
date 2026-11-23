@@ -99,6 +99,14 @@ four audio clips, two videos, 20 MiB aggregate decoded inline media, a 32 MiB en
 request and a 4 MiB upstream/normalized response. Google enforces actual media validity,
 dimensions, duration and context tokens. Configured host bounds may be smaller.
 
+Busbar accepts the following MIME types for inline media.
+
+| Media | Accepted MIME types |
+|---|---|
+| Image | `image/png`, `image/jpeg`, `image/webp`, `image/heic`, `image/heif`, `image/gif`, `image/bmp`, `image/tiff` |
+| Audio | `audio/wav`, `audio/mp3`, `audio/mpeg`, `audio/aiff`, `audio/aac`, `audio/ogg`, `audio/flac`, `audio/m4a`, `audio/opus`, `audio/webm`, `audio/l16`, `audio/alaw`, `audio/mulaw` |
+| Video | `video/mp4`, `video/mpeg`, `video/mpg`, `video/mov`, `video/avi`, `video/webm`, `video/wmv`, `video/x-flv`, `video/3gpp` |
+
 Remote media, PDFs, box questions, non-user roles, tool/history blocks, streaming, caching and
 generation options are explicitly unsupported in Gemini translation. The translator rejects
 unsupported fields before egress. When the plane renders a local `/v1/decisions` error,

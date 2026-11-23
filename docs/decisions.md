@@ -35,7 +35,7 @@ The decisions plane gives applications a stable model name for a decision servic
 | `gemini-decisions` | `POST /v1/decisions` (OpenAI's wire, translated to Google's `POST /v1beta/decisions`) | none: `usage.total_input_tokens` and a zero `total_output_tokens` |
 | `openai-decisions` | `POST /v1/decisions` (OpenAI's wire, relayed to OpenAI's `POST /v1/decisions`) | none: `usage.input_tokens` and `usage.output_tokens` |
 
-A dialect's endpoint is served only while a configured model uses it. No `decisions:` models means no active decision route.
+The plane registers `POST /v1/decisions` once. Requests on this route can use a configured `gemini-decisions` or `openai-decisions` model.
 
 In a Jev multipart body, the first part is the JSON document named `request`, followed by separate
 named image parts. Busbar applies model splices and request-hook rewrites within the JSON part.
