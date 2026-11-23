@@ -567,11 +567,12 @@ fn vendor_spec_jev_request_examples_reach_the_far_end_byte_for_byte() {
 #[test]
 fn vendor_spec_jev_name_mapping_sends_a_request_the_spec_admits() {
     let spec = spec();
+    let member_model = "jev-1.13.0";
     for (name, body) in request_examples(&spec) {
         let (sent, _) = exchange(
             &request(R_SYSTEMONE, SYSTEMONE, &[]),
             &body,
-            &target("jev", "jev-1.13.0"),
+            &target("jev", member_model),
             200,
             &answer_examples(&spec)[0].1,
             64,
@@ -582,17 +583,13 @@ fn vendor_spec_jev_name_mapping_sends_a_request_the_spec_admits() {
             "{name}"
         );
         let caller: Value = sonic_rs::from_slice(&body).expect("JSON");
-        let far: Value = sonic_rs::from_slice(&sent.body).expect("JSON");
-        assert_eq!(at(&far, &["model"]).as_str(), Some("jev-1.13.0"), "{name}");
-        for member in ["state", "questions", "assets"] {
-            assert_eq!(
-                caller
-                    .get(member)
-                    .map(|v| sonic_rs::to_vec(v).expect("JSON")),
-                far.get(member).map(|v| sonic_rs::to_vec(v).expect("JSON")),
-                "{name}: {member} is the caller's"
-            );
-        }
+        let model = at(&caller, &["model"]).as_str().expect("a model name");
+        let spelled = format!(r#""model":{}"#, jstr(model));
+        let (prefix, suffix) = text(&body)
+            .split_once(&spelled)
+            .expect("the serialized model field");
+        let expected = format!(r#"{prefix}"model":{}{suffix}"#, jstr(member_model));
+        assert_eq!(sent.body, expected.as_bytes(), "{name}: only model changes");
     }
 }
 
@@ -1115,7 +1112,7 @@ fn vendor_spec_nanojev_request_reaches_the_far_end_as_sent() {
         NANOJEV_REQUEST,
         &target("nanojev", "nanojev-toy"),
         200,
-        &nanojev_answer(1),
+        &nanojev_answer(&["a"]),
         64,
     );
     assert_eq!(sent.method, "POST");
@@ -1128,12 +1125,14 @@ fn vendor_spec_nanojev_request_reaches_the_far_end_as_sent() {
     assert_eq!(answered.status, Some(200));
 }
 
-/// An answer as `DecisionPredictor.predict` writes it for `states` states.
-fn nanojev_answer(states: usize) -> Vec<u8> {
-    let rows: Vec<String> = (0..states)
-        .map(|i| {
+/// An answer as `DecisionPredictor.predict` writes it for the requested state IDs.
+fn nanojev_answer(ids: &[&str]) -> Vec<u8> {
+    let states = ids.len();
+    let rows: Vec<String> = ids
+        .iter()
+        .map(|id| {
             format!(
-                r#"{{"id":"s{i}","answers":{{"q":{{"type":"boolean","probabilities":{{"false":0.25,"true":0.75}},"p_true":0.75,"value":true}}}}}}"#
+                r#"{{"id":"{id}","answers":{{"q":{{"type":"boolean","probabilities":{{"false":0.25,"true":0.75}},"p_true":0.75,"value":true}}}}}}"#
             )
         })
         .collect();
@@ -1149,11 +1148,20 @@ fn nanojev_answer(states: usize) -> Vec<u8> {
 /// request fee.
 #[test]
 fn vendor_spec_nanojev_answer_bills_the_states_it_evaluated() {
-    for states in [1_usize, 3] {
-        let answer = nanojev_answer(states);
+    for ids in [&["a"][..], &["s0", "s1", "s2"]] {
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    r#"{{"id":"{id}","state":"A","questions":{{"q":{{"type":"boolean","instructions":"Is A present?"}}}}}}"#
+                )
+            })
+            .collect();
+        let caller = format!(r#"{{"states":[{}]}}"#, rows.join(","));
+        let answer = nanojev_answer(ids);
         let (_, answered) = exchange(
             &request(R_EVALUATE, EVALUATE, &[]),
-            NANOJEV_REQUEST,
+            caller.as_bytes(),
             &target("nanojev", "nanojev-toy"),
             200,
             &answer,
@@ -1164,7 +1172,7 @@ fn vendor_spec_nanojev_answer_bills_the_states_it_evaluated() {
         assert_eq!(
             answered.usage,
             [
-                ("decision".to_owned(), states as u64, p::SRC_REPORTED),
+                ("decision".to_owned(), ids.len() as u64, p::SRC_REPORTED),
                 ("request".to_owned(), 1, p::SRC_REPORTED),
             ]
         );
@@ -1692,6 +1700,7 @@ fn vendor_spec_gemini_egress_request_is_the_published_shape() {
                 "choice" => {
                     let wanted = at(want, &["criteria"]).as_object().expect("options");
                     let written = at(got, &["criteria"]).as_object().expect("options");
+                    assert_eq!(written.len(), wanted.len(), "{id}: option count");
                     for ((value, description), (_, text)) in wanted.iter().zip(written.iter()) {
                         let option: Value = sonic_rs::from_str(words(text)).expect("JSON");
                         assert_eq!(at(&option, &["value"]).as_str(), Some(value), "{id}");
@@ -1705,6 +1714,7 @@ fn vendor_spec_gemini_egress_request_is_the_published_shape() {
                 "score" => {
                     let wanted = at(want, &["criteria"]).as_array().expect("levels");
                     let written = at(got, &["criteria"]).as_array().expect("levels");
+                    assert_eq!(written.len(), wanted.len(), "{id}: level count");
                     for (level, text) in wanted.iter().zip(written.iter()) {
                         let label: Value = sonic_rs::from_str(words(text)).expect("JSON");
                         assert_eq!(at(&label, &["label"]).as_str(), level.as_str(), "{id}");
@@ -1740,6 +1750,10 @@ fn vendor_spec_gemini_every_published_media_type_is_carried() {
         let far = sent_json(&sent);
         assert_eq!(google_request_shape(&far, &mimes), Ok(()), "{mime}");
         let parts = at(&far, &["input"]).as_array().expect("parts");
+        assert_eq!(parts.len(), 2, "{mime}");
+        let text = parts.iter().next().expect("a text part");
+        assert_eq!(at(text, &["type"]).as_str(), Some("text"), "{mime}");
+        assert_eq!(at(text, &["text"]).as_str(), Some("Evidence"), "{mime}");
         let media = parts.iter().last().expect("a part");
         assert_eq!(at(media, &["type"]).as_str(), Some(kind), "{mime}");
         assert_eq!(at(media, &["mime_type"]).as_str(), Some(mime.as_str()));
@@ -1907,8 +1921,7 @@ fn vendor_spec_gemini_published_error_relays_whole_and_bills_nothing() {
     }
 }
 
-/// A blocked prompt (`prompt_feedback.block_reason`, no answers) is no answer: it is not served as
-/// one.
+/// A blocked prompt (`prompt_feedback.block_reason`, no answers) receives a bounded local 502.
 #[test]
 fn vendor_spec_gemini_a_blocked_prompt_is_not_served_as_an_answer() {
     assert!(text(GOOGLE_CREATE).contains("`answers` is empty."));
@@ -1922,7 +1935,25 @@ fn vendor_spec_gemini_a_blocked_prompt_is_not_served_as_an_answer() {
         blocked,
         9,
     );
-    assert_ne!(answered.status, Some(200));
+    assert_eq!(answered.status, Some(502));
+    assert!(answered.json_typed());
+    assert!(
+        answered.body.len() <= 4 * 1024 * 1024,
+        "the error fits the Decisions reply limit"
+    );
+    assert_eq!(openai_error_document(&answered.body), Ok(()));
+    let body: Value = sonic_rs::from_slice(&answered.body).expect("a JSON error document");
+    assert_eq!(at(&body, &["error", "type"]).as_str(), Some("server_error"));
+    assert_eq!(
+        at(&body, &["error", "code"]).as_str(),
+        Some("decision_request_refused")
+    );
+    assert!(at(&body, &["error", "message"])
+        .as_str()
+        .is_some_and(|message| !message.is_empty()));
+    assert!(at(&body, &["error", "param"]).is_null());
+    assert!(body.get("answers").is_none());
+    assert!(answered.usage.is_empty());
 }
 
 /// A model other than the one the publication names is refused before any far end is dialled: the
