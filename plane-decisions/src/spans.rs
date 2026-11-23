@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_key_is_compared_with_its_escapes_decoded() {
-        let body = br#"{"model":1}"#;
+        let body = br#"{"mo\u0064el":1}"#;
         let mut hit = false;
         scan(body, 0, |m| hit = m.is("model"));
         assert!(hit);
