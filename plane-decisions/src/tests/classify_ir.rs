@@ -164,6 +164,55 @@ fn classification_compares_written_probabilities_exactly() {
 }
 
 #[test]
+fn classification_validates_escapes_in_provider_metadata() {
+    use crate::dialect::DIALECT_JEV;
+
+    let r = request();
+    let invalid = br#"{
+        "answers":{"complexity":{"type":"choice","choice":"easy"}},
+        "metadata":{"note":"\u006G"}
+    }"#;
+    assert_eq!(
+        normalized(&r, invalid, DIALECT_JEV),
+        Err("invalid classifier JSON")
+    );
+
+    let valid = br#"{
+        "answers":{"complexity":{"type":"choice","choice":"easy"}},
+        "metadata":{"note":"\u0061"}
+    }"#;
+    let out = normalized(&r, valid, DIALECT_JEV).unwrap();
+    assert!(doc::names(doc::member(&out, "label"), "easy"));
+}
+
+#[test]
+fn classification_allows_only_empty_containers_at_the_depth_boundary() {
+    use crate::dialect::DIALECT_JEV;
+    use crate::ir::request::{self, MAX_PARSE_DEPTH};
+
+    let r = request();
+    let opens = "[".repeat(MAX_PARSE_DEPTH - 1);
+    let closes = "]".repeat(MAX_PARSE_DEPTH - 1);
+    let answer = |leaf: &str| {
+        format!(
+            r#"{{"answers":{{"complexity":{{"type":"choice","choice":"easy"}}}},"metadata":{opens}{leaf}{closes}}}"#
+        )
+    };
+    for leaf in ["{ }", "[ ]"] {
+        let body = answer(leaf);
+        assert!(normalized(&r, body.as_bytes(), DIALECT_JEV).is_ok());
+        assert!(!request::valid(body.as_bytes()));
+    }
+    for leaf in [r#"{"note":"ok"}"#, "[null]", "[[]]"] {
+        let body = answer(leaf);
+        assert_eq!(
+            normalized(&r, body.as_bytes(), DIALECT_JEV),
+            Err("invalid classifier JSON")
+        );
+    }
+}
+
+#[test]
 fn classification_requires_unique_answer_and_probability_names() {
     let r = request();
     let valid = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"h\u0061rd":0.1}}}}"#;

@@ -139,7 +139,7 @@ fn decoded(span: &[u8]) -> Result<ModelRead, ()> {
     }
 }
 
-/// An iterative JSON syntax walk, nested no deeper than [`MAX_PARSE_DEPTH`]. It validates every
+/// An iterative JSON syntax walk with up to [`MAX_PARSE_DEPTH`] open containers. It validates every
 /// string where it lies (nothing is decoded or copied), while keeping numbers as lexemes.
 struct Skip<'b> {
     bytes: &'b [u8],
@@ -184,7 +184,7 @@ impl<'b> Skip<'b> {
             self.at += 1;
             return self.head_object();
         }
-        self.skip_one(MAX_PARSE_DEPTH)?;
+        self.skip_one(MAX_PARSE_DEPTH, false)?;
         Ok(None)
     }
 
@@ -207,7 +207,7 @@ impl<'b> Skip<'b> {
             self.eat_spaces();
             let start = self.at;
             // The root object is one of the containers the depth allows.
-            self.skip_one(MAX_PARSE_DEPTH - 1)?;
+            self.skip_one(MAX_PARSE_DEPTH - 1, false)?;
             if is_model {
                 let at = At {
                     start,
@@ -223,10 +223,9 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// One value validated without recursion, holding no more than `room` containers one inside
-    /// another (an empty one counted): the containers still open are kept innermost last (`true`
-    /// an object).
-    fn skip_one(&mut self, room: usize) -> Result<(), ()> {
+    /// One value validated without recursion, holding up to `room` open containers. If allowed, an
+    /// empty leaf at that limit is consumed without pushing it onto the stack.
+    fn skip_one(&mut self, room: usize, allow_empty_leaf_at_limit: bool) -> Result<(), ()> {
         // The containers still open, innermost in the lowest bit: `room` is at most
         // [`MAX_PARSE_DEPTH`], which a `u128` holds.
         let mut open = 0_u128;
@@ -239,13 +238,15 @@ impl<'b> Skip<'b> {
                 b'f' => self.skip_literal(b"alse")?,
                 b'n' => self.skip_literal(b"ull")?,
                 opener @ (b'{' | b'[') => {
-                    if depth == room {
-                        return Err(());
-                    }
                     let object = opener == b'{';
                     self.eat_spaces();
                     match (self.peek().ok_or(())?, object) {
-                        (b'}', true) | (b']', false) => self.at += 1,
+                        (b'}', true) | (b']', false)
+                            if depth < room || allow_empty_leaf_at_limit =>
+                        {
+                            self.at += 1;
+                        }
+                        _ if depth == room => return Err(()),
                         (b'"', true) => {
                             self.at += 1;
                             open = (open << 1) | 1;
@@ -450,11 +451,23 @@ pub fn spliced_at(body: &[u8], at: At, upstream: &str, out: &mut Vec<u8>) -> boo
 /// conversion; strings must have valid escapes and paired surrogates.
 #[must_use]
 pub fn valid(body: &[u8]) -> bool {
+    valid_document(body, false)
+}
+
+/// Validate a classifier document. Its name walk counts the root at depth zero, so an empty
+/// object or array is allowed with [`MAX_PARSE_DEPTH`] ancestors.
+pub(super) fn valid_classifier(body: &[u8]) -> bool {
+    valid_document(body, true)
+}
+
+fn valid_document(body: &[u8], allow_empty_leaf_at_limit: bool) -> bool {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if core::str::from_utf8(body).is_err() {
         return false;
     }
     let mut walk = Skip::new(body);
-    walk.skip_one(MAX_PARSE_DEPTH).is_ok() && walk.next_non_space().is_none()
+    walk.skip_one(MAX_PARSE_DEPTH, allow_empty_leaf_at_limit)
+        .is_ok()
+        && walk.next_non_space().is_none()
 }
