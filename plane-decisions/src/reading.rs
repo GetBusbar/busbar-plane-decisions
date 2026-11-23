@@ -421,10 +421,20 @@ impl FarEndReading {
     /// Whether a completed provider measurement was explicitly refused.
     #[must_use]
     pub fn refused_count(&self) -> bool {
-        self.settled()
-            .1
+        self.refused_pointer(&self.settled().1).is_some()
+    }
+
+    fn refused_pointer(&self, members: &[Member; 3]) -> Option<&'static str> {
+        let usage = self.usage();
+        let first = usize::from(usage.native && !usage.input_only);
+        usage
+            .counted
             .iter()
-            .any(|member| matches!(member, Member::Unreadable))
+            .zip(members)
+            .skip(first)
+            .find_map(|((_, pointer), member)| {
+                matches!(member, Member::Unreadable).then_some(*pointer)
+            })
     }
 
     /// Whether the answer's dialect bills under the native-token rule: no floor ever stands in.
@@ -442,6 +452,11 @@ impl FarEndReading {
         }
         let (_, members) = self.settled();
         let usage = self.usage();
+        // A refusal audit must identify a measurement actually supplied by the
+        // provider, even when an earlier required sibling is missing.
+        if let Some(pointer) = self.refused_pointer(&members) {
+            return Err(UnreadableUsage(pointer));
+        }
         if usage.native {
             // A total is judged with its tokens where the far end bills input tokens alone; else
             // it bills nothing and is not.

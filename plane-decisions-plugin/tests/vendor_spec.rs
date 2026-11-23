@@ -2632,6 +2632,34 @@ fn vendor_spec_openai_an_unreadable_input_count_bills_nothing_and_is_audited() {
     assert_eq!(warns.iter().filter(|w| w.contains(pointer)).count(), 1);
 }
 
+#[test]
+fn vendor_spec_openai_usage_audits_the_refused_token_count() {
+    for (usage, refused) in [
+        (
+            r#"{"output_tokens":"unknown"}"#,
+            Some("/usage/output_tokens"),
+        ),
+        (r#"{"total_tokens":"unknown","output_tokens":0}"#, None),
+    ] {
+        let answer = format!(r#"{{"usage":{usage}}}"#);
+        let (units, _) = openai_units(
+            openai_published_request(),
+            &openai_member(OPENAI_MODEL, ""),
+            200,
+            &[],
+            &[answer.as_bytes()],
+            5,
+        );
+        let audits: Vec<_> = refused
+            .into_iter()
+            .map(|pointer| ("usage.count_refused".to_owned(), pointer.to_owned()))
+            .collect();
+        for unit in units {
+            assert_eq!(unit.audits, audits, "{usage}");
+        }
+    }
+}
+
 /// A far end's 429 is relayed whole under its status with its `Retry-After`, is not retried here (the
 /// plane states ATT_RELAY) and bills nothing.
 #[test]
