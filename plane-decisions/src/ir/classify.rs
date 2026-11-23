@@ -291,8 +291,9 @@ impl Request {
         if bytes.len() > MAX_BYTES {
             return Err("classification response exceeds byte limit");
         }
-        sonic_rs::from_slice::<serde::de::IgnoredAny>(bytes)
-            .map_err(|_| "invalid classifier JSON")?;
+        if !super::request::valid_classifier(bytes) {
+            return Err("invalid classifier JSON");
+        }
         if !crate::driven::unique_names(bytes) {
             return Err("invalid classifier JSON or duplicate object member");
         }
