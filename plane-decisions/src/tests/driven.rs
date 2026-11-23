@@ -1465,6 +1465,28 @@ fn a_usage_scalar_requires_an_object_member_delimiter() {
 }
 
 #[test]
+fn normal_eof_marks_a_count_without_a_value_as_unreadable() {
+    for body in [
+        br#"{"usage":{"input_tokens":3,"units":"#.as_slice(),
+        br#"{"usage":{"input_tokens":3,"units":  "#,
+    ] {
+        for at in 0..=body.len() {
+            let mut reading = FarEndReading::default();
+            reading.piece(&body[..at]);
+            reading.piece(&body[at..]);
+            assert_eq!(
+                reading.counts(Some(200)),
+                Err(UnreadableUsage(crate::codec::PTR_USAGE_UNITS))
+            );
+            let kept = reading.floored(Some(200));
+            assert_eq!(kept[0], None);
+            assert_eq!(kept[1].map(|u| u.amount), Some(3));
+            assert_eq!(reading.cut(Some(200)), [None, kept[1], None, None]);
+        }
+    }
+}
+
+#[test]
 fn a_colon_separated_count_at_eof_settles_only_on_normal_completion() {
     let body = b"{\"usage\" \r\n : {\"input_tokens\" : 3, \"units\"\t: 2.5";
     for at in 0..=body.len() {

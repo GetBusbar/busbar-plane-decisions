@@ -205,10 +205,8 @@ impl FarEndReading {
 
     /// The scalar being read, ended.
     pub(crate) fn end_scalar(&mut self) {
-        let Some(slot) = self.scalar_of.take() else {
-            return;
-        };
-        (self.error, self.members) = self.with_scalar(slot);
+        (self.error, self.members) = self.settled();
+        self.scalar_of = None;
     }
 
     /// `/error` and the counts as they stand once the scalar being read for `slot` ends.
@@ -407,7 +405,14 @@ impl FarEndReading {
         // reading is not cloned for each of the last piece's several asks.
         match self.scalar_of {
             Some(slot) => self.with_scalar(slot),
-            None => (self.error, self.members),
+            None => {
+                let mut members = self.members;
+                // A completed body cannot supply the missing value after a colon.
+                if let Field::Value(Slot::Count(i)) = self.field {
+                    members[i] = Member::Unreadable;
+                }
+                (self.error, members)
+            }
         }
     }
 
