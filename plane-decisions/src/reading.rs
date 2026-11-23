@@ -94,6 +94,7 @@ enum Field {
     Key,
     Colon(Slot),
     Value(Slot),
+    AfterCount(usize),
 }
 
 /// The longest member name compared ("output_tokens"), with room.
@@ -324,7 +325,7 @@ impl FarEndReading {
             }
             return;
         }
-        if self.scalar_of.is_some() {
+        if let Some(slot) = self.scalar_of {
             if !matches!(
                 b,
                 b' ' | b'\t' | b'\n' | b'\r' | b',' | b'}' | b']' | b':' | b'"' | b'{' | b'['
@@ -336,6 +337,9 @@ impl FarEndReading {
                 return;
             }
             self.end_scalar();
+            if let Slot::Count(i) = slot {
+                self.field = Field::AfterCount(i);
+            }
         }
 
         if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
@@ -349,6 +353,12 @@ impl FarEndReading {
         // A field's slot is available only for its first value after a single colon.
         let field = core::mem::take(&mut self.field);
         let slot = match (field, b) {
+            (Field::AfterCount(i), byte) if !matches!(byte, b',' | b'}') => {
+                // A stopped scalar may bill on a cut after whitespace. Once more
+                // input arrives, only a comma or the object end can follow it.
+                self.members[i] = Member::Unreadable;
+                Slot::Other
+            }
             (Field::Colon(slot), b':') => {
                 self.field = Field::Value(slot);
                 return;

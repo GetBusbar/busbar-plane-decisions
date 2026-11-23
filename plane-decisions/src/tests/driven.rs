@@ -1442,6 +1442,29 @@ fn an_error_member_only_reads_its_associated_value() {
 }
 
 #[test]
+fn a_usage_scalar_requires_an_object_member_delimiter() {
+    for tail in [":0", " [0]", "{}", " \"text\"", "]", " 1"] {
+        let body = format!(r#"{{"usage":{{"input_tokens":3,"units":2{tail}}}}}"#);
+        for split in 0..=body.len() {
+            let mut reading = FarEndReading::default();
+            reading.piece(&body.as_bytes()[..split]);
+            reading.piece(&body.as_bytes()[split..]);
+            assert!(reading.counts(Some(200)).is_err(), "{tail} at {split}");
+            let kept = reading.floored(Some(200));
+            assert_eq!(kept[0], None);
+            assert_eq!(kept[1].map(|units| units.amount), Some(3));
+            assert_eq!(reading.cut(Some(200)), [None, kept[1], None, None]);
+        }
+    }
+
+    let mut reading = FarEndReading::default();
+    reading.piece(br#"{"usage":{"units":2  "#);
+    assert_eq!(reading.cut(Some(200))[0].map(|units| units.amount), Some(2));
+    reading.piece(b" }}");
+    assert_eq!(reading.counts(Some(200)).unwrap()[0].unwrap().amount, 2);
+}
+
+#[test]
 fn a_colon_separated_count_at_eof_settles_only_on_normal_completion() {
     let body = b"{\"usage\" \r\n : {\"input_tokens\" : 3, \"units\"\t: 2.5";
     for at in 0..=body.len() {
