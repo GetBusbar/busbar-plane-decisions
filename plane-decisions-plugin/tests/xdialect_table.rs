@@ -10,7 +10,7 @@
 //!    row names a caller or a dialect the plane does not have: a dialect a DD-* card adds fails here
 //!    until each new pair is decided, served or refused;
 //! 3. every row's caller spelling is the caller's documented request, every served row's scripted
-//!    far-end answer the upstream's documented answer, and every refused row's caller has a
+//!    far-end answer matches its documented HTTP status, and every refused row emits the caller's
 //!    documented error shape;
 //! 4. every transcribed document (`xdialect/*.schema.json`) is a shape the table reads, and every
 //!    line it says it rests on is in the pinned source it names;
@@ -19,6 +19,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use busbar_plugin_abi::plane as p;
 use busbar_plugin_test::spec::{self, Expect, MessageKind, Mode, Table};
@@ -45,6 +46,8 @@ const MODEL_LISTINGS: &[(u32, &str)] = &[(5, "/busbar/decisions/v1/models"), (6,
 
 const TYPESAFE_OPENAPI: &[u8] = include_bytes!("vendor_spec/typesafe-openapi.json");
 const NANOJEV_SCHEMA: &[u8] = include_bytes!("vendor_spec/xdialect/nanojev.schema.json");
+const OPENAI_SCHEMA: &[u8] = include_bytes!("vendor_spec/xdialect/openai-decisions.schema.json");
+const GEMINI_SCHEMA: &[u8] = include_bytes!("vendor_spec/xdialect/google-decisions.schema.json");
 
 /// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.model`).
 fn member_model(dialect: &str) -> String {
@@ -219,8 +222,53 @@ fn nanojev_routed_requests_preserve_the_vendor_request_shape() {
     }
 }
 
-/// Scripted answers match the operation's registered shapes and, for Jev and NanoJev, the
-/// endpoint's schema for their HTTP status.
+fn jev_answer_schema(op: &str, status: u16) -> Result<String, String> {
+    static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
+        sonic_rs::from_slice(TYPESAFE_OPENAPI).expect("TypeSafe's OpenAPI document is JSON")
+    });
+    static SHAPE_ROWS: LazyLock<Vec<spec::ShapeRow>> = LazyLock::new(|| {
+        spec::shape_rows(include_str!("vendor_spec/xdialect/shapes.tsv"))
+            .expect("shapes.tsv parses")
+    });
+
+    let status_key = status.to_string();
+    let component = OPENAPI
+        .pointer([
+            "paths",
+            "/v1/systemone",
+            "post",
+            "responses",
+            status_key.as_str(),
+            "content",
+            "application/json",
+            "schema",
+            "$ref",
+        ])
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| format!("Jev /v1/systemone has no schema reference for HTTP {status}"))?;
+
+    // A success body can satisfy the permissive 422 schema, so require its component for this op.
+    let registered = SHAPE_ROWS.iter().any(|row| {
+        row.dialect == "jev"
+            && row.op == op
+            && row.kind == MessageKind::Answer
+            && row.document == "typesafe-openapi.json"
+            && row.reader == "schema"
+            && (row.pointer == component
+                || component.strip_prefix('#') == Some(row.pointer.as_str()))
+    });
+    if !registered {
+        return Err(format!(
+            "Jev {op} has no registered answer for HTTP {status} ({component})"
+        ));
+    }
+    Ok(format!(
+        "#/paths/~1v1~1systemone/post/responses/{status}/content/application~1json/schema"
+    ))
+}
+
+/// Scripted answers match both the operation's registered answer shapes and the provider's
+/// schema for the scripted HTTP status.
 fn check_scripted_answer(
     table: &Table,
     upstream: &str,
@@ -238,16 +286,16 @@ fn check_scripted_answer(
         .and_then(|value| value.as_u64())
         .and_then(|status| u16::try_from(status).ok())
         .unwrap_or(200);
-    match upstream {
+    let success = (200..300).contains(&status);
+    let jev_pointer;
+    let (name, document, pointer) = match upstream {
         "jev" => {
-            let pointer = format!(
-                "#/paths/~1v1~1systemone/post/responses/{status}/content/application~1json/schema"
-            );
-            let shape = spec::schema("typesafe-openapi.json", TYPESAFE_OPENAPI, &pointer)
-                .map_err(|why| why.to_string())?;
-            shape
-                .check(body)
-                .map_err(|why| format!("Jev HTTP {status}: {why}"))
+            jev_pointer = jev_answer_schema(op, status)?;
+            (
+                "typesafe-openapi.json",
+                TYPESAFE_OPENAPI,
+                jev_pointer.as_str(),
+            )
         }
         "nanojev" => {
             // nanojev-serve_decisions.txt, Handler.do_POST on /api/evaluate.
@@ -260,14 +308,32 @@ fn check_scripted_answer(
                     ))
                 }
             };
-            let shape = spec::schema("nanojev.schema.json", NANOJEV_SCHEMA, pointer)
-                .map_err(|why| why.to_string())?;
-            shape
-                .check(body)
-                .map_err(|why| format!("NanoJev HTTP {status}: {why}"))
+            ("nanojev.schema.json", NANOJEV_SCHEMA, pointer)
         }
-        _ => Ok(()),
-    }
+        "openai-decisions" => (
+            "openai-decisions.schema.json",
+            OPENAI_SCHEMA,
+            if success {
+                "#/$defs/Decision"
+            } else {
+                "#/$defs/ErrorResponse"
+            },
+        ),
+        "gemini-decisions" => (
+            "google-decisions.schema.json",
+            GEMINI_SCHEMA,
+            if success {
+                "#/$defs/Answer"
+            } else {
+                "#/$defs/Error"
+            },
+        ),
+        _ => return Ok(()),
+    };
+    let shape = spec::schema(name, document, pointer).map_err(|why| why.to_string())?;
+    shape
+        .check(body)
+        .map_err(|why| format!("{upstream} HTTP {status}: {why}"))
 }
 
 #[test]
@@ -289,6 +355,11 @@ fn jev_scripted_answers_match_the_schema_for_their_status() {
         let result = check_scripted_answer(&table, "jev", "decide", &answer);
         assert_eq!(result.is_ok(), conforms, "Jev HTTP {status}: {result:?}");
     }
+
+    // The pinned OpenAPI leaves `detail` optional for a 422 response.
+    let without_detail = sonic_rs::json!({"status": 422, "body": {}});
+    check_scripted_answer(&table, "jev", "decide", &without_detail)
+        .expect("Jev's published 422 schema allows an empty object");
 }
 
 #[test]
@@ -320,15 +391,140 @@ fn nanojev_scripted_answers_match_the_schema_for_their_status() {
 }
 
 #[test]
+fn nanojev_state_answers_require_variant_members_and_value_types() {
+    let table = table();
+    for (case, question, required, wrong_value) in [
+        (
+            "nanojev-predicate",
+            "billing",
+            &["p_true"][..],
+            Value::from("true"),
+        ),
+        ("nanojev-choice", "tone", &["choice"][..], Value::from(true)),
+        (
+            "nanojev-score",
+            "urgency",
+            &["score", "level"][..],
+            Value::from("0.7"),
+        ),
+    ] {
+        let answer = &table.cases[case].upstream["nanojev"]["whole"]["answer"];
+        check_scripted_answer(&table, "nanojev", "decide", answer)
+            .expect("the pinned fixture conforms");
+        for &member in required {
+            let mut missing = answer.clone();
+            missing["body"]["states"][0]["answers"][question]
+                .as_object_mut()
+                .expect("the state answer is an object")
+                .remove(&member)
+                .expect("the fixture contains the variant member");
+            assert!(
+                check_scripted_answer(&table, "nanojev", "decide", &missing).is_err(),
+                "{case} accepted without {member}"
+            );
+        }
+
+        let mut invalid = answer.clone();
+        invalid["body"]["states"][0]["answers"][question]["value"] = wrong_value;
+        assert!(
+            check_scripted_answer(&table, "nanojev", "decide", &invalid).is_err(),
+            "{case} accepted with the wrong value type"
+        );
+    }
+
+    let mut mixed = table.cases["nanojev-predicate"].upstream["nanojev"]["whole"]["answer"].clone();
+    mixed["body"]["states"][0]["answers"]["billing"]
+        .as_object_mut()
+        .expect("the state answer is an object")
+        .insert("choice", Value::from("calm"));
+    assert!(
+        check_scripted_answer(&table, "nanojev", "decide", &mixed).is_err(),
+        "NanoJev accepted a boolean answer with a choice field"
+    );
+}
+
+#[test]
+fn openai_and_gemini_scripted_answers_match_the_schema_for_their_status() {
+    let table = table();
+    for (upstream, op, success_case) in [
+        ("openai-decisions", "decide", "openai-predicate"),
+        ("gemini-decisions", "decide", "openai-predicate"),
+        ("gemini-decisions", "classify", "classify-gemini"),
+    ] {
+        for (case, success) in [(success_case, true), ("openai-error", false)] {
+            let answer = &table.cases[case].upstream[upstream]["whole"]["answer"];
+            check_scripted_answer(&table, upstream, op, answer)
+                .expect("the pinned fixture conforms");
+            for (status, conforms) in [(201_u64, success), (500, !success)] {
+                let mut answer = answer.clone();
+                answer["status"] = Value::from(status);
+                let result = check_scripted_answer(&table, upstream, op, &answer);
+                assert_eq!(
+                    result.is_ok(),
+                    conforms,
+                    "{case} on {upstream} {op} at HTTP {status}: {result:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn classification_scripts_require_a_registered_answer_shape() {
     let table = table();
-    for (upstream, case) in [("jev", "jev-error"), ("nanojev", "nanojev-error")] {
+    for (upstream, case) in [
+        ("jev", "jev-error"),
+        ("nanojev", "nanojev-error"),
+        ("openai-decisions", "openai-error"),
+    ] {
         let answer = &table.cases[case].upstream[upstream]["whole"]["answer"];
         check_scripted_answer(&table, upstream, "decide", answer)
             .expect("the vendor error is a valid scripted decide answer");
         assert!(
             check_scripted_answer(&table, upstream, "classify", answer).is_err(),
             "{upstream}: the classify operation registers only a success answer"
+        );
+    }
+
+    let answer = &table.cases["classify-jev"].upstream["jev"]["whole"]["answer"];
+    check_scripted_answer(&table, "jev", "classify", answer)
+        .expect("the Jev classify success fixture conforms");
+    let mut wrong_status = answer.clone();
+    wrong_status["status"] = Value::from(422_u64);
+    assert!(
+        check_scripted_answer(&table, "jev", "classify", &wrong_status).is_err(),
+        "Jev classify accepted a success body at an unregistered 422 status"
+    );
+}
+
+#[test]
+fn openai_refusal_shape_requires_code_and_param() {
+    let table = table();
+    let body = sonic_rs::json!({
+        "error": {
+            "type": "invalid_request_error",
+            "message": "an OpenAI Decisions request has no published mapping to a legacy Decisions dialect",
+            "code": "decision_request_refused",
+            "param": null
+        }
+    });
+    table
+        .shapes
+        .check("openai-decisions", "decide", MessageKind::Error, &body)
+        .expect("the OpenAI refusal conforms");
+    for member in ["code", "param"] {
+        let mut missing = body.clone();
+        missing["error"]
+            .as_object_mut()
+            .expect("the error body is an object")
+            .remove(&member)
+            .expect("the control contains the required member");
+        assert!(
+            table
+                .shapes
+                .check("openai-decisions", "decide", MessageKind::Error, &missing)
+                .is_err(),
+            "OpenAI refusal accepted without {member}"
         );
     }
 }
@@ -572,13 +768,29 @@ fn the_plane_declines_exactly_the_refused_rows() {
                     cell.line
                 ));
             }
-            let said: Option<Value> = sonic_rs::from_slice(&answer).ok();
+            let said: Result<Value, _> = sonic_rs::from_slice(&answer);
+            let shape = said
+                .as_ref()
+                .map_err(|error| format!("invalid JSON: {error}"))
+                .and_then(|body| {
+                    table
+                        .shapes
+                        .check(&cell.caller, &cell.op, MessageKind::Error, body)
+                });
+            if let Err(why) = shape {
+                faults.push(format!(
+                    "cells.tsv:{} ({}): the caller's refusal body: {why}",
+                    cell.line,
+                    cell.label()
+                ));
+            }
+
             let error = caller.get("error");
             let field = |name| {
                 error
                     .and_then(|e| e.get(name))
                     .and_then(|w| w.as_str())
-                    .and_then(|pointer| said.as_ref().and_then(|said| at(said, pointer)))
+                    .and_then(|pointer| said.as_ref().ok().and_then(|said| at(said, pointer)))
             };
             let kind = field("kind");
             let kind_matches = if refusal.kind == "-" {
