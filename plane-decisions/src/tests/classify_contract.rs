@@ -1,6 +1,13 @@
 //! The classify contract the site promises (`/busbar/decisions/v1/classify`): 2 to 32 tiers, a
 //! checked answer, and the units a success bills. Every refusal sits beside its accepted neighbour.
 //! The plane's docs state no probability-sum tolerance, so only structural checks are asserted.
+use busbar_plugin_abi::fail::refused;
+use busbar_plugin_abi::plane as p;
+use busbar_plugin_abi::records::{tag, Reply, U32Rec, Writer};
+use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
+use busbar_plugin_test::{FakeNeeds, PlaneOut, PortError, TargetIn};
+use sonic_rs::{JsonValueTrait, Value};
+
 use crate::dialect::{self, classify_answer, classify_request};
 use crate::driven::tail;
 use crate::ir::classify::{Request, PATH};
@@ -40,6 +47,126 @@ fn answer(choice: &str, probabilities: &str) -> String {
 #[test]
 fn the_path_is_the_versioned_classify_route() {
     assert_eq!(PATH, "/busbar/decisions/v1/classify");
+}
+
+#[test]
+fn classify_rewrites_keep_the_upstream_request_and_normalized_answer_in_sync() {
+    let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = harness.open_plane("classify-rewrite", b"{}").unwrap();
+    let req = PlaneIn {
+        route: 3,
+        flags: p::RQ_PROJECT,
+        auth: 1,
+        method: "POST",
+        path: PATH,
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let target = TargetIn {
+        attempt: 1,
+        flags: 0,
+        dialect: "jev",
+        model: "provider-classifier",
+        base_path: "",
+        upstream: "https://classifier.example",
+        provider: "fixture",
+        params: &[],
+        admission: &[],
+    };
+    let original = br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"Summarize the note"}],"tiers":[{"label":"short","description":"A short task"},{"label":"detailed","description":"A task requiring detail"}]}"#;
+    let short = sonic_rs::json!({"label": "short", "description": "A short task"});
+    let multi_step =
+        sonic_rs::json!({"label": "multi-step", "description": "A task with several steps"});
+    let mut head = Reply::new();
+    head.put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .unwrap();
+
+    for (tiers, accepted, question, tier) in [
+        (
+            sonic_rs::json!([short, multi_step.clone()]),
+            true,
+            "Rewrite the note",
+            "multi-step",
+        ),
+        (
+            sonic_rs::json!([multi_step]),
+            false,
+            "Summarize the note",
+            "detailed",
+        ),
+    ] {
+        let rewrite = sonic_rs::to_vec(&sonic_rs::json!({
+            "messages": [{"role": "user", "content": {
+                "version": 1,
+                "messages": [{"role": "user", "text": "Rewrite the note"}],
+                "tiers": tiers,
+            }}],
+            "tools": [],
+        }))
+        .unwrap();
+        let mut session = port.request(&req, original, &mut |_| {}).unwrap();
+        let result = port.rewrite(&mut session, &rewrite, &mut |_| {});
+        if accepted {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(PortError::Refused {
+                    code: refused::R_INVALID,
+                    ..
+                })
+            ));
+        }
+
+        let mut sent = Vec::new();
+        port.upstream(&mut session, &target, &mut |out| {
+            if let PlaneOut::UpBody(bytes) = out {
+                sent.extend_from_slice(bytes);
+            }
+        })
+        .unwrap();
+        let sent: Value = sonic_rs::from_slice(&sent).unwrap();
+        assert_eq!(sent["model"].as_str(), Some("provider-classifier"));
+        assert_eq!(sent["state"][0]["text"].as_str(), Some(question));
+        let criteria = &sent["questions"]["complexity"]["criteria"];
+        assert!(criteria[tier].as_str().is_some());
+        assert_eq!(criteria["multi-step"].as_str().is_some(), accepted);
+        assert_eq!(criteria["detailed"].as_str().is_some(), !accepted);
+
+        let probabilities = format!(r#"{{"{tier}":0.75,"short":0.25}}"#);
+        let provider_answer = answer(tier, &probabilities);
+        let (mut status, mut response) = (None, Vec::new());
+        for (flags, bytes) in [
+            (p::P_HEAD, head.as_bytes()),
+            (p::P_BODY, provider_answer.as_bytes()),
+            (p::P_END, &[]),
+        ] {
+            port.piece(
+                &mut session,
+                p::FROM_UPSTREAM,
+                0,
+                flags,
+                bytes,
+                &mut |out| match out {
+                    PlaneOut::Respond { status: value } => status = Some(value),
+                    PlaneOut::Body(bytes) => response.extend_from_slice(bytes),
+                    _ => {}
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(status, Some(200));
+        let response: Value = sonic_rs::from_slice(&response).unwrap();
+        assert_eq!(response["label"].as_str(), Some(tier));
+        assert_eq!(response["probabilities"][tier].as_f64(), Some(0.75));
+        assert_eq!(response["probabilities"]["short"].as_f64(), Some(0.25));
+        port.end(session, &mut |_| {}).unwrap();
+    }
 }
 
 #[test]

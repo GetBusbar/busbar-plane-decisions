@@ -571,6 +571,14 @@ impl Plane for Decisions {
                     decision::document(&scratch.out, limit)
                         .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
                 }
+                // Both the upstream writer and response reader use the parsed classification.
+                // Validate the replacement before changing the session.
+                let classification = s
+                    .classification
+                    .is_some()
+                    .then(|| classify::Request::parse(&scratch.out))
+                    .transpose()
+                    .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
                 let offset = match &mut s.form {
                     Some(form) => {
                         if !form.replace_request(&mut s.body, &scratch.out) {
@@ -593,6 +601,7 @@ impl Plane for Decisions {
                     .ok()
                     .flatten()
                     .map(|(_, at)| shifted(at, offset));
+                s.classification = classification;
                 Ok(())
             }
             Ok(Some(driven::Rewrite::Unchanged)) => Ok(()),
