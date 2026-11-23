@@ -486,3 +486,47 @@ fn modality_metadata_is_validated_without_duplicating_token_billing() {
         None
     );
 }
+
+#[test]
+fn sibling_modality_metadata_uses_the_same_validation_and_headline_counts() {
+    let answer = core::str::from_utf8(ANSWER).unwrap();
+    let expected = normalized(PREDICATE, ANSWER).unwrap();
+    let entry = r#"{"modality":"text","tokens":1}"#;
+    let bounded = format!("[{}]", [entry; 16].join(","));
+    let oversized = format!("[{}]", [entry; 17].join(","));
+    for name in [
+        "cached_tokens_by_modality",
+        "output_tokens_by_modality",
+        "tool_use_tokens_by_modality",
+    ] {
+        let with_metadata = |metadata: &str| {
+            answer.replace(
+                r#""total_input_tokens":31"#,
+                &format!(r#""{name}":{metadata},"total_input_tokens":31"#),
+            )
+        };
+        let valid = with_metadata(&bounded);
+        assert_eq!(
+            normalized(PREDICATE, valid.as_bytes()).unwrap(),
+            expected,
+            "{name}"
+        );
+        for invalid in [
+            "{}",
+            r#"[{"modality":"unknown","tokens":1}]"#,
+            r#"[{"modality":"text","tokens":-1}]"#,
+            &oversized,
+        ] {
+            let bad = with_metadata(invalid);
+            assert!(
+                normalized(PREDICATE, bad.as_bytes()).is_err(),
+                "{name} {invalid}"
+            );
+            let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
+            reading.piece(bad.as_bytes());
+            let counts = reading.counts(Some(200)).unwrap();
+            assert_eq!(counts[1].unwrap().amount, 31);
+            assert_eq!(counts[2].unwrap().amount, 0);
+        }
+    }
+}

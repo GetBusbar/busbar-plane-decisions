@@ -16,8 +16,31 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
     if doc::member(reply, "error").is_some_and(|value| value != b"null") {
         return Err("provider returned an error in a success response");
     }
-    if let Some(modalities) =
-        doc::member(reply, "usage").and_then(|usage| doc::member(usage, "input_tokens_by_modality"))
+    let raw_usage = doc::member(reply, "usage");
+    if let Some(usage) = raw_usage {
+        validate_modality_usage(usage)?;
+    }
+    let answers = member(reply, "answers")?;
+    if doc::member_count(answers) != Some(request.question_count()) {
+        return Err("provider answer count mismatch");
+    }
+    Ok(Answer::new(
+        super::MODEL,
+        answers,
+        verdict,
+        raw_usage.map(usage),
+    ))
+}
+
+fn validate_modality_usage(usage: &[u8]) -> Result<()> {
+    for modalities in [
+        "input_tokens_by_modality",
+        "cached_tokens_by_modality",
+        "output_tokens_by_modality",
+        "tool_use_tokens_by_modality",
+    ]
+    .into_iter()
+    .filter_map(|name| doc::member(usage, name))
     {
         for (at, modality) in doc::Elems::new(modalities)
             .ok_or("invalid provider modality usage")?
@@ -37,16 +60,7 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
             }
         }
     }
-    let answers = member(reply, "answers")?;
-    if doc::member_count(answers) != Some(request.question_count()) {
-        return Err("provider answer count mismatch");
-    }
-    Ok(Answer::new(
-        super::MODEL,
-        answers,
-        verdict,
-        doc::member(reply, "usage").map(usage),
-    ))
+    Ok(())
 }
 
 /// The counts the plane's answer states as they are: the input count; the output count only
