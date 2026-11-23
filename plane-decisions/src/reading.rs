@@ -487,7 +487,19 @@ impl FarEndReading {
     /// usage parent, and nothing for a non-success.
     #[must_use]
     pub fn cut(&self, status: Option<u32>) -> Counts {
-        if !self.success(status) {
+        if !status.is_some_and(|s| (200..300).contains(&s)) {
+            return [None; 4];
+        }
+
+        // An unfinished spelling of null leaves any earlier error in effect.
+        let error = match self.scalar_of {
+            Some(Slot::Error) => match &self.scalar[..self.scalar_len] {
+                b"n" | b"nu" | b"nul" => self.error,
+                raw => Some(raw != b"null"),
+            },
+            _ => self.error,
+        };
+        if error == Some(true) {
             return [None; 4];
         }
 
@@ -562,8 +574,14 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
         return None;
     }
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-        Some((m, e)) => (m, e.parse::<i32>().ok()?),
-        None => (text, 0),
+        Some((mantissa, exponent)) => {
+            let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (mantissa, Some(exponent))
+        }
+        None => (text, None),
     };
     let (whole, fraction) = match mantissa.split_once('.') {
         Some((_, "")) => return None,
@@ -590,6 +608,10 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
     if value == 0 {
         return Some(0);
     }
+    let exponent = match exponent {
+        Some(exponent) => exponent.parse::<i32>().ok()?,
+        None => 0,
+    };
     let scale = exponent
         .checked_add(6)?
         .checked_sub(i32::try_from(fraction.len()).ok()?)?;

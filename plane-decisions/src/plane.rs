@@ -709,28 +709,36 @@ impl Decisions {
             return Ok(());
         }
         if flags & plane::P_BODY != 0 {
-            s.reading.piece(bytes);
-            if s.classification.is_some() || s.far_answer.rendered {
-                if !s.overflow {
-                    let limit = if s.classification.is_some() {
-                        classify::MAX_BYTES
-                    } else {
-                        decision::REPLY_LIMIT
-                    };
-                    if s.classified.len().saturating_add(bytes.len()) > limit {
-                        s.overflow = true;
-                        s.classified.clear();
-                    } else {
-                        s.classified.extend_from_slice(bytes);
-                    }
-                }
-            } else if !bytes.is_empty() {
-                out.put(tag::BODY, bytes)?;
-            }
+            Self::far_end_body(s, bytes, out)?;
         }
         let cut = flags & plane::P_ERROR != 0;
         if flags & plane::P_END != 0 || cut {
             self.finish(h, s, cut, out)?;
+        }
+        Ok(())
+    }
+
+    /// Read billable usage and deliver or buffer the body as the response mode requires.
+    fn far_end_body(s: &mut Session, bytes: &[u8], out: &mut impl Writer) -> Result<(), Fail> {
+        if s.status.is_none_or(|status| (200..300).contains(&status)) {
+            s.reading.piece(bytes);
+        }
+        if s.classification.is_some() || s.far_answer.rendered {
+            if !s.overflow {
+                let limit = if s.classification.is_some() {
+                    classify::MAX_BYTES
+                } else {
+                    decision::REPLY_LIMIT
+                };
+                if s.classified.len().saturating_add(bytes.len()) > limit {
+                    s.overflow = true;
+                    s.classified.clear();
+                } else {
+                    s.classified.extend_from_slice(bytes);
+                }
+            }
+        } else if !bytes.is_empty() {
+            out.put(tag::BODY, bytes)?;
         }
         Ok(())
     }
@@ -1100,6 +1108,49 @@ mod tests {
         assert_eq!(failure_class(500), Some(plane::FC_SERVER));
         assert_eq!(failure_class(503), Some(plane::FC_OVERLOADED));
         assert_eq!(failure_class(504), Some(plane::FC_TIMEOUT));
+    }
+
+    #[test]
+    fn a_body_with_a_known_non_success_status_skips_only_the_usage_scan() {
+        let body = br#"{"usage":{"units":2}}"#;
+        for (status, scan) in [
+            (None, true),
+            (Some(199), false),
+            (Some(200), true),
+            (Some(299), true),
+            (Some(300), false),
+            (Some(429), false),
+        ] {
+            for rendered in [false, true] {
+                let mut session = Session {
+                    status,
+                    far_answer: Answer {
+                        rendered,
+                        ..Answer::RELAYED
+                    },
+                    ..Session::default()
+                };
+                let mut out = Reply::new();
+                Decisions::far_end_body(&mut session, body, &mut out).unwrap();
+
+                if scan {
+                    let counts = session.reading.counts(Some(200)).unwrap();
+                    assert_eq!(counts[0].map(|units| units.amount), Some(2));
+                } else {
+                    assert_eq!(session.reading, FarEndReading::default());
+                }
+                if rendered {
+                    assert_eq!(session.classified.as_slice(), body);
+                    assert!(out.is_empty());
+                } else {
+                    let mut records = Records::new(out.as_bytes());
+                    let record = records.next().unwrap().unwrap();
+                    assert_eq!(record.tag, tag::BODY);
+                    assert_eq!(record.body, body);
+                    assert!(records.next().is_none());
+                }
+            }
+        }
     }
 
     #[test]

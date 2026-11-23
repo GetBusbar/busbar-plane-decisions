@@ -1281,6 +1281,52 @@ fn a_cut_after_a_repeated_count_cannot_bill_the_superseded_count() {
 }
 
 #[test]
+fn a_cut_only_lets_an_established_error_suppress_completed_counts() {
+    let kept = [
+        Some(Units {
+            class: DECISION,
+            source: Source::Reported,
+            amount: 2,
+        }),
+        None,
+        None,
+        None,
+    ];
+    for (error, expected) in [
+        ("", kept),
+        ("n", kept),
+        ("nu", kept),
+        ("nul", kept),
+        ("null", kept),
+        ("f", [None; 4]),
+        ("t", [None; 4]),
+        ("-", [None; 4]),
+        ("0", [None; 4]),
+        ("\"", [None; 4]),
+        ("[", [None; 4]),
+        ("{", [None; 4]),
+        (r#"true,"error":n"#, [None; 4]),
+        (r#"true,"error":nu"#, [None; 4]),
+        (r#"true,"error":nul"#, [None; 4]),
+        (r#"true,"error":null"#, kept),
+    ] {
+        let body = format!(r#"{{"usage":{{"units":2}},"error":{error}"#);
+        for at in 0..=body.len() {
+            let mut reading = FarEndReading::default();
+            reading.piece(&body.as_bytes()[..at]);
+            reading.piece(&body.as_bytes()[at..]);
+            assert_eq!(reading.cut(Some(200)), expected, "{body} split at {at}");
+            assert_eq!(reading.cut(None), [None; 4]);
+            assert_eq!(reading.cut(Some(503)), [None; 4]);
+        }
+    }
+    assert_eq!(
+        billed(200, br#"{"usage":{"units":2},"error":true,"error":null}"#),
+        Ok(vec![(DECISION, 2), (FEE, 1)])
+    );
+}
+
+#[test]
 fn exact_decimal_counts_survive_every_fragment_boundary() {
     for (raw, amount, source) in [
         ("27.5", 27_500_000, Source::ReportedMicros),
@@ -1289,6 +1335,9 @@ fn exact_decimal_counts_survive_every_fragment_boundary() {
         ("1e3", 1000, Source::Reported),
         ("0.000001", 1, Source::ReportedMicros),
         ("0.000000", 0, Source::Reported),
+        ("0e+2147483648", 0, Source::Reported),
+        ("0.000E-2147483649", 0, Source::Reported),
+        ("0e99999999999999999999999999999", 0, Source::Reported),
         (
             "9223372036854.775807",
             i64::MAX as u64,
@@ -1317,7 +1366,25 @@ fn exact_decimal_counts_survive_every_fragment_boundary() {
 
 #[test]
 fn refused_decision_counts_never_become_a_floor() {
-    for raw in ["0.0000001", "9223372036854.775808", "9223372036855", "-1"] {
+    for raw in [
+        "0.0000001",
+        "9223372036854.775808",
+        "9223372036855",
+        "-1",
+        "0e",
+        "0e+",
+        "0e-",
+        "0e+-1",
+        "0e1e2",
+        "0e２",
+        "00e2147483648",
+        "0.e2147483648",
+        "-0e2147483648",
+        "+0e2147483648",
+        "1e2147483648",
+        "1e-2147483649",
+        "0e999999999999999999999999999999",
+    ] {
         let body =
             format!(r#"{{"usage":{{"units":{raw},"input_tokens":27.1,"output_tokens":0}}}}"#);
         let mut reading = FarEndReading::default();
