@@ -172,29 +172,30 @@ pub(crate) fn classification<'a>(
         .ok_or("unknown classifier label")?;
     let confidence = match doc::member(answer, "confidence") {
         None | Some(NULL) => None,
-        Some(v) => Some(classify::probability(v).ok_or("invalid confidence")?),
+        Some(v) => Some(classify::Confidence::parse(v).ok_or("invalid confidence")?),
     };
     let probabilities = match doc::member(answer, "probabilities") {
         None | Some(NULL) => None,
         Some(list) => {
             // Every element names a tier and carries a probability; as many elements as
             // tiers, each tier then found, means each is named exactly once.
-            let mut elements = 0;
-            for element in doc::Elems::new(list).ok_or("incomplete probabilities")? {
+            let tiers = request.tiers();
+            let mut elements = doc::Elems::new(list).ok_or("incomplete probabilities")?;
+            for _ in tiers {
+                let element = elements.next().ok_or("incomplete probabilities")?;
                 request
                     .tier_of(doc::member(element, "value"))
                     .ok_or("incomplete probabilities")?;
                 doc::member(element, "probability").ok_or("invalid probabilities")?;
-                elements += 1;
             }
-            let numbers = classify::Probs::Listed(list);
-            if elements != request.tiers().len() {
+            if elements.next().is_some() {
                 return Err("incomplete probabilities");
             }
-            for (at, tier) in request.tiers().iter().enumerate() {
+            let numbers = classify::Probs::Listed(list);
+            for (at, tier) in tiers.iter().enumerate() {
                 numbers.of(at, tier).ok_or("incomplete probabilities")?;
             }
-            classify::consistent(request.tiers(), chosen, numbers)?;
+            classify::consistent(tiers, chosen, numbers)?;
             Some(numbers)
         }
     };

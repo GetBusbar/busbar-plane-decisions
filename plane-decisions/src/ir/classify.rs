@@ -21,10 +21,29 @@ pub(crate) const NULL: &[u8] = b"null";
 /// them.
 pub(crate) struct Answer<'a> {
     pub(crate) chosen: usize,
-    pub(crate) confidence: Option<f64>,
+    pub(crate) confidence: Option<Confidence<'a>>,
     pub(crate) probabilities: Option<Probs<'a>>,
     /// The bytes after the `probabilities` member: `,"schema":..,"source":..,"version":1}`.
     pub(crate) provenance: &'static [u8],
+}
+
+/// A validated confidence and its usual floating-point representation.
+pub(crate) struct Confidence<'a> {
+    source: &'a [u8],
+    exact: doc::Decimal<'a>,
+    approximate: f64,
+}
+
+impl<'a> Confidence<'a> {
+    /// A JSON confidence from 0 to 1.
+    pub(crate) fn parse(source: &'a [u8]) -> Option<Self> {
+        let (exact, approximate) = checked_probability(source)?;
+        Some(Self {
+            source,
+            exact,
+            approximate,
+        })
+    }
 }
 
 /// The reader of a dialect: a member's whole answer document (its trimmed JSON value) read into
@@ -242,7 +261,7 @@ impl Request {
         let confidence = if confident {
             match doc::member(answer, "confidence") {
                 None | Some(NULL) => None,
-                Some(v) => Some(probability(v).ok_or("invalid confidence")?),
+                Some(v) => Some(Confidence::parse(v).ok_or("invalid confidence")?),
             }
         } else {
             None
@@ -284,7 +303,15 @@ impl Request {
         out.extend_from_slice(br#"{"confidence":"#);
         match answer.confidence {
             Some(c) => {
-                sonic_rs::to_writer(&mut *out, &c).map_err(|_| "classification encoding failed")?
+                let start = out.len();
+                sonic_rs::to_writer(&mut *out, &c.approximate)
+                    .map_err(|_| "classification encoding failed")?;
+                // Keep the usual encoding if it represents the same decimal value.
+                let written = doc::Decimal::from_json(&out[start..]);
+                if !written.is_some_and(|p| p.cmp(c.exact).is_eq()) {
+                    out.truncate(start);
+                    out.extend_from_slice(c.source);
+                }
             }
             None => out.extend_from_slice(NULL),
         }
@@ -338,7 +365,10 @@ pub(crate) fn consistent(tiers: &[Tier], chosen: usize, numbers: Probs<'_>) -> R
             selected = Some(p);
         }
     }
-    if (sum - 1.0_f64).abs() > 1e-6 {
+    const SUM_TOLERANCE: f64 = 1e-6;
+    // Allow for rounding both when parsing each term and when adding it near a total of one.
+    let rounding = tiers.len() as f64 * f64::EPSILON;
+    if !(1.0 - SUM_TOLERANCE - rounding..=1.0 + SUM_TOLERANCE + rounding).contains(&sum) {
         return Err("unnormalized probabilities");
     }
     let selected = selected.ok_or("missing selected probability")?;
@@ -346,11 +376,6 @@ pub(crate) fn consistent(tiers: &[Tier], chosen: usize, numbers: Probs<'_>) -> R
         return Err("choice contradicts probabilities");
     }
     Ok(())
-}
-
-/// `value`, a number, as a probability: finite, from 0 to 1.
-pub(crate) fn probability(value: &[u8]) -> Option<f64> {
-    checked_probability(value).map(|(_, approximate)| approximate)
 }
 
 fn checked_probability(value: &[u8]) -> Option<(doc::Decimal<'_>, f64)> {
