@@ -188,6 +188,15 @@ impl Open for Decisions {
         // Where this plane's members sit in its block: every `models` entry is one member, read by
         // core with its member grammar and served on this plane alone (ROOT-TERM-CUT G4).
         d.upstream_path(MEMBER_PATH);
+        // Where this plane's member sets sit in its block (`decisions.pools.<name>.members`), and the words it
+        // names them and its members by. Disjoint from the member path above.
+        d.item_text(tag::D_GROUP_PATH, GROUP_PATH);
+        for &(slot, word) in METRIC_WORDS {
+            d.item_nested(D_METRIC_LABEL, |n| {
+                n.put_text(ML_SLOT, slot)?;
+                n.put_text(ML_WORD, word)
+            });
+        }
         // The native outbound credential presentation of each dialect, in core's generic fields:
         // core picks a keyed provider's style from these rows when it states no `auth:` (a 1.5.5
         // provider is migrated, never refused: BUSBAR-9007 otherwise). They stay until core's
@@ -229,6 +238,29 @@ const PRESENT_HEADER: &str = "header";
 
 /// Where this plane's members sit in its `decisions:` block (D_UPSTREAM_PATH).
 const MEMBER_PATH: &str = "/models/*";
+
+/// Where this plane's member sets sit in its `decisions:` block (D_GROUP_PATH): `decisions.pools.<name>`.
+/// Disjoint from [`MEMBER_PATH`].
+const GROUP_PATH: &str = "/pools/*";
+
+/// `D_METRIC_LABEL` (plane kind, 1.6 growth, describe): one metric word the plane owns; nested `ML_SLOT` then
+/// `ML_WORD`. The pinned SDK does not expose these tags yet, so they are stated raw.
+const D_METRIC_LABEL: u16 = 0x01B6;
+/// `ML_SLOT`: the slot core names (TEXT).
+const ML_SLOT: u16 = 0x01B7;
+/// `ML_WORD`: the plane's word for it (TEXT).
+const ML_WORD: u16 = 0x01B8;
+
+/// The `(slot, word)` pairs this plane states: the label keys core publishes a member set and a member under,
+/// and the nouns it speaks them in.
+const METRIC_WORDS: &[(&str, &str)] = &[
+    ("member_set_label", "pool"),
+    ("member_label", "model"),
+    ("noun.member_set", "pool"),
+    ("noun.member_sets", "pools"),
+    ("noun.member", "model"),
+    ("noun.members", "models"),
+];
 
 /// The provider keys this plane owns in a `providers:` entry (D_PROVIDER_SCHEMA): none. An attempt
 /// reads only core's projection (`Target.dialect`, `.model`, `.base_path`), so the closed empty
