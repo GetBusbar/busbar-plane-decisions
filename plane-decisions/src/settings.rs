@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane's settings: none of its own. Which models the plane serves, their providers, hooks, catalogue
-//! entries and credential mode are core's (`decisions.models`, `hooks`, `catalog`, `upstream_credentials`),
-//! so the bag the plane is opened with is read for its shape alone and carries nothing the plane acts on.
-//! Opening is the whole of the plane's boot: it holds no data, so there is nothing to convert and no marker
-//! to keep, and the settled answer is the bag as given.
+//! Core owns and validates the decisions settings. This module checks the settings bag's shape.
+//! The plane retains the bag to read `catalog` descriptions and release dates for model listings.
+//! The plane holds no persistent data to convert, and opening leaves the settings bag as given.
 
 use busbar_plugin_abi::fail::{refused, Fail};
 

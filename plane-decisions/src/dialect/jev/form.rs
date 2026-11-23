@@ -6,12 +6,11 @@
 //! part under a unique, non-empty name. The body grammar is RFC 2046 §5.1.1's; the form's, RFC
 //! 7578's.
 //!
-//! The plane relays the caller's bytes as they are, under the caller's own document type. It reads
-//! the form only to find the request part, whose `model` routes the call, and it refuses a form two
-//! readers could read two ways (the model busbar admitted would then not be the one the far end
-//! runs): no preamble, a CRLF before every boundary, no part header written twice, no name
-//! written twice or in the RFC 2231 `name*` spelling, no backslash in a quoted parameter, and
-//! nothing after the close but its line end.
+//! The plane relays the form under the caller's document type, with model splices and hook
+//! rewrites limited to the request part. It rejects a preamble, boundaries without a leading
+//! CRLF after the first boundary, repeated `Content-Type` or `Content-Disposition` within a
+//! part, repeated `name` parameters or the RFC 2231 `name*` spelling, backslashes in quoted
+//! parameters, and content after the closing boundary other than its line end.
 
 use core::ops::Range;
 use std::collections::BTreeSet;

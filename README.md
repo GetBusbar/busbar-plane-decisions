@@ -12,24 +12,28 @@ First-party signed kind:plane plugin cdylib: the decisions plane, packaged as a 
 ## What it is for
 
 `busbar-plane-decisions` is busbar's decisions plane: a decision request routed by its `model` to a
-decision provider, governed and metered as busbar meters a request. Its two original dialects are
-direct HTTP+JSON relays of the caller's body (only the top-level `model` is rewritten, to the
-route's `upstream_model`; a bound request-stage hook's rewrite replaces the document):
+decision provider, governed and metered as busbar meters a request. Its two original dialects
+relay native requests.
 
-- `jev`: `POST /v1/systemone`;
-- `nanojev`: `POST /api/evaluate`.
+- `jev` accepts JSON or `multipart/form-data` at `POST /v1/systemone`. The first form part,
+  named `request`, holds the JSON document. Each image travels in its own named part.
+- `nanojev` accepts JSON at `POST /api/evaluate`.
+
+Busbar rewrites the JSON document's top-level `model` to the route's `upstream_model` when
+configured. A bound request-stage hook can replace the JSON document. In a multipart
+request these edits apply to the `request` part, and the image parts pass through unchanged.
 
 The opt-in `gemini-decisions` profile translates `POST /v1/decisions` to Google's native Decisions
 API. Its supported subset and distinct accounting are described below; it is not a generic Gemini
 text-generation profile.
 
-It bills in the classes
-`decision`, `input_tokens` and `output_tokens`: `jev` reads `usage.units` (one decision when absent)
-and the usage's tokens; `nanojev` reads `execution.states`. A count is an exact non-negative
-decimal: a whole one bills whole units, a fractional one (`2.5`) bills exact micro-units. A
-successful answer without a decision count is relayed unchanged and bills one decision at the
-plane's floor. A missing `nanojev` count, or a success whose body is not a JSON object, also raises
-a usage warning; an absent `jev` count does not.
+The legacy dialects bill in the classes `decision`, `request`, `input_tokens` and
+`output_tokens`. Jev reads `usage.units` and the usage's tokens. NanoJev reads
+`execution.states`. Each completed, successful upstream answer counts one `request` fee unit.
+Reported counts are exact non-negative decimals. A fractional count such as `2.5` bills in exact
+micro-units. A successful native answer without a decision count is relayed unchanged and bills
+one decision at the plane's floor. The floor also applies to classification over these dialects.
+A missing NanoJev count or a non-object success body also raises a usage warning.
 
 ## Config
 
@@ -44,12 +48,12 @@ bag that is one JSON object and writes nothing back: it holds no data, so there 
 
 The plane declares no error number of its own. A success whose usage count cannot be read is logged by the
 plane (benign-recurring: each instance warns once per dialect and member, and logs later occurrences at
-debug). A count that is present but unreadable (not an exact non-negative decimal within the store's range,
-e.g. a string, `null`, a negative number, one finer than a micro-unit, or one spelled in more than 31
-bytes) is refused, never replaced by the floor: the plane states an audit row `usage.count_refused` and
-bills only the readable counts. A missing count bills the floor of one decision.
-That legacy floor applies only to Jev/NanoJev. Gemini missing usage remains unknown and raises a
-measurement diagnostic; valid sibling token counts still settle.
+debug). Jev and NanoJev treat a `null` count as absent. A missing decision count on a successful
+upstream answer bills the one-decision floor. A present unreadable legacy count, such as a string,
+a negative number, a number finer than a micro-unit, or one spelled in more than 31 bytes, produces
+an audit row `usage.count_refused`. Unreadable counts are excluded from billing, and the floor
+substitutes only for an absent decision count. Gemini missing usage remains unknown and raises a
+measurement diagnostic. Valid sibling token counts still settle.
 
 ## Gemini Decision 1 inline compatibility
 
@@ -71,9 +75,9 @@ names, typed choice values and score labels. Native `noul`, choice and score res
 before any success body is sent; confidence values are never synthesized. Toward a Gemini member
 this is a bounded compatibility subset. Toward an `openai-decisions` member (provider origin
 `https://api.openai.com`) the same `POST /v1/decisions` request is relayed whole to OpenAI's own
-endpoint, every member OpenAI admits included, with only `model` spliced; the answer, its status and
-its `Retry-After` come back as sent, and `usage.input_tokens` and `usage.output_tokens` bill as exact
-integers with no decision count, request fee or floor.
+endpoint with only `model` spliced. The response retains its body, status and
+`Retry-After` header (up to 128 bytes). It bills only `usage.input_tokens` and
+`usage.output_tokens` as exact non-negative integers.
 
 Input can be text or ordered user messages containing text and inline image parts. Top-level
 `audio` and `videos` accept base64 data URLs or `{content_type,base64}` objects and follow input
@@ -83,11 +87,13 @@ four audio clips, two videos, 20 MiB aggregate decoded inline media, 32 MiB inpu
 dimensions, duration and context tokens. Configured host bounds may be smaller.
 
 Remote media, PDFs, box questions, non-user roles, tool/history blocks, streaming, caching and
-generation options are explicitly unsupported. Unsupported fields, duplicate object members and
-cross-profile requests are refused before egress. The existing classification operation does not
-target Gemini. Local `/v1/decisions` errors have an `error` object with `type`, `code`, `message`
-and `param`; upstream non-successes preserve native status, bounded error JSON and Retry-After.
-Malformed or oversized upstream answers become bounded 502 errors while known usage still settles.
+generation options are explicitly unsupported. The translator rejects unsupported fields and
+duplicate object members before egress. Local `/v1/decisions` errors have an `error`
+object with `type`, `code`, `message` and `param`. Gemini non-successes preserve the upstream
+status and body when the body is valid JSON within the size and depth limits, its object keys are
+unique, and `error.message` is a string. A preserved response also carries a nonempty
+`Retry-After` up to 128 bytes. Malformed or oversized Gemini responses become bounded 502 errors while known usage
+from an upstream success still settles.
 
 This incremental slice refuses `/v1/systemone` → Gemini before egress. That translation remains
 planned: legacy System One declares a Jev admission minimum before target selection, so enabling
@@ -111,13 +117,16 @@ qualification remain separate work; an existing Jev-shaped endpoint is not provi
 ## Build
 
 ```bash
-cargo build --release -p busbar-plane-decisions-plugin
+cargo build --release --locked -p busbar-plane-decisions-plugin --lib --features dropped-in
 ```
 
 ## Tests
 
+Set `BUSBAR_PLUGIN_CDYLIB` to the absolute path of the dropped-in library from the build
+above. The following Linux example uses Cargo's default target directory.
+
 ```bash
-cargo test --workspace --locked
+BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_plane_decisions_plugin.so" cargo test --release --workspace --locked
 ```
 
 ## License
@@ -132,9 +141,28 @@ Apache-2.0. See [LICENSE](LICENSE).
 {"version":1,"model":"classifier","messages":[{"role":"user","text":"Summarize this sentence"}],"tiers":[{"label":"easy","description":"Simple requests","examples":[]},{"label":"hard","description":"Requests requiring several reasoning steps","examples":[]}]}
 ```
 
-The bounded window must end in a nonempty user message, contain only user/assistant roles and at most 33 messages, and name 2–32 distinct tiers. Jev routes to its native `questions.complexity` Choice; NanoJev routes one `states` item to `/api/evaluate`. NanoJev's strict batch envelope contains only `states`; routing model selection stays in host custody. The plane buffers at most 64 KiB of provider response and returns only `version`, `label`, optional `confidence`/`probabilities`, `source` and `schema`. The result schema is `jev-choice-v1` or `nanojev-choice-v1`. Unknown labels, invalid probabilities, unsupported response shapes and overflow produce a bounded generic 502 response. Reported upstream usage still bills even if normalization fails. Ordinary `/v1/systemone` and `/api/evaluate` requests retain byte-faithful relay behavior.
+The window must end in a nonempty user message, contain only user and assistant roles, and
+contain at most 33 messages. Each request names 2–32 distinct tiers.
 
-Jev confidence uses its documented explicit field when supplied; absent confidence stays absent. Native NanoJev has no recognized confidence field, so its normalized confidence remains absent. No formula is inferred from arbitrary scores, and NanoJev probabilities are not claimed to be calibrated. Consumers should default to abstention on missing confidence.
+| Target dialect | Provider request | Provider answer | Result schema |
+|---|---|---|---|
+| `jev` | Window as `state` and a Choice at `questions.complexity` | Choice at `answers.complexity` | `jev-choice-v1` |
+| `nanojev` | One `states` item named `complexity`, with the window as JSON text and a Choice at `questions.complexity` | One `complexity` state whose `answers.complexity` is a Choice | `nanojev-choice-v1` |
+| `openai-decisions` | Window as ordered input messages and one `complexity` choice question with tier labels as values | One choice answer naming a tier label | `openai-choice-v1` |
+| `gemini-decisions` | User-only window as ordered text parts and one choice question at `q000` with keyed criteria | Choice at `answers.q000` naming a criterion key, with confidence and probabilities | `gemini-choice-v1` |
+
+Gemini requires the effective upstream model `gemini-decision-1` and refuses a window with
+any assistant message before egress. The NanoJev request contains only the `states` envelope.
+The plane buffers at most 64 KiB of provider response and returns `version`, `label`,
+`confidence`, `probabilities`, `source` and `schema`. Probability keys in the result are tier
+labels. Missing confidence and probabilities are represented as `null`. Jev and OpenAI report
+confidence when provided, and NanoJev always yields `null` confidence. Consumers should default
+to abstention on missing confidence.
+
+Upstream non-successes, unknown labels, invalid probabilities, unsupported response shapes and
+overflow produce a bounded 502 `classification_unavailable`. Readable usage from successful
+upstream responses still bills when normalization fails. See the detailed mappings in the
+[Decisions guide](docs/decisions.md#versioned-text-classification).
 
 Provider contracts: [TypeSafe System One API](https://docs.typesafe.ai/api/system-one), [NanoJev inference input and output implementation](https://github.com/TianyuCodings/NanoJev/blob/main/scripts/predict_toy_decisions.py). Fixtures follow the Choice schemas inspected on 10 November 2026; unsupported provider variants fail normalization.
 

@@ -30,12 +30,15 @@ The decisions plane gives applications a stable model name for a decision servic
 
 | Dialect | Endpoint | Reported decision units |
 |---|---|---|
-| `jev` | `POST /v1/systemone` | `usage.units` |
+| `jev` | `POST /v1/systemone` (JSON or `multipart/form-data`) | `usage.units` |
 | `nanojev` | `POST /api/evaluate` | `execution.states` |
 | `gemini-decisions` | `POST /v1/decisions` (OpenAI's wire, translated to Google's `POST /v1beta/decisions`) | none: `usage.total_input_tokens` and a zero `total_output_tokens` |
 | `openai-decisions` | `POST /v1/decisions` (OpenAI's wire, relayed to OpenAI's `POST /v1/decisions`) | none: `usage.input_tokens` and `usage.output_tokens` |
 
 A dialect's endpoint is served only while a configured model uses it. No `decisions:` models means no active decision route.
+
+In a Jev multipart body, the first part is the JSON document named `request`, followed by separate
+named image parts. Busbar applies model splices and request-hook rewrites within the JSON part.
 
 `GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. The LLM plane lists on the same path, and Busbar picks the listing by what the key may see: when every name the key may see is a decision model it answers in this shape; when the key also reaches LLM pools or models it answers the LLM plane's listing (OpenAI `{"object":"list","data":[...]}`, every visible name). A key granted only decision models therefore reads `ModelMetadataList`. The same jev listing is also served at `GET /busbar/decisions/v1/models` whatever else the key may see.
 
@@ -93,7 +96,24 @@ See [provider connections](https://github.com/GetBusbar/busbar/blob/main/docs/pr
 
 ## Usage and failures
 
-The plane reports `decision`, `input_tokens`, and `output_tokens`. Valid fractional counts retain micro-unit precision. A successful response with a missing decision count uses a floor of one decision; malformed or negative counts are refused rather than replaced with a guessed value. Missing NanoJev counts also raise a usage warning. The `gemini-decisions` and `openai-decisions` dialects bill tokens only, each as an exact non-negative integer: no decision count, no request fee and no floor. OpenAI's cached and cache-write tokens are inside `usage.input_tokens` and are not billed again; `total_tokens` and the `*_details` members bill nothing. A far end's error is relayed whole with its status (and, for OpenAI, its `Retry-After`), is not retried and bills nothing.
+Jev and NanoJev report `decision` and one `request` fee unit per completed, successful
+upstream answer. Jev also reports `input_tokens` and `output_tokens` when supplied. Valid fractional counts retain
+micro-unit precision. A missing or `null` decision count on an upstream success bills the
+one-decision floor. For NanoJev that also raises a usage warning. Malformed or negative counts
+are excluded from billing.
+
+The `gemini-decisions` and `openai-decisions` dialects bill only the `input_tokens` and
+`output_tokens` classes as exact non-negative integers. OpenAI includes cached and cache-write
+tokens in `usage.input_tokens`. Its `total_tokens` and `*_details` fields contribute no
+additional units.
+
+An upstream HTTP non-success ends the attempt without a retry and bills zero usage. On native
+Jev, NanoJev and OpenAI relays, the caller receives the upstream status, content type and body. OpenAI also relays `Retry-After` up
+to 128 bytes. For Gemini translation on `/v1/decisions`, an upstream non-success preserves its
+status and body when it is valid JSON with unique object keys and a string `error.message`,
+within 4 MiB and JSON depth 100. It also preserves a nonempty `Retry-After` up to 128 bytes. A malformed or
+oversized Gemini response yields a local 502. For classification, upstream non-successes and
+unusable provider answers yield a bounded 502 `classification_unavailable`.
 
 The returned decision is the service's answer. Busbar does not claim to evaluate its quality or manage versions of the service's decision logic.
 
@@ -103,7 +123,7 @@ The returned decision is the service's answer. Busbar does not claim to evaluate
 
 Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization. Reported upstream usage still bills when normalization fails. Native `/v1/systemone` and `/api/evaluate` calls keep their separate relay behavior.
 
-The classify route reaches a `jev`, `nanojev`, `openai-decisions` or `gemini-decisions` member. For an `openai-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's), `input` as the ordered `{type: message, role, content}` window, and one `choice` question named `complexity` whose choices are the tiers (the tier label as `value`, its criterion JSON text as `description`); 2 to 32 tiers fits OpenAI's 2 to 255 unique choices. The answer must hold exactly one element, of type `choice`, whose `choice` is a string equal to one tier label; `confidence` must be a number from 0 to 1 (absent stays null); `probabilities`, an array of `{value, probability}`, must name every tier once and nothing else, sum to one and not contradict the choice. The response carries `"schema":"openai-choice-v1"` and `"source":"openai-decisions"`. A refusal answer, a boolean choice, a second answer or any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input and output tokens as OpenAI reports them, with no decision floor and no request fee. `/v1/systemone` still never reaches an `openai-decisions` member.
+The classify route reaches a `jev`, `nanojev`, `openai-decisions` or `gemini-decisions` member. For an `openai-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's), `input` as the ordered `{type: message, role, content}` window, and one `choice` question named `complexity` whose choices are the tiers (the tier label as `value`, its criterion JSON text as `description`). The 2–32 tiers fit OpenAI's range of 2–255 unique choices. The answer must hold exactly one element of type `choice`, whose `choice` is a string equal to one tier label. Non-null `confidence` must be a number from 0 to 1. Non-null `probabilities` must be an array of `{value, probability}` that must name every tier once, sum to one and agree with the choice. Absent confidence or probabilities are returned as `null`. The response carries `"schema":"openai-choice-v1"` and `"source":"openai-decisions"`. A refusal answer, a boolean choice, a second answer or any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input and output tokens as OpenAI reports them, with no decision floor and no request fee. `/v1/systemone` still never reaches an `openai-decisions` member.
 
 For a `gemini-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's; only `gemini-decision-1`), `input` as the window's texts in order, each a `{type: text, text}` part (a window with an `assistant` message is refused: Gemini's input carries no role), and one `choice` question under the key `q000` whose `criteria` are the tiers in label order under the keys `c000`, `c001`, ..., each the JSON text `{value, description}` (the tier label as `value`, its criterion JSON text as `description`). The answer must hold exactly the one answer `q000`, of type `choice`, whose `choice` is one criterion key; `confidence` must be a number from 0 to 1 and `probabilities` must name every criterion key once and nothing else, sum to one and not contradict the choice (Google requires both of a `choice` answer). The response carries `"schema":"gemini-choice-v1"` and `"source":"gemini-decisions"`. Any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input tokens as Google reports them, with no decision floor and no request fee.
 
@@ -113,8 +133,8 @@ A dialect is a far end's wire: the word a provider entry's `protocol` names, the
 
 1. Pin the vendor's published document under `plane-decisions-plugin/tests/vendor_spec/`: the verbatim file, its sha256 and its fetch date, with any machine-readable source recorded by commit and sha256. Write the cases from it, each first asserting the pinned line it rests on, and push them red before the fix.
 2. In `plane-decisions/src/dialect/mod.rs` (the registry), add the word to `DIALECTS`, its index constant, and its claim in `CLAIMS` (verb and far-end path). Add a route only if callers speak a new wire: `openai-decisions` has none, since callers already speak OpenAI's wire on `POST /v1/decisions`.
-3. In `plane-decisions/src/reading.rs`, add its `USAGE` row: the member holding the counts, the counts in decision, input-token and output-token order, and whether the native-token rule applies (tokens only, each an exact non-negative integer, no decision count, no request fee, no floor). Declare a new billable class only for a unit the vendor bills that the plane does not have.
-4. In `plane-decisions/src/plane.rs`, state its pair rule in `supported_pair` (and `classify_reaches`), and add its column to the table above and its rows to `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv` (the guard `tests/xdialect_table.rs` fails until every new pair is a row): a relay (the same wire on both sides, the body sent as it came with only `model` spliced) or a translation (a codec with `encode` and `normalize`). Check which head fields the far end's answer must keep: the relay passes the status, the document type and the body, so OpenAI's `Retry-After` is its `ANSWER` (`relays_wait`; a translating dialect sets `rendered`), reached through `dialect::answer`.
+3. In the dialect's `mod.rs`, define `USAGE` with the parent member and count paths in metering order (decision or total, input tokens, output tokens). Set the billing rules there and dispatch the constant through `usage` in `plane-decisions/src/dialect/mod.rs`. Declare a billable class only for a new billing unit.
+4. In `plane-decisions/src/dialect/mod.rs`, update `reaches` and `classify_reaches`, and wire the dialect's readers and writers into the registry. Add the dialect's column to the endpoint matrix and add its rows to `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`. The `tests/xdialect_table.rs` guard checks each pair. Register the response policy through `dialect::answer`. OpenAI sets `relays_wait` in its `ANSWER` to relay `Retry-After`, and a dialect that buffers and transforms provider responses sets `rendered`.
 5. For a new caller wire only: its refusal envelope in its writer, reached through `dialect::refusal_body`.
 6. Add the catalog entry (name, `protocol`, `base_url`, `auth`) to the engine's `providers.yaml` and its row to the engine's provider docs, and the dialect's row to the table above.
 7. Register the vendor's own test suite if it publishes one; otherwise say that none exists.

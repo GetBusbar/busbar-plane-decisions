@@ -413,11 +413,9 @@ impl FarEndReading {
         self.usage().native
     }
 
-    /// What the answer bills, read at the last piece: a non-success bills nothing; a success bills one `decision` (the plane's floor,
-    /// [`Source::Floor`]), or the whole count its
-    /// `/usage/units` reports (the hosted provider's count), its `/usage/input_tokens`
-    /// and `/usage/output_tokens` where it reports them, and the request fee (`1` of
-    /// [`tail::FEE_PER_REQUEST`]: a refused or failed unit owes none).
+    /// What the completed answer bills. Upstream failures bill nothing. Legacy successes bill a
+    /// reported decision count or [`Source::Floor`] when it is absent, one [`tail::CLASS_REQUEST`]
+    /// fee unit, and any reported tokens. Native-token successes bill only reported tokens.
     pub fn counts(&self, status: Option<u32>) -> Result<Counts, UnreadableUsage> {
         if !self.success(status) {
             return Ok([None; 4]);
