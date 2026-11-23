@@ -24,3 +24,8 @@ pub(crate) const REQUEST: Rules = Rules {
     unadmitted: 422,
     ..Rules::PLAIN
 };
+
+/// The native request's model, splice location and hook document as borrowed IR facts.
+pub(crate) fn facts(body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
+    crate::ir::decision::RequestFacts::read(body)
+}

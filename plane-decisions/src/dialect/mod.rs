@@ -156,10 +156,12 @@ pub(crate) fn refusal_body(dialect: u32, status: u16, text: &str, put: Put<'_>) 
     }
 }
 
-/// Read the caller's governance facts. The typed-question ingress and its native relay share
-/// their reader; legacy dialects retain the common document facts until their readers move here.
+/// Read the caller's governance facts through its ingress dialect's reader. The typed-question
+/// ingress and its native relay share a reader; each legacy dialect states its own facts.
 pub(crate) fn read_facts(ingress: u32, body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
     match ingress {
+        DIALECT_JEV => jev::read::facts(body),
+        DIALECT_NANOJEV => nanojev::read::facts(body),
         DIALECT_GEMINI | DIALECT_OPENAI => openai_decisions::read::facts(body),
         _ => crate::ir::decision::RequestFacts::read(body),
     }
