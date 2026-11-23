@@ -29,7 +29,8 @@ fn encoded(body: &[u8]) -> Result<Vec<u8>, &'static str> {
 fn normalized(body: &[u8], answer: &[u8]) -> Result<Vec<u8>, &'static str> {
     let request = parsed(body)?;
     let mut output = Vec::new();
-    read::normalize(&request, "gemini-decision-1", answer, &mut output)?;
+    let answer = read::answer(&request, answer)?;
+    openai_decisions::write::answer(&request, &answer, &mut output)?;
     Ok(output)
 }
 

@@ -7,6 +7,12 @@ use crate::ir::decision::{
 };
 use crate::{doc, spans};
 
+/// Read the governance facts without imposing a cross-dialect writer's representability rules.
+/// A native request may carry controls and question kinds that only its own endpoint understands.
+pub(crate) fn facts(body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
+    crate::ir::decision::RequestFacts::read(body)
+}
+
 /// The members a request may have, in the order [`request`] holds them.
 const TOP: [&str; 6] = ["model", "input", "questions", "images", "audio", "videos"];
 

@@ -1,12 +1,12 @@
 //! The `gemini-decisions` dialect: Gemini's native Decisions API. Its writer renders the decision
 //! IR as the native request ([`write`]); its reader judges the native answer against the IR and
-//! renders the plane's decision answer ([`read`]). It imports only the IR.
+//! states it as the IR's answer ([`read`]). It imports only the IR.
 
 pub(crate) mod read;
 pub(crate) mod write;
 
 /// The one native model this dialect's requests are encoded for ([`write::encode`] refuses any
-/// other, and [`read::normalize`] names it in the answer).
+/// other, and [`read::answer`] names it in the answer).
 pub(crate) const MODEL: &str = "gemini-decision-1";
 
 /// The header Gemini's decisions endpoint takes the key in; the other dialects take
@@ -14,7 +14,7 @@ pub(crate) const MODEL: &str = "gemini-decision-1";
 pub(crate) const KEY_HEADER: &str = "x-goog-api-key";
 
 /// A native answer is read whole and the caller's decision answer rendered from it
-/// ([`read::normalize`]); the far end's wait reaches the caller with it.
+/// ([`read::answer`]); the far end's wait reaches the caller with it.
 pub(crate) const ANSWER: Answer = Answer {
     rendered: true,
     relays_wait: false,
