@@ -82,6 +82,7 @@ import stat
 import sys
 
 rc = int(sys.argv[1])
+MAX_VERDICT_BYTES = 1024 * 1024
 
 
 def read_product_verdict():
@@ -90,10 +91,13 @@ def read_product_verdict():
         fd = os.open("verdict.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=suite)
     finally:
         os.close(suite)
-    with os.fdopen(fd, encoding="utf-8") as stream:
+    with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("expected a regular verdict file")
-        return json.load(stream)
+        payload = stream.read(MAX_VERDICT_BYTES + 1)
+        if len(payload) > MAX_VERDICT_BYTES:
+            raise ValueError(f"product verdict exceeds the {MAX_VERDICT_BYTES}-byte limit")
+        return json.loads(payload.decode("utf-8"))
 
 
 def translate(verdict, command_exit):

@@ -7,7 +7,7 @@ scratch="$(mktemp -d "${TMPDIR:-/tmp}/external-jev-selftest.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 export CONFORMANCE_OUT="$scratch/out" BUSBAR_CHECKOUT="$scratch" BUSBAR_PIN=test-pin
 export BUSBAR_BIN="$scratch/product" P="$scratch" BUSBAR_CONFORMANCE_BIN="$scratch/product"
-unset PRODUCT_DIR_LINK PLUGIN_VERDICT_LINK
+unset PRODUCT_DIR_LINK PLUGIN_VERDICT_LINK PRODUCT_VERDICT_SIZE
 
 cat > "$BUSBAR_CONFORMANCE_BIN" <<'SH'
 #!/usr/bin/env bash
@@ -20,6 +20,15 @@ if [ -n "${PRODUCT_DIR_LINK:-}" ]; then
 elif [ -n "$PRODUCT_VERDICT" ]; then
   mkdir -p -- "$2/decisions-jev"
   printf '%s\n' "$PRODUCT_VERDICT" > "$2/decisions-jev/verdict.json"
+  if [ -n "${PRODUCT_VERDICT_SIZE:-}" ]; then
+    python3 -I - "$2/decisions-jev/verdict.json" "$PRODUCT_VERDICT_SIZE" <<'PY_SIZE'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+with path.open("ab") as stream:
+    stream.write(b" " * (int(sys.argv[2]) - stream.tell()))
+PY_SIZE
+  fi
 fi
 if [ -n "${PLUGIN_VERDICT_LINK:-}" ]; then
   ln -s -- "$PLUGIN_VERDICT_LINK" "$2/verdict.json"
@@ -38,6 +47,7 @@ check() {
   fi
   python3 -I - "$CONFORMANCE_OUT" "$status" "$reason" "$payload" <<'PY'
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -51,7 +61,9 @@ assert verdict.pop("armed") is (status != "not-run"), verdict
 assert reason in verdict.pop("reason"), verdict
 assert not verdict, verdict
 product = root / "decisions-jev" / "verdict.json"
-if payload:
+if payload and "PRODUCT_VERDICT_SIZE" in os.environ:
+    assert product.stat().st_size == int(os.environ["PRODUCT_VERDICT_SIZE"])
+elif payload:
     assert product.read_text(encoding="utf-8") == payload + "\n"
 else:
     assert not product.exists(), product
@@ -61,6 +73,8 @@ PY
 v2='{"schema":"busbar.conformance.verdict/2","suite":"decisions-jev"'
 pass="$v2,\"status\":\"pass\",\"reason\":\"\",\"counts\":{\"total\":24}}"
 check "$pass" 0 0 pass ""
+PRODUCT_VERDICT_SIZE=1048576 check "$pass" 0 0 pass ""
+PRODUCT_VERDICT_SIZE=1048577 check "$pass" 0 1 fail "exceeds the 1048576-byte limit"
 check "$pass" 7 7 fail "the product command exited 7"
 check "$v2,\"status\":\"partial\",\"reason\":\"first: http.models\"}" 1 1 fail "first: http.models"
 check "$v2,\"status\":\"failed\",\"reason\":\"the control leg failed\"}" 0 1 fail "the control leg failed"
