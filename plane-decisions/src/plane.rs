@@ -646,12 +646,7 @@ impl Plane for Decisions {
                 "the rewrite names no document this plane can apply",
             )),
             Err(driven::NotApplied::Model(other)) => {
-                let cut = other
-                    .named
-                    .char_indices()
-                    .nth(64)
-                    .map_or(other.named.len(), |(at, _)| at);
-                cold::rewrite_names_another_model(h, &other.named[..cut]);
+                cold::rewrite_names_another_model(h, &other.named);
                 Err(Fail::refused_because(
                     refused::R_INVALID,
                     "a rewrite may not name another model than the request's",

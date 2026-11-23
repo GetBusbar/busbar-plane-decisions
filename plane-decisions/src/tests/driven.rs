@@ -853,7 +853,7 @@ fn a_rewrite_naming_a_non_string_model_does_not_state_it() {
     let Err(NotApplied::Model(ModelRewritten { named })) = refused else {
         panic!("a non-string model is refused: {refused:?}");
     };
-    assert!(!named.contains("SECRET-3"), "{named}");
+    assert_eq!(named, "<an object>");
 }
 
 #[test]
@@ -878,6 +878,28 @@ fn a_rewrite_naming_another_model_is_refused() {
         ),
         Ok(Some(br#"{"state":{}}"#.to_vec()))
     );
+}
+
+#[test]
+fn a_rewrite_refusal_keeps_the_first_64_decoded_characters() {
+    let body = br#"{"model":"m","state":{}}"#;
+    let plain = "한".repeat(63);
+    let escaped = r"\u00e9".repeat(61);
+    for (model, named) in [
+        (format!(r#""{plain}🙂x""#), format!("{plain}🙂")),
+        (
+            format!(r#""{escaped}\/\n\uD83D\uDE42\u00e7""#),
+            format!("{}/\n🙂", "é".repeat(61)),
+        ),
+    ] {
+        let rewrite = format!(r#"{{"messages":[{{"content":{{"model":{model}}}}}]}}"#);
+        assert_eq!(
+            rewritten(body, rewrite.as_bytes(), "m"),
+            Err(NotApplied::Model(ModelRewritten {
+                named: named.into()
+            }))
+        );
+    }
 }
 
 #[test]
@@ -1664,11 +1686,16 @@ fn a_rewrite_names_its_document_by_the_last_object_message() {
 }
 
 /// A rewrite whose `model` is an array or a scalar other than the routed name is refused, the array
-/// named by its kind and the scalar as written.
+/// named by its kind and the number normalized.
 #[test]
 fn a_rewrite_naming_an_array_or_number_model_is_refused_by_kind() {
     let body = br#"{"model":"m","state":{}}"#;
-    for (model, named) in [("[1]", "<an array>"), ("7", "7"), ("true", "true")] {
+    for (model, named) in [
+        ("[1]", "<an array>"),
+        ("7", "7"),
+        ("1E2", "1e+2"),
+        ("true", "true"),
+    ] {
         assert_eq!(
             rewritten(
                 body,
@@ -1679,6 +1706,25 @@ fn a_rewrite_naming_an_array_or_number_model_is_refused_by_kind() {
                 named: named.into()
             })),
             "{model}"
+        );
+    }
+}
+
+#[test]
+fn a_rewrite_refusal_bounds_the_normalized_number() {
+    let body = br#"{"model":"m"}"#;
+    let mantissa = "7".repeat(61);
+    for (model, named) in [
+        ("7".repeat(65), "7".repeat(64)),
+        (format!("{mantissa}E2345"), format!("{mantissa}e+2")),
+        (format!("{mantissa}E-2345"), format!("{mantissa}e-2")),
+    ] {
+        let rewrite = format!(r#"{{"messages":[{{"content":{{"model":{model}}}}}]}}"#);
+        assert_eq!(
+            rewritten(body, rewrite.as_bytes(), "m"),
+            Err(NotApplied::Model(ModelRewritten {
+                named: named.into()
+            }))
         );
     }
 }
