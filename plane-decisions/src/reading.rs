@@ -550,7 +550,7 @@ fn integer_tokens(members: [Member; 3], usage: &Usage) -> Counts {
     [None, input, output, None]
 }
 
-/// Read a reported decimal exactly, refusing negative, inexact, or out-of-store-range counts.
+/// Read a reported JSON number exactly, refusing negative, inexact, or out-of-store-range counts.
 #[must_use]
 pub fn count(raw: &[u8]) -> Option<Count> {
     parse_micros(raw).map(Count)
@@ -567,8 +567,13 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
         Some((m, e)) => (m, e.parse::<i32>().ok()?),
         None => (text, 0),
     };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (mantissa, ""),
+    };
     if whole.is_empty()
+        || (whole.len() > 1 && whole.starts_with('0'))
         || !whole
             .bytes()
             .chain(fraction.bytes())
@@ -590,19 +595,24 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
     let scale = exponent
         .checked_add(6)?
         .checked_sub(i32::try_from(fraction.len()).ok()?)?;
-    let micros = if scale >= 0 {
-        value.checked_mul(10u128.checked_pow(u32::try_from(scale).ok()?)?)?
-    } else {
-        let divisor = 10u128.checked_pow(u32::try_from(-scale).ok()?)?;
-        if !value.is_multiple_of(divisor) {
-            return None;
-        }
-        value / divisor
-    };
+    let micros = scale_micros(value, scale)?;
     if micros <= COUNT_MAX_MICROS {
         u64::try_from(micros).ok()
     } else {
         None
+    }
+}
+
+/// Apply a decimal scale, requiring an exact integer result.
+fn scale_micros(value: u128, scale: i32) -> Option<u128> {
+    if scale >= 0 {
+        value.checked_mul(10u128.checked_pow(u32::try_from(scale).ok()?)?)
+    } else {
+        let divisor = 10u128.checked_pow(scale.unsigned_abs())?;
+        if !value.is_multiple_of(divisor) {
+            return None;
+        }
+        Some(value / divisor)
     }
 }
 
@@ -638,6 +648,20 @@ mod count_tests {
         assert_eq!(micros("2.50"), Some(2_500_000));
         assert_eq!(micros("1e3"), Some(1_000_000_000));
         assert_eq!(micros("25e-1"), Some(2_500_000));
+        assert_eq!(micros("1E+01"), Some(10_000_000));
+        assert_eq!(micros("0.0"), Some(0));
+        assert_eq!(micros("9223372036854.775807"), Some(i64::MAX as u64));
+    }
+
+    #[test]
+    fn the_smallest_signed_scale_exceeds_the_divisor_range() {
+        assert_eq!(scale_micros(1, i32::MIN), None);
+    }
+
+    #[test]
+    fn count_requires_valid_json_decimal_spelling() {
+        assert_eq!(micros("01"), None);
+        assert_eq!(micros("1."), None);
     }
 
     #[test]
