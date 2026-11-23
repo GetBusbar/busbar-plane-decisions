@@ -68,8 +68,30 @@ fn typed_choices_repeated_names_and_order_survive_a_reordered_provider_map() {
 #[test]
 fn score_labels_and_fractional_score_are_restored_without_confidence_inference() {
     let body = br#"{"model":"alias","input":"Evidence","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"low","description":"small"},{"label":"high"}]}]}"#;
-    let answer = br#"{"answers":{"q000":{"type":"score","score":0.75,"confidence":0.2,"probabilities":{"1":0.75,"0":0.25},"legend":{"0":"native low","1":"native high"}}}}"#;
-    assert_eq!(normalized(body, answer).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"score","score":0.75,"confidence":0.2,"probabilities":[{"value":0,"label":"low","probability":0.25},{"value":1,"label":"high","probability":0.75}]}]}"#);
+    let answer = r#"{"answers":{"\u0071000":{"type":"score","score":0.75,"confidence":0.2,"probabilities":{"1":0.75,"\u0030":0.25},"legend":{"0":"native low","\u0031":"native high"}}}}"#;
+    assert_eq!(normalized(body, answer.as_bytes()).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"score","score":0.75,"confidence":0.2,"probabilities":[{"value":0,"label":"low","probability":0.25},{"value":1,"label":"high","probability":0.75}]}]}"#);
+    for (from, to, message) in [
+        (
+            r#""answers":{"#,
+            r#""answers":{"q001":{},"#,
+            "provider answer count mismatch",
+        ),
+        (
+            r#""probabilities":{"#,
+            r#""probabilities":{"2":0,"#,
+            "provider option count mismatch",
+        ),
+        (
+            r#""legend":{"#,
+            r#""legend":{"2":"extra","#,
+            "provider legend mismatch",
+        ),
+    ] {
+        assert_eq!(
+            normalized(body, answer.replace(from, to).as_bytes()),
+            Err(message)
+        );
+    }
 }
 
 #[test]
@@ -82,17 +104,23 @@ fn a_keyed_systemone_request_is_not_this_ingress() {
 
 #[test]
 fn inline_media_preserves_content_order_then_audio_then_video() {
-    let body = br#"{"model":"alias","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"before"},{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_text","text":"after"}]}],"audio":[{"content_type":"audio/wav","base64":"AA=="}],"videos":["data:video/mp4;base64,AA=="],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
-    let wire = encoded(body).unwrap();
-    assert_eq!(doc::member(&wire, "input"), Some(&br#"[{"type":"text","text":"before"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"text","text":"after"},{"type":"audio","mime_type":"audio/wav","data":"AA=="},{"type":"video","mime_type":"video/mp4","data":"AA=="}]"#[..]));
+    let body = r#"{"model":"alias","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"before"},{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_text","text":"after"}]}],"audio":[{"content_type":"audio/wav","base64":"/w=="}],"videos":["data:video/mp4;base64,AA=="],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    let wire = encoded(body.as_bytes()).unwrap();
+    assert_eq!(doc::member(&wire, "input"), Some(&br#"[{"type":"text","text":"before"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"text","text":"after"},{"type":"audio","mime_type":"audio/wav","data":"/w=="},{"type":"video","mime_type":"video/mp4","data":"AA=="}]"#[..]));
+    let escaped = body
+        .replace(
+            "data:image/png;base64,AA==",
+            r"\u0064ata:image\/png;base64\u002cAA==",
+        )
+        .replace("audio/wav", r"audio\/wav")
+        .replace("/w==", r"\/w\u003d=");
+    assert_eq!(encoded(escaped.as_bytes()).unwrap(), wire);
     for replacement in [
         "https://example.invalid/image.png",
         "data:image/png;base64,AA=",
         "data:application/pdf;base64,AA==",
     ] {
-        let malformed = String::from_utf8(body.to_vec())
-            .unwrap()
-            .replace("data:image/png;base64,AA==", replacement);
+        let malformed = body.replace("data:image/png;base64,AA==", replacement);
         assert!(encoded(malformed.as_bytes()).is_err(), "{replacement}");
     }
 }

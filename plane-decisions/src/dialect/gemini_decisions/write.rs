@@ -1,6 +1,8 @@
 //! The `gemini-decisions` request writer: the decision IR rendered as Gemini's native Decisions
 //! request; no networking, credentials or pricing.
 
+use std::borrow::Cow;
+
 use base64::Engine as _;
 
 use crate::doc;
@@ -204,27 +206,34 @@ fn text_part(raw: &[u8], media: &mut Media, out: &mut Output<'_>) {
     out.raw(b"}");
 }
 
+/// Read a string span from the validated request, borrowing its contents when there are no escapes.
+fn media_string(raw: &[u8]) -> Option<Cow<'_, str>> {
+    let [b'"', content @ .., b'"'] = raw else {
+        return None;
+    };
+    if content.contains(&b'\\') {
+        sonic_rs::from_slice::<String>(raw).ok().map(Cow::Owned)
+    } else {
+        core::str::from_utf8(content).ok().map(Cow::Borrowed)
+    }
+}
+
 fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -> Result<()> {
-    let (data, mime);
-    let url;
     if raw.first() == Some(&b'"') {
-        url = sonic_rs::from_slice::<String>(raw).map_err(|_| "invalid media data URL")?;
-        let (header, bytes) = url
+        let url = media_string(raw).ok_or("invalid media data URL")?;
+        let (header, data) = url
             .strip_prefix("data:")
             .and_then(|value| value.split_once(','))
             .ok_or("remote media is unsupported; supply an inline base64 data URL")?;
-        mime = header
+        let mime = header
             .strip_suffix(";base64")
             .filter(|mime| !mime.contains(';'))
             .ok_or("invalid base64 media type")?;
-        data = bytes;
         emit_media(kind, mime, data, media, out)
     } else {
         fields(raw, &["content_type", "base64"])?;
-        let mime = sonic_rs::from_slice::<String>(member(raw, "content_type")?)
-            .map_err(|_| "invalid media type")?;
-        let data = sonic_rs::from_slice::<String>(member(raw, "base64")?)
-            .map_err(|_| "invalid media base64")?;
+        let mime = media_string(member(raw, "content_type")?).ok_or("invalid media type")?;
+        let data = media_string(member(raw, "base64")?).ok_or("invalid media base64")?;
         emit_media(kind, &mime, &data, media, out)
     }
 }

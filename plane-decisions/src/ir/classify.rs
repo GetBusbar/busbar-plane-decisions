@@ -223,7 +223,8 @@ impl Request {
     /// The answer `answer` to the one question of a typed-question map ([`Request::questions`]):
     /// a `choice` naming one tier label; its `confidence`, read only where the dialect documents
     /// one (`confident`), absent or a number from 0 to 1; its `probabilities`, when present, an
-    /// object naming every tier once and nothing else. `provenance` closes the normalized answer.
+    /// object naming every tier once and nothing else. [`Self::normalize`] has already checked for
+    /// unique member names. `provenance` closes the normalized answer.
     pub(crate) fn choice<'a>(
         &self,
         answer: &'a [u8],
@@ -249,7 +250,7 @@ impl Request {
         let probabilities = match doc::member(answer, "probabilities") {
             None | Some(NULL) => None,
             Some(map) => {
-                if map.first() != Some(&b'{') || doc::distinct_keys(map) != Some(self.tiers.len()) {
+                if doc::member_count(map) != Some(self.tiers.len()) {
                     return Err("incomplete probabilities");
                 }
                 consistent(&self.tiers, chosen, |_, tier| {

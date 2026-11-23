@@ -38,7 +38,7 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
         }
     }
     let answers = member(reply, "answers")?;
-    if doc::distinct_keys(answers) != Some(request.question_count()) {
+    if doc::member_count(answers) != Some(request.question_count()) {
         return Err("provider answer count mismatch");
     }
     Ok(Answer::new(
@@ -64,7 +64,8 @@ fn usage(usage: &[u8]) -> Usage<'_> {
     }
 }
 
-/// The answer to `question`, the request's question at `at`, judged against it.
+/// The answer to `question`, the request's question at `at`, judged against it. [`answer`] has
+/// already checked that the reply has unique member names.
 fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<Verdict<'b>> {
     let answer = member(answers, id_text(&id(b'q', at)))?;
     match &question.kind {
@@ -88,7 +89,7 @@ fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<
             let confidence = member(answer, "confidence")?;
             probability(confidence)?;
             let probabilities = member(answer, "probabilities")?;
-            if doc::distinct_keys(probabilities) != Some(options.len()) {
+            if doc::member_count(probabilities) != Some(options.len()) {
                 return Err("provider option count mismatch");
             }
             if score {
@@ -98,7 +99,7 @@ fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<
                     return Err("score outside rubric");
                 }
                 let legend = member(answer, "legend")?;
-                if doc::distinct_keys(legend) != Some(options.len()) {
+                if doc::member_count(legend) != Some(options.len()) {
                     return Err("provider legend mismatch");
                 }
                 for index in 0..options.len() {
@@ -164,7 +165,7 @@ const CLASSIFICATION_PROVENANCE: &[u8] =
 /// wrote, read into the contract: `answers` holds exactly the one question it asked, of type
 /// `choice`, whose `choice` names one tier by its criterion key; `confidence` is a number from 0
 /// to 1 and `probabilities` names every criterion key once and nothing else (Google requires both
-/// of a `choice` answer).
+/// of a `choice` answer). [`classify::Request::normalize`] has already checked for unique names.
 pub(crate) fn classification<'a>(
     request: &classify::Request,
     value: &'a [u8],
@@ -173,7 +174,7 @@ pub(crate) fn classification<'a>(
         return Err("provider returned an error in a success response");
     }
     let answer = doc::member(value, "answers")
-        .filter(|answers| doc::distinct_keys(answers) == Some(1))
+        .filter(|answers| doc::member_count(answers) == Some(1))
         .and_then(|answers| doc::member(answers, id_text(&id(b'q', 0))))
         .ok_or("invalid classifier answers")?;
     if !doc::names(doc::member(answer, "type"), "choice") {
@@ -189,7 +190,7 @@ pub(crate) fn classification<'a>(
         .and_then(classify::probability)
         .ok_or("invalid confidence")?;
     let numbers = doc::member(answer, "probabilities")
-        .filter(|map| map.first() == Some(&b'{') && doc::distinct_keys(map) == Some(tiers.len()))
+        .filter(|map| doc::member_count(map) == Some(tiers.len()))
         .map(classify::Probs::Placed)
         .ok_or("incomplete probabilities")?;
     classify::consistent(tiers, chosen, |at, tier| {

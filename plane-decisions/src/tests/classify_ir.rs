@@ -80,8 +80,10 @@ fn classification_preserves_absent_confidence_and_validates_probabilities() {
 #[test]
 fn classification_requires_unique_answer_and_probability_names() {
     let r = request();
-    let valid = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#;
+    let valid = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"h\u0061rd":0.1}}}}"#;
     assert!(normalized(&r, valid, 0).is_ok());
+    let extra = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1,"extra":0}}}}"#;
+    assert_eq!(normalized(&r, extra, 0), Err("incomplete probabilities"));
     for duplicate in [
         br#"{"answers":{"complexity":{"type":"choice","choice":"easy"},"complexity":{"type":"choice","choice":"easy"}}}"#.as_slice(),
         br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1,"h\u0061rd":0.1}}}}"#,
