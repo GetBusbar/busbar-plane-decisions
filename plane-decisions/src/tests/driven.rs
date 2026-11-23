@@ -1365,6 +1365,105 @@ fn exact_decimal_counts_survive_every_fragment_boundary() {
 }
 
 #[test]
+fn a_malformed_usage_member_does_not_bill_and_readable_siblings_do() {
+    for units in [
+        r#""units" 4"#,
+        r#""units" : : 4"#,
+        r#""units" 2 : 4"#,
+        r#""units": , 4"#,
+        r#""units":"four" 4"#,
+        r#""units":{"amount":4} 4"#,
+        r#""units":9,"units" 4"#,
+    ] {
+        let body = format!(r#"{{"usage":{{"input_tokens":3,{units},"output_tokens":5}}}}"#);
+        for at in 0..=body.len() {
+            let mut reading = FarEndReading::default();
+            reading.piece(&body.as_bytes()[..at]);
+            reading.piece(&body.as_bytes()[at..]);
+            assert_eq!(
+                reading.counts(Some(200)),
+                Err(UnreadableUsage(crate::codec::PTR_USAGE_UNITS)),
+                "{body} split at {at}"
+            );
+            let kept = reading.floored(Some(200));
+            assert_eq!(kept[0], None);
+            assert_eq!(kept[1].map(|u| u.amount), Some(3));
+            assert_eq!(kept[2].map(|u| u.amount), Some(5));
+            assert_eq!(reading.cut(Some(200)), [None, kept[1], kept[2], None]);
+        }
+    }
+}
+
+#[test]
+fn a_usage_parent_only_reads_its_associated_object_value() {
+    for usage in [
+        r#""usage" {"units":2}"#,
+        r#""usage" :: {"units":2}"#,
+        r#""usage" null : {"units":2}"#,
+        r#""usage":null {"units":2}"#,
+    ] {
+        let body = format!(r#"{{"usage":{{"units":9}}, {usage}}}"#);
+        for at in 0..=body.len() {
+            let mut reading = FarEndReading::default();
+            reading.piece(&body.as_bytes()[..at]);
+            reading.piece(&body.as_bytes()[at..]);
+            let counts = reading.counts(Some(200)).unwrap();
+            assert_eq!(
+                counts[0].map(|u| u.source),
+                Some(Source::Floor),
+                "{body} split at {at}"
+            );
+            assert_eq!(reading.cut(Some(200)), [None; 4]);
+        }
+    }
+}
+
+#[test]
+fn an_error_member_only_reads_its_associated_value() {
+    for (error, success) in [
+        (r#""error" true"#, true),
+        (r#""error" :: true"#, true),
+        (r#""error":null true"#, true),
+        (r#""error":true,"error" null"#, false),
+        (r#""error":true,"error" :: null"#, false),
+    ] {
+        let body = format!(r#"{{"usage":{{"units":2}}, {error}}}"#);
+        for at in 0..=body.len() {
+            let mut reading = FarEndReading::default();
+            reading.piece(&body.as_bytes()[..at]);
+            reading.piece(&body.as_bytes()[at..]);
+            assert_eq!(reading.success(Some(200)), success, "{body} split at {at}");
+            assert_eq!(
+                reading.cut(Some(200))[0].map(|u| u.amount),
+                success.then_some(2)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_colon_separated_count_at_eof_settles_only_on_normal_completion() {
+    let body = b"{\"usage\" \r\n : {\"input_tokens\" : 3, \"units\"\t: 2.5";
+    for at in 0..=body.len() {
+        let mut reading = FarEndReading::default();
+        reading.piece(&body[..at]);
+        reading.piece(&body[at..]);
+        let counts = reading.counts(Some(200)).unwrap();
+        assert_eq!(
+            counts[0],
+            Some(Units {
+                class: DECISION,
+                source: Source::ReportedMicros,
+                amount: 2_500_000,
+            }),
+            "split at {at}"
+        );
+        assert_eq!(counts[1].map(|u| u.amount), Some(3));
+        assert_eq!(reading.cut(Some(200)), [None, counts[1], None, None]);
+    }
+}
+
+#[test]
 fn refused_decision_counts_never_become_a_floor() {
     for raw in [
         "0.0000001",

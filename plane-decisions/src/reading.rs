@@ -78,13 +78,22 @@ pub(crate) enum Member {
 /// What a member of the answer is to the reading: `/error`, the dialect's usage parent (`/usage`
 /// for `jev`, `/execution` for `nanojev`), one of the three usage
 /// counts (by its index in its dialect's [`Usage::counted`]), or none of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
-    #[default]
     Other,
     Error,
     Usage,
     Count(usize),
+}
+
+/// The next part of an object member at the current depth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Field {
+    #[default]
+    Other,
+    Key,
+    Colon(Slot),
+    Value(Slot),
 }
 
 /// The longest member name compared ("output_tokens"), with room.
@@ -107,10 +116,9 @@ const SCALAR_CAP: usize = 32;
 pub struct FarEndReading {
     /// The nesting depth: `1` inside the top-level value.
     depth: u32,
-    /// Whether the container at depth 1 and at depth 2 is an object.
-    object: [bool; 3],
-    /// In an object at depth 1 or 2: the next string is a member name.
-    want_key: bool,
+    /// Whether the container at depth 2 is the usage object.
+    usage_object: bool,
+    field: Field,
     /// Inside a string; the string is a member name; the last byte was its escape.
     in_str: bool,
     str_key: bool,
@@ -122,8 +130,6 @@ pub struct FarEndReading {
     /// In a member name: the hex digits of a `\u` escape still to read, and their value so far.
     hex_left: u8,
     hex: u32,
-    /// The member a value at depth 1, and at depth 2, belongs to.
-    at: [Slot; 3],
     /// The scalar being read for `scalar_of` (cut at [`SCALAR_CAP`]: a longer one is no count).
     scalar: [u8; SCALAR_CAP],
     scalar_len: usize,
@@ -177,25 +183,14 @@ impl FarEndReading {
         }
     }
 
-    /// The member at the current depth a value starting now belongs to.
-    fn slot(&self) -> Slot {
-        match self.depth {
-            1 if self.object[1] => self.at[1],
-            2 if self.object[2] && self.at[1] == Slot::Usage => self.at[2],
-            _ => Slot::Other,
-        }
-    }
-
     /// Whether the container the reading is in is an object it reads member names of.
     fn in_object(&self) -> bool {
-        matches!(self.depth, 1 | 2) && self.object[self.depth as usize]
+        (self.depth == 1 && self.root_object) || (self.depth == 2 && self.usage_object)
     }
 
     /// A value starts: `scalar` = it is a bare scalar (a number, `true`, `false`, `null`).
-    fn value(&mut self, scalar: Option<u8>) {
-        let slot = self.slot();
+    fn value(&mut self, slot: Slot, scalar: Option<u8>) {
         match (slot, scalar) {
-            (Slot::Usage, _) => self.members = [Member::Absent; 3],
             (Slot::Error, None) => self.error = Some(true),
             (Slot::Count(i), None) => self.members[i] = Member::Unreadable,
             (Slot::Error | Slot::Count(_), Some(b)) => {
@@ -257,16 +252,12 @@ impl FarEndReading {
         };
         // A repeated usage parent, or a repeated count inside it, supersedes what was read before
         // it from the key on: an answer cut before the new value is read whole bills none of it.
-        match (self.depth, named) {
-            (1, Slot::Usage) => self.members = [Member::Absent; 3],
-            (2, Slot::Count(i)) if self.object[2] && self.at[1] == Slot::Usage => {
-                self.members[i] = Member::Absent;
-            }
+        match named {
+            Slot::Usage => self.members = [Member::Absent; 3],
+            Slot::Count(i) => self.members[i] = Member::Absent,
             _ => {}
         }
-        if let 1 | 2 = self.depth {
-            self.at[self.depth as usize] = named;
-        }
+        self.field = Field::Colon(named);
     }
 
     /// One decoded byte of the member name being read.
@@ -346,38 +337,56 @@ impl FarEndReading {
             self.end_scalar();
         }
 
-        if !self.rooted && !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0xEF | 0xBB | 0xBF) {
+        if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+            return;
+        }
+        if !self.rooted && !matches!(b, 0xEF | 0xBB | 0xBF) {
             self.rooted = true;
             self.root_object = b == b'{';
         }
+
+        // A field's slot is available only for its first value after a single colon.
+        let field = core::mem::take(&mut self.field);
+        let slot = match (field, b) {
+            (Field::Colon(slot), b':') => {
+                self.field = Field::Value(slot);
+                return;
+            }
+            (Field::Value(slot), b) if !matches!(b, b':' | b',' | b'}' | b']') => slot,
+            (Field::Colon(Slot::Count(i)) | Field::Value(Slot::Count(i)), _) => {
+                self.members[i] = Member::Unreadable;
+                Slot::Other
+            }
+            _ => Slot::Other,
+        };
+
         match b {
-            b' ' | b'\t' | b'\n' | b'\r' | b':' => {}
             b'"' => {
                 self.in_str = true;
                 self.escaped = false;
-                self.str_key = self.in_object() && self.want_key;
+                self.str_key = field == Field::Key;
                 if self.str_key {
                     self.key_len = 0;
-                    self.want_key = false;
                 } else {
-                    self.value(None);
+                    self.value(slot, None);
                 }
             }
             b'{' | b'[' => {
-                self.value(None);
+                self.value(slot, None);
                 self.depth = self.depth.saturating_add(1);
-                if let 1 | 2 = self.depth {
-                    self.object[self.depth as usize] = b == b'{';
-                    self.at[self.depth as usize] = Slot::Other;
+                if self.depth == 2 {
+                    self.usage_object = b == b'{' && slot == Slot::Usage;
                 }
-                self.want_key = b == b'{';
+                if self.in_object() {
+                    self.field = Field::Key;
+                }
             }
             b'}' | b']' => {
                 self.depth = self.depth.saturating_sub(1);
-                self.want_key = false;
             }
-            b',' => self.want_key = self.in_object(),
-            _ => self.value(Some(b)),
+            b',' if self.in_object() => self.field = Field::Key,
+            b',' | b':' => {}
+            _ => self.value(slot, Some(b)),
         }
     }
 
