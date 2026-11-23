@@ -2,6 +2,7 @@
 //! decision IR it answers, rendered as the plane's decision answer to the caller.
 
 use crate::doc;
+use crate::ir::classify;
 use crate::ir::decision::{
     self, fields, id, id_text, member, string, token, Kind, Output, Request, Result,
 };
@@ -183,4 +184,51 @@ fn probability(raw: &[u8]) -> Result<f64> {
         .ok()
         .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
         .ok_or("invalid provider probability")
+}
+
+/// The members that close the normalized classify answer of a Gemini Decisions member.
+const CLASSIFICATION_PROVENANCE: &[u8] =
+    br#","schema":"gemini-choice-v1","source":"gemini-decisions","version":1}"#;
+
+/// A native Decisions answer `value` to the classify request [`super::write::classification`]
+/// wrote, read into the contract: `answers` holds exactly the one question it asked, of type
+/// `choice`, whose `choice` names one tier by its criterion key; `confidence` is a number from 0
+/// to 1 and `probabilities` names every criterion key once and nothing else (Google requires both
+/// of a `choice` answer).
+pub(crate) fn classification<'a>(
+    request: &classify::Request,
+    value: &'a [u8],
+) -> classify::Result<classify::Answer<'a>> {
+    if doc::member(value, "error").is_some_and(|error| error != classify::NULL) {
+        return Err("provider returned an error in a success response");
+    }
+    let answer = doc::member(value, "answers")
+        .filter(|answers| doc::distinct_keys(answers) == Some(1))
+        .and_then(|answers| doc::member(answers, id_text(&id(b'q', 0))))
+        .ok_or("invalid classifier answers")?;
+    if !doc::names(doc::member(answer, "type"), "choice") {
+        return Err("unsupported classifier answer schema");
+    }
+    let tiers = request.tiers();
+    let chosen = doc::member(answer, "choice")
+        .and_then(|choice| {
+            (0..tiers.len()).find(|at| doc::names(Some(choice), id_text(&id(b'c', *at))))
+        })
+        .ok_or("unknown classifier label")?;
+    let confidence = doc::member(answer, "confidence")
+        .and_then(classify::probability)
+        .ok_or("invalid confidence")?;
+    let numbers = doc::member(answer, "probabilities")
+        .filter(|map| map.first() == Some(&b'{') && doc::distinct_keys(map) == Some(tiers.len()))
+        .map(classify::Probs::Placed)
+        .ok_or("incomplete probabilities")?;
+    classify::consistent(tiers, chosen, |at, tier| {
+        numbers.of(at, tier).and_then(classify::probability)
+    })?;
+    Ok(classify::Answer {
+        chosen,
+        confidence: Some(confidence),
+        probabilities: Some(numbers),
+        provenance: CLASSIFICATION_PROVENANCE,
+    })
 }

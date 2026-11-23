@@ -42,7 +42,7 @@ openai-decisions	nanojev	decide	whole	openai-predicate	refused	400 invalid_reque
 classify	jev	classify	whole	classify-jev	served	-	-
 classify	nanojev	classify	whole	classify-nanojev	served	-	-
 classify	openai-decisions	classify	whole	classify-openai	served	-	-
-classify	gemini-decisions	classify	whole	classify-jev	refused	400 api_usage_error the classify contract has no gemini-decisions request writer	-
+classify	gemini-decisions	classify	whole	classify-gemini	served	-	-
 jev	jev	decide	whole	billing	served	-	-
 nanojev	nanojev	decide	whole	billing	served	-	-
 openai-decisions	gemini-decisions	decide	whole	billing	served	-	-

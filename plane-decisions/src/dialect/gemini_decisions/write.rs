@@ -4,11 +4,19 @@
 use base64::Engine as _;
 
 use crate::doc;
+use crate::ir::classify::{self, INSTRUCTIONS};
 use crate::ir::decision::{
     self, fields, id, id_text, member, string, Kind, Output, Request, Result,
 };
 
 const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
+
+/// Why a request for another model is not encoded: the dialect's requests are for [`super::MODEL`].
+const MODEL_REQUIRED: &str = "Gemini Decisions requires upstream model gemini-decision-1";
+
+/// Why a classify window with an assistant turn reaches no Gemini member: Gemini's `input` is
+/// content with no role, and an assistant turn is never sent as the user's.
+const NO_ROLES: &str = "Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request";
 
 #[derive(Default)]
 struct Media {
@@ -21,7 +29,7 @@ struct Media {
 
 pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) -> Result<()> {
     if model != super::MODEL {
-        return Err("Gemini Decisions requires upstream model gemini-decision-1");
+        return Err(MODEL_REQUIRED);
     }
     let mut out = Output::new(bytes, decision::REQUEST_LIMIT);
     out.raw(b"{\"model\":");
@@ -76,6 +84,59 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     }
     out.raw(b"}}");
     out.finish()
+}
+
+/// The native request a classify `request` asks of a member, for `upstream` (else the caller's own
+/// model), appended to `out`, or why it has none: the window as text parts in order, and the one
+/// `choice` question whose criteria are the tiers in label order, each the option text
+/// `{value, description}` [`encode`] writes for a decision option (the tier label as `value`, its
+/// criterion JSON text as `description`, as the `openai-decisions` writer states a tier).
+pub(crate) fn classification(
+    request: &classify::Request,
+    upstream: Option<&str>,
+    out: &mut Vec<u8>,
+) -> classify::Result<()> {
+    let model = upstream.unwrap_or(request.model());
+    if model != super::MODEL {
+        return Err(MODEL_REQUIRED);
+    }
+    if request.messages().any(|(role, _)| role != "user") {
+        return Err(NO_ROLES);
+    }
+    let mut put = |piece: &[u8]| out.extend_from_slice(piece);
+    put(br#"{"model":"#);
+    doc::put_string(model, &mut put);
+    put(br#","input":["#);
+    for (at, (_, text)) in request.messages().enumerate() {
+        if at != 0 {
+            put(b",");
+        }
+        put(br#"{"type":"text","text":"#);
+        doc::put_string(text, &mut put);
+        put(b"}");
+    }
+    put(br#"],"questions":{""#);
+    put(&id(b'q', 0));
+    put(br#"":{"instructions":"#);
+    doc::put_string(INSTRUCTIONS, &mut put);
+    put(br#","type":"choice","criteria":{"#);
+    for (at, tier) in request.tiers().iter().enumerate() {
+        if at != 0 {
+            put(b",");
+        }
+        put(b"\"");
+        put(&id(b'c', at));
+        put(br#"":""#);
+        let mut text = |piece: &[u8]| doc::put_escaped(piece, &mut put);
+        text(br#"{"value":"#);
+        doc::put_string(tier.label(), &mut text);
+        text(br#","description":""#);
+        tier.criterion(&mut |piece: &[u8]| doc::put_escaped(piece, &mut text));
+        text(br#""}"#);
+        put(b"\"");
+    }
+    put(b"}}}}");
+    Ok(())
 }
 
 fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {

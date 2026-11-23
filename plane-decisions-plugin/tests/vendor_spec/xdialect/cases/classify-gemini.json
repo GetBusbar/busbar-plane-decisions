@@ -1,0 +1,35 @@
+{
+  "id": "classify-gemini",
+  "op": "classify",
+  "caller": {"classify": {
+      "error": {"kind": "/detail/error_type", "words": "/detail/message"},
+      "whole": {
+        "path": "/busbar/decisions/v1/classify",
+        "content_type": "application/json",
+        "body": {
+          "version": 1,
+          "model": "m-{upstream}",
+          "messages": [{"role": "user", "text": "Plan the database migration for our three regions."}],
+          "tiers": [
+            {"label": "easy", "description": "A short factual answer"},
+            {"label": "hard", "description": "Multi-step reasoning across sources", "examples": ["Plan a migration"]}
+          ]
+        }
+      }
+    }},
+  "upstream": {
+    "gemini-decisions": {"whole": {"route": "POST /v1beta/decisions", "answer": {"status": 200, "body":
+      {"answers": {"q000": {"type": "choice", "choice": "c001", "confidence": 0.8, "probabilities": {"c000": 0.2, "c001": 0.8}}}, "usage": {"input_tokens_by_modality": [{"modality": "text", "tokens": 40}], "total_input_tokens": 40, "total_output_tokens": 0, "total_tokens": 40}}}}}
+  },
+  "facts": [
+    {"id": "version", "on": "request", "at": {"classify": "/body/version", "gemini-decisions": "@route"}, "value": {"gemini-decisions": "/v1beta/decisions"}},
+    {"id": "model", "on": "request", "at": {"classify": "/body/model", "gemini-decisions": "@route"}, "value": {"gemini-decisions": "m-gemini-decisions"}},
+    {"id": "messages", "on": "request", "at": {"classify": "/body/messages", "gemini-decisions": "/body/input"}, "value": {"gemini-decisions": [{"type": "text", "text": "Plan the database migration for our three regions."}]}},
+    {"id": "tiers", "on": "request", "at": {"classify": "/body/tiers", "gemini-decisions": "/body/questions"}, "value": {"gemini-decisions": {"q000": {"instructions": "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.", "type": "choice", "criteria": {"c000": "{\"value\":\"easy\",\"description\":\"{\\\"description\\\":\\\"A short factual answer\\\",\\\"examples\\\":[]}\"}", "c001": "{\"value\":\"hard\",\"description\":\"{\\\"description\\\":\\\"Multi-step reasoning across sources\\\",\\\"examples\\\":[\\\"Plan a migration\\\"]}\"}"}}}}},
+    {"id": "label", "on": "answer", "at": {"gemini-decisions": "/body/answers/q000/choice", "classify": "/body/label"}, "value": {"gemini-decisions": "c001", "classify": "hard"}},
+    {"id": "confidence", "on": "answer", "at": {"gemini-decisions": "/body/answers/q000/confidence", "classify": "/body/confidence"}},
+    {"id": "probabilities", "on": "answer", "at": {"gemini-decisions": "/body/answers/q000/probabilities", "classify": "/body/probabilities"}, "value": {"gemini-decisions": {"c000": 0.2, "c001": 0.8}, "classify": {"easy": 0.2, "hard": 0.8}}}
+  ],
+  "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
+  "units": {"input_tokens": 40, "output_tokens": 0}
+}

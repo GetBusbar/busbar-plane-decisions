@@ -11,7 +11,8 @@ fn normalized(r: &Request, bytes: &[u8], dialect: u32) -> Result<Vec<u8>> {
 }
 fn provider_body(r: &Request, dialect: u32, upstream: Option<&str>) -> Vec<u8> {
     let mut out = Vec::new();
-    crate::dialect::classify_request(dialect, r, upstream, &mut out);
+    crate::dialect::classify_request(dialect, r, upstream, &mut out)
+        .expect("the dialect writes this classify request");
     out
 }
 /// `value` as the document writer spells it (`doc`: members in name order, the way

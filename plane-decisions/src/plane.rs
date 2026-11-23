@@ -376,11 +376,22 @@ impl Plane for Decisions {
             return decline(out);
         }
         s.encoded.clear();
-        // A member of another dialect is sent the caller's request read into the IR and
-        // rendered by that dialect's writer; a member the registry names no writer for is
-        // relayed the caller's bytes.
-        let translated =
-            crate::dialect::write_request(dialect, &s.body, target.model.get(), &mut s.encoded);
+        let upstream = target.model.get();
+        let upstream = (!upstream.is_empty()).then_some(upstream);
+        // A classification is rendered by the member's dialect writer; any other request, for a
+        // member of another dialect, is read into the IR and rendered by that dialect's writer;
+        // a member the registry names no writer for is relayed the caller's bytes.
+        let translated = match &s.classification {
+            Some(request) => Some(crate::dialect::classify_request(
+                dialect,
+                request,
+                upstream,
+                &mut s.encoded,
+            )),
+            None => {
+                crate::dialect::write_request(dialect, &s.body, target.model.get(), &mut s.encoded)
+            }
+        };
         if let Some(Err(why)) = translated {
             s.encoded.clear();
             s.invalid = Some(why);
@@ -413,16 +424,9 @@ impl Plane for Decisions {
                 out.put_pair(rtag::PAIR, name, value)?;
             }
         }
-        let upstream = target.model.get();
-        let upstream = (!upstream.is_empty()).then_some(upstream);
-        let sent: &[u8] = match (&s.classification, upstream) {
-            // A request the target dialect's writer rendered ([`crate::dialect::write_request`]).
+        let sent: &[u8] = match upstream {
             _ if translated.is_some() => &s.encoded,
-            (Some(request), _) => {
-                crate::dialect::classify_request(dialect, request, upstream, &mut s.encoded);
-                &s.encoded
-            }
-            (None, Some(upstream))
+            Some(upstream)
                 if request::spliced_kept(
                     &s.body,
                     s.named.as_ref().zip(s.model_at),
@@ -432,7 +436,7 @@ impl Plane for Decisions {
             {
                 &s.encoded
             }
-            (None, _) => &s.body,
+            _ => &s.body,
         };
         out.put(tag::UP_BODY, sent)?;
         Ok(())
@@ -615,10 +619,10 @@ impl Decisions {
             s.reading.piece(bytes);
             if s.classification.is_some() || s.far_answer.rendered {
                 if !s.overflow {
-                    let limit = if s.far_answer.rendered {
-                        decision::REPLY_LIMIT
-                    } else {
+                    let limit = if s.classification.is_some() {
                         classify::MAX_BYTES
+                    } else {
+                        decision::REPLY_LIMIT
                     };
                     if s.classified.len().saturating_add(bytes.len()) > limit {
                         s.overflow = true;
@@ -653,7 +657,7 @@ impl Decisions {
             }
         };
         if !cut {
-            if s.far_answer.rendered {
+            if s.classification.is_none() && s.far_answer.rendered {
                 self.rendered_reply(s, out)?;
             }
             if let Some(request) = &s.classification {

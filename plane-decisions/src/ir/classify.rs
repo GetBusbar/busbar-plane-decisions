@@ -7,6 +7,7 @@
 //! through the registry ([`crate::dialect::classify_request`], [`crate::dialect::classify_answer`]).
 //! Provider evidence never leaves the plane: only the normalized answer is written.
 use crate::doc::{self, Put, Unescaped};
+use crate::ir::decision;
 use serde::Deserialize;
 
 pub(crate) type Result<T> = core::result::Result<T, &'static str>;
@@ -37,13 +38,17 @@ pub(crate) enum Probs<'a> {
     Named(&'a [u8]),
     /// An array of `{value, probability}`, one element per tier.
     Listed(&'a [u8]),
+    /// An object with one member per tier, named by the tier's place in label order as the
+    /// request named it ([`crate::ir::decision::id`] `c`).
+    Placed(&'a [u8]),
 }
 
 impl<'a> Probs<'a> {
-    /// The probability text written for `tier`.
-    pub(crate) fn of(self, tier: &Tier) -> Option<&'a [u8]> {
+    /// The probability text written for `tier`, the `at`th tier in label order.
+    pub(crate) fn of(self, at: usize, tier: &Tier) -> Option<&'a [u8]> {
         match self {
             Self::Named(map) => doc::member(map, &tier.label),
+            Self::Placed(map) => doc::member(map, decision::id_text(&decision::id(b'c', at))),
             Self::Listed(list) => doc::Elems::new(list)?.find_map(|element| {
                 let value =
                     doc::member(element, "value").filter(|value| value.first() == Some(&b'"'))?;
@@ -247,7 +252,7 @@ impl Request {
                 if map.first() != Some(&b'{') || doc::distinct_keys(map) != Some(self.tiers.len()) {
                     return Err("incomplete probabilities");
                 }
-                consistent(&self.tiers, chosen, |tier| {
+                consistent(&self.tiers, chosen, |_, tier| {
                     doc::member(map, &tier.label).and_then(probability)
                 })?;
                 Some(Probs::Named(map))
@@ -293,7 +298,7 @@ impl Request {
                     }
                     doc::push_string(out, tier.label.bytes());
                     out.push(b':');
-                    doc::push_number(out, numbers.of(tier).unwrap_or(NULL));
+                    doc::push_number(out, numbers.of(at, tier).unwrap_or(NULL));
                 }
                 out.push(b'}');
             }
@@ -317,13 +322,13 @@ pub(crate) fn only_element(array: &[u8]) -> Option<&[u8]> {
 pub(crate) fn consistent<'t>(
     tiers: &'t [Tier],
     chosen: usize,
-    mut of: impl FnMut(&'t Tier) -> Option<f64>,
+    mut of: impl FnMut(usize, &'t Tier) -> Option<f64>,
 ) -> Result<()> {
     let mut sum = 0.0_f64;
     let mut highest = 0.0_f64;
     let mut selected = None;
     for (at, tier) in tiers.iter().enumerate() {
-        let p = of(tier).ok_or("invalid probabilities")?;
+        let p = of(at, tier).ok_or("invalid probabilities")?;
         sum += p;
         highest = highest.max(p);
         if at == chosen {

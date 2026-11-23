@@ -185,11 +185,11 @@ pub(crate) fn classification<'a>(
             if elements != request.tiers().len() {
                 return Err("incomplete probabilities");
             }
-            for tier in request.tiers() {
-                numbers.of(tier).ok_or("incomplete probabilities")?;
+            for (at, tier) in request.tiers().iter().enumerate() {
+                numbers.of(at, tier).ok_or("incomplete probabilities")?;
             }
-            classify::consistent(request.tiers(), chosen, |tier| {
-                numbers.of(tier).and_then(classify::probability)
+            classify::consistent(request.tiers(), chosen, |at, tier| {
+                numbers.of(at, tier).and_then(classify::probability)
             })?;
             Some(numbers)
         }

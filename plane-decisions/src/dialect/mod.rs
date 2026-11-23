@@ -106,9 +106,6 @@ const LEGACY_ADMISSION: &str = "a legacy Decisions ingress reaches only a member
 const NO_LEGACY_WRITER: &str =
     "an OpenAI Decisions request has no published mapping to a legacy Decisions dialect";
 
-/// Why the classify contract reaches no Gemini member: no writer renders it as a native request.
-const NO_CLASSIFY_WRITER: &str = "the classify contract has no gemini-decisions request writer";
-
 /// Whether a request that arrived on the `ingress` dialect is represented to a member of the
 /// `target` dialect, else the reason the caller's 400 names. The OpenAI Decisions wire (route 4,
 /// tagged `gemini-decisions`) is relayed to an `openai-decisions` member and read into the
@@ -126,13 +123,13 @@ pub(crate) const fn reaches(ingress: u32, target: u32) -> Result<()> {
     }
 }
 
-/// Whether the classify contract is represented to a member of the `target` dialect: the
-/// dialects whose writer renders it ([`classify_request`]) and whose reader reads the answer
-/// ([`classify_answer`]), else the reason the caller's 400 names.
+/// Whether the classify contract is represented to a member of the `target` dialect: every
+/// dialect's writer renders it ([`classify_request`]) and its reader reads the answer
+/// ([`classify_answer`]); a request one writer cannot render is refused there, by its reason.
 pub(crate) const fn classify_reaches(target: u32) -> Result<()> {
     match target {
-        DIALECT_JEV | DIALECT_NANOJEV | DIALECT_OPENAI => Ok(()),
-        _ => Err(NO_CLASSIFY_WRITER),
+        DIALECT_JEV | DIALECT_NANOJEV | DIALECT_OPENAI | DIALECT_GEMINI => Ok(()),
+        _ => Err("the classify contract names no writer for the member's dialect"),
     }
 }
 
@@ -200,17 +197,28 @@ pub(crate) const fn usage(far: u32) -> &'static Usage {
 }
 
 /// The request a classify `request` asks of a member of the `target` dialect, for `upstream`
-/// (else the caller's own model), appended to `out`: the dialect's writer renders the contract.
+/// (else the caller's own model), appended to `out`: the dialect's writer renders the contract,
+/// else names why this request has no request of that dialect.
 pub(crate) fn classify_request(
     target: u32,
     request: &classify::Request,
     upstream: Option<&str>,
     out: &mut Vec<u8>,
-) {
+) -> classify::Result<()> {
     match target {
-        DIALECT_OPENAI => openai_decisions::write::classification(request, upstream, out),
-        DIALECT_NANOJEV => nanojev::write::classification(request, out),
-        _ => jev::write::classification(request, upstream, out),
+        DIALECT_GEMINI => gemini_decisions::write::classification(request, upstream, out),
+        DIALECT_OPENAI => {
+            openai_decisions::write::classification(request, upstream, out);
+            Ok(())
+        }
+        DIALECT_NANOJEV => {
+            nanojev::write::classification(request, out);
+            Ok(())
+        }
+        _ => {
+            jev::write::classification(request, upstream, out);
+            Ok(())
+        }
     }
 }
 
@@ -223,6 +231,7 @@ pub(crate) fn classify_answer(
     out: &mut Vec<u8>,
 ) -> classify::Result<()> {
     let read: classify::Reader = match far {
+        DIALECT_GEMINI => gemini_decisions::read::classification,
         DIALECT_OPENAI => openai_decisions::read::classification,
         DIALECT_NANOJEV => nanojev::read::classification,
         _ => jev::read::classification,

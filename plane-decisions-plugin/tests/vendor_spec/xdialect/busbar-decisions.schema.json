@@ -57,8 +57,8 @@
         "confidence": {"anyOf": [{"type": "null"}, {"type": "number", "minimum": 0, "maximum": 1}]},
         "label": {"type": "string"},
         "probabilities": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}]},
-        "schema": {"enum": ["jev-choice-v1", "nanojev-choice-v1", "openai-choice-v1"]},
-        "source": {"enum": ["jev", "nanojev", "openai-decisions"]},
+        "schema": {"enum": ["jev-choice-v1", "nanojev-choice-v1", "openai-choice-v1", "gemini-choice-v1"]},
+        "source": {"enum": ["jev", "nanojev", "openai-decisions", "gemini-decisions"]},
         "version": {"const": 1}
       }
     },
