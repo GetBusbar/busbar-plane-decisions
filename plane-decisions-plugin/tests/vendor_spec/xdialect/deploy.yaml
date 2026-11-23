@@ -1,6 +1,7 @@
 # The decisions table's node (busbar_plugin_test::spec deploy.yaml): one far end and one model per
 # upstream dialect. A caller names its member as `m-<upstream dialect>`; the nanojev caller that
-# names none selects the sole nanojev model. Loopback far ends take no credential.
+# names none needs a registration default, which this catalog-only plane cannot currently configure.
+# Keep that cell exercising the missing default route. Loopback far ends take no credential.
 far_ends:
   jev: {transport: http}
   nanojev: {transport: http}

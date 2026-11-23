@@ -36,5 +36,5 @@
     {"id": "input_tokens", "on": "answer", "at": {"gemini-decisions": "/body/usage/total_input_tokens", "openai-decisions": "/body/usage/input_tokens"}}
   ],
   "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
-  "units": {"input_tokens": 152, "output_tokens": 0}
+  "units": {"input_tokens": 152}
 }
