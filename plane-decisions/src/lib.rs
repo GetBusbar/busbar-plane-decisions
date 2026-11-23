@@ -195,7 +195,7 @@ mod classify_contract;
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
 
-/// The describe states the outbound credential presentation of each dialect (DEC-AUTHSTYLE).
+/// The describe states no retired item (the 1.6 final ABI).
 #[cfg(test)]
 #[path = "tests/no_dialect_auth.rs"]
 mod no_dialect_auth;

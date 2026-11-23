@@ -57,7 +57,7 @@ fn host() -> Harness {
     Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).expect("the plane admits")
 }
 
-/// The dialects the plane declares (D_DIALECT) and the paths of its routes (D_ROUTE: a 16-byte
+/// The dialects the plane declares (D_PROVIDER_PROTOCOL) and the paths of its routes (D_ROUTE: a 16-byte
 /// `RouteRec`, then the path).
 fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
     let harness = host();
@@ -66,7 +66,7 @@ fn declared() -> (BTreeSet<String>, BTreeSet<String>) {
         .described(harness.identity())
         .expect("the admitted image has a describe");
     let dialects = described
-        .paths(p::tag::D_DIALECT)
+        .paths(p::tag::D_PROVIDER_PROTOCOL)
         .map(str::to_owned)
         .collect();
     let routes = described
