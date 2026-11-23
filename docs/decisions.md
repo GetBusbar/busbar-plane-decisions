@@ -69,7 +69,7 @@ decisions:
 
 This is a section fragment: the `decision-service` entry carries the service's credentials in the complete configuration. A model that names a `provider:` states no protocol: the provider entry states the protocol, and a model that restates it is refused. A model that writes its connection inline states its protocol there. Unknown keys and unsupported decision dialects are refused.
 
-Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, the request can select the sole model for that dialect; several matching models require an explicit name.
+Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
 
 ## Controls
 
