@@ -1,5 +1,6 @@
 use super::*;
 use crate::codec::tests::read_raw;
+use crate::ir::request::{named_in, read_model, spliced_at, spliced_kept, Unrouted};
 use crate::ops;
 use crate::reading::reported;
 
@@ -32,7 +33,7 @@ fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>
 /// [`refusal_body`], collected.
 fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
     let mut out = Vec::new();
-    super::refusal_body(dialect, status, text, &mut |piece| {
+    crate::dialect::refusal_body(dialect, status, text, &mut |piece| {
         out.extend_from_slice(piece)
     });
     out
@@ -90,13 +91,15 @@ fn a_model_that_is_no_name_is_refused_and_a_name_is_stated() {
     assert_eq!(read(br#"{"model":null}"#), Err(Unrouted::NotAString));
     assert_eq!(read(br#"{"model":["a"]}"#), Err(Unrouted::NotAString));
     assert_eq!(read(b"not json"), Err(Unrouted::Unparsable));
-    assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_JEV), 422);
-    assert_eq!(Unrouted::Unparsable.status_in(tail::DIALECT_NANOJEV), 400);
-    assert_eq!(Unrouted::NotAName.status_in(tail::DIALECT_JEV), 400);
+    let status =
+        |ingress: u32, unrouted: &Unrouted| crate::dialect::request(ingress).status(unrouted);
+    assert_eq!(status(tail::DIALECT_JEV, &Unrouted::Unparsable), 422);
+    assert_eq!(status(tail::DIALECT_NANOJEV, &Unrouted::Unparsable), 400);
+    assert_eq!(status(tail::DIALECT_JEV, &Unrouted::NotAName), 400);
     // TypeSafe's OpenAPI: a `model` that is no string fails request validation (422).
-    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_JEV), 422);
-    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_NANOJEV), 400);
-    assert_eq!(Unrouted::NotAString.status_in(tail::DIALECT_GEMINI), 400);
+    assert_eq!(status(tail::DIALECT_JEV, &Unrouted::NotAString), 422);
+    assert_eq!(status(tail::DIALECT_NANOJEV, &Unrouted::NotAString), 400);
+    assert_eq!(status(tail::DIALECT_GEMINI, &Unrouted::NotAString), 400);
 }
 
 #[test]
@@ -1626,7 +1629,7 @@ fn body_walked_once() {
         get(&FIELD_JUDGEMENTS),
     );
     // What `request` does: the one read, and the caller's fields judged.
-    let (named, at) = super::read_model(body)
+    let (named, at) = read_model(body)
         .expect("a readable body")
         .expect("a named model");
     assert_eq!(named, ModelRead::Text("m".into()));
@@ -1634,12 +1637,7 @@ fn body_walked_once() {
     // What `upstream` does, for each of two attempts.
     for _ in 0..2 {
         let mut sent = Vec::new();
-        assert!(super::spliced_kept(
-            body,
-            Some((&named, at)),
-            "up",
-            &mut sent
-        ));
+        assert!(spliced_kept(body, Some((&named, at)), "up", &mut sent));
         assert_eq!(
             sent,
             br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
@@ -1652,12 +1650,7 @@ fn body_walked_once() {
     }
     // The same name passes through unchanged, still without a search.
     let mut same = Vec::new();
-    assert!(!super::spliced_kept(
-        body,
-        Some((&named, at)),
-        "m",
-        &mut same
-    ));
+    assert!(!spliced_kept(body, Some((&named, at)), "m", &mut same));
     assert!(same.is_empty());
     assert_eq!(
         get(&VALIDITY_WALKS) - walks,
@@ -1698,10 +1691,10 @@ fn entry_resolved_once() {
 #[test]
 fn the_plane_never_searches_a_body_it_already_read() {
     let plane = include_str!("../plane.rs");
-    assert!(!plane.contains("driven::spliced("));
-    assert!(plane.contains("driven::spliced_kept("));
+    assert!(!plane.contains("request::spliced("));
+    assert!(plane.contains("request::spliced_kept("));
     assert_eq!(
-        plane.matches("driven::read_model(").count(),
+        plane.matches("request::read_model(").count(),
         2,
         "one read at request, one of a hook's rewritten body"
     );

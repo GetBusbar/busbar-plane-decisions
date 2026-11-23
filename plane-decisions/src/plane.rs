@@ -22,9 +22,8 @@ use busbar_plugin_abi::Plane;
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
 use crate::doc;
-use crate::driven::{
-    self, tail, At, FarEndReading, ModelRead, RelayedFields, Source, UnreadableUsage,
-};
+use crate::driven::{self, tail, FarEndReading, RelayedFields, Source, UnreadableUsage};
+use crate::ir::request::{self, At, ModelRead};
 use crate::ir::{classify, decision};
 use crate::ops;
 use crate::settings;
@@ -269,8 +268,10 @@ impl Plane for Decisions {
             .form
             .as_ref()
             .map_or(whole, |form| form.document(whole));
+        // What the route's dialect asks of its request beyond the one read, as its reader
+        // states it.
+        let rules = crate::dialect::request(dialect);
         let refused = match op {
-            ops::OP_DECISIONS => decision::bounded(body, decision::REQUEST_LIMIT).err(),
             ops::OP_CLASSIFY => match classify::Request::parse(body) {
                 Ok(request) => {
                     session.classification = Some(request);
@@ -278,38 +279,37 @@ impl Plane for Decisions {
                 }
                 Err(why) => Some(why),
             },
-            _ => None,
+            _ => rules
+                .bound
+                .and_then(|limit| decision::bounded(body, limit).err()),
         };
         if let Some(why) = refused {
             respond_local(out, dialect, 400, why)?;
             return Ok(session);
         }
-        // The body is read whole once, here: it is valid, what model it names, and where. The
-        // Gemini ingress judges its document on the same read: sound, then naming a model.
-        let read = driven::read_model(body);
-        if op == ops::OP_DECISIONS {
-            let missing = matches!(read, Ok(None)).then_some(driven::MISSING_MODEL);
+        // The body is read whole once, here: it is valid, what model it names, and where. A dialect
+        // that bounds its request judges its document on the same read: sound, then naming a model.
+        let read = request::read_model(body);
+        if rules.bound.is_some() {
+            let missing = matches!(read, Ok(None)).then_some(request::MISSING_MODEL);
             if let Some(why) = decision::distinct(read.is_ok(), body).err().or(missing) {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
         }
-        let model = match driven::named_in(&read) {
+        let model = match request::named_in(&read) {
             Ok(model) => model,
             Err(unrouted) => {
-                respond_local(out, dialect, unrouted.status_in(dialect), unrouted.text())?;
+                respond_local(out, dialect, rules.status(&unrouted), unrouted.text())?;
                 return Ok(session);
             }
         };
-        // The one conversation turn a hook is shown, built before anything is answered: the
-        // Gemini ingress bounds it, and refuses a request whose turn outgrows the bound.
+        // The one conversation turn a hook is shown, built before anything is answered: a dialect
+        // that bounds its request bounds it too, and refuses a request whose turn outgrows the
+        // bound.
         let projected = req.flags & plane::RQ_PROJECT != 0;
         if projected {
-            let limit = if op == ops::OP_DECISIONS {
-                decision::REQUEST_LIMIT
-            } else {
-                usize::MAX
-            };
+            let limit = rules.bound.unwrap_or(usize::MAX);
             if let Err(why) = bounded_projection(body, limit, &mut session.encoded) {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
@@ -319,11 +319,11 @@ impl Plane for Decisions {
         if let Some(model) = model {
             out.put_fact_text(plane::W_MODEL, model)?;
         }
-        // Legacy ingress retains its estimates. The Gemini ingress overrides the declared
-        // decision/request defaults to zero; its input-token reservation remains host policy.
+        // A dialect that keeps the preselection estimates states them; one that does not (the
+        // Gemini ingress) overrides the declared decision/request defaults to zero.
         for class in [tail::CLASS_DECISION, tail::CLASS_REQUEST] {
             let estimate = UsageRec {
-                amount: u64::from(op != ops::OP_DECISIONS),
+                amount: u64::from(rules.estimates),
                 scale: 0,
                 source: plane::SRC_ESTIMATED,
             };
@@ -416,13 +416,14 @@ impl Plane for Decisions {
         let upstream = target.model.get();
         let upstream = (!upstream.is_empty()).then_some(upstream);
         let sent: &[u8] = match (&s.classification, upstream) {
-            _ if dialect == tail::DIALECT_GEMINI => &s.encoded,
+            // A request the target dialect's writer rendered ([`crate::dialect::write_request`]).
+            _ if translated.is_some() => &s.encoded,
             (Some(request), _) => {
                 crate::dialect::classify_request(dialect, request, upstream, &mut s.encoded);
                 &s.encoded
             }
             (None, Some(upstream))
-                if driven::spliced_kept(
+                if request::spliced_kept(
                     &s.body,
                     s.named.as_ref().zip(s.model_at),
                     upstream,
@@ -494,8 +495,8 @@ impl Plane for Decisions {
             &mut scratch,
         ) {
             Ok(Some(driven::Rewrite::Replaced)) => {
-                if s.dialect == tail::DIALECT_GEMINI {
-                    decision::document(&scratch.out, decision::REQUEST_LIMIT)
+                if let Some(limit) = crate::dialect::request(s.dialect).bound {
+                    decision::document(&scratch.out, limit)
                         .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
                 }
                 let offset = match &mut s.form {
@@ -515,7 +516,7 @@ impl Plane for Decisions {
                     }
                 };
                 // The rewrite keeps the caller's `model` and moves it: its place is read again.
-                s.model_at = driven::read_model(&scratch.out)
+                s.model_at = request::read_model(&scratch.out)
                     .ok()
                     .flatten()
                     .map(|(_, at)| shifted(at, offset));
@@ -743,7 +744,7 @@ impl Decisions {
         if let Err(why) = result {
             // END belongs to finish, so render just this bounded error body here.
             s.encoded.clear();
-            driven::refusal_body(s.dialect, 502, why, &mut |piece| {
+            crate::dialect::refusal_body(s.dialect, 502, why, &mut |piece| {
                 s.encoded.extend_from_slice(piece)
             });
             out.put_pod(

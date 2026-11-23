@@ -9,9 +9,11 @@ pub(crate) mod jev;
 pub(crate) mod nanojev;
 pub(crate) mod openai_decisions;
 
+use crate::doc::Put;
 use crate::driven::tail;
 use crate::ir::classify;
 use crate::ir::decision::Result;
+use crate::ir::request::Rules;
 use crate::ir::usage::Usage;
 
 /// A caller's request sent as a form: the JSON request is one part of it, the rest relayed as
@@ -79,6 +81,29 @@ pub(crate) const fn classify_reaches(target: u32) -> Result<()> {
     match target {
         tail::DIALECT_JEV | tail::DIALECT_NANOJEV | tail::DIALECT_OPENAI => Ok(()),
         _ => Err(NO_CLASSIFY_WRITER),
+    }
+}
+
+/// What a caller's request at a route of the `ingress` dialect asks beyond the plane's one read of
+/// it ([`crate::ir::request::read_model`]), as its request reader states it; a dialect with no
+/// route of its own is judged by the read alone.
+pub(crate) const fn request(ingress: u32) -> &'static Rules {
+    match ingress {
+        tail::DIALECT_JEV => &jev::read::REQUEST,
+        tail::DIALECT_NANOJEV => &nanojev::read::REQUEST,
+        tail::DIALECT_GEMINI => &gemini_decisions::REQUEST,
+        _ => &Rules::PLAIN,
+    }
+}
+
+/// A refusal the kernel decided, its status and message unchanged, in the error envelope of the
+/// `dialect` the caller's route speaks, handed to `put` a piece at a time; a dialect with no
+/// envelope of its own answers in System One's.
+pub(crate) fn refusal_body(dialect: u32, status: u16, text: &str, put: Put<'_>) {
+    match dialect {
+        tail::DIALECT_GEMINI => gemini_decisions::write::refusal(status, text, put),
+        tail::DIALECT_NANOJEV => nanojev::write::refusal(text, put),
+        _ => jev::write::refusal(status, text, put),
     }
 }
 
