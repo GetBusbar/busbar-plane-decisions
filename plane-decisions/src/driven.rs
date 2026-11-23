@@ -7,9 +7,10 @@
 //! ([`crate::dialect::refusal_body`]) and the far end's answer is read in [`crate::reading`].
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
-use crate::doc::{self, Scratch, Unescaped};
-use crate::ir::request::{valid, ModelRead, MAX_PARSE_DEPTH, MODEL};
+use crate::doc::{self, ObjectIndex, Scratch, Spelled, Unescaped};
+use crate::ir::request::{valid, ModelRead, MAX_PARSE_DEPTH};
 use std::borrow::Cow;
+use std::ops::Range;
 
 #[cfg(test)]
 use crate::reading::{count, Units};
@@ -113,7 +114,7 @@ fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
     if !valid(rewrite) {
         return None;
     }
-    let messages = doc::member(doc::trimmed(rewrite)?, "messages")?;
+    let messages = doc::member_raw(doc::trimmed(rewrite)?, br#""messages""#)?;
     let mut document = None;
     for message in doc::Elems::new(messages)? {
         let candidate = match message.first() {
@@ -196,6 +197,12 @@ fn describe(named: &[u8], scratch: &mut Scratch) -> Cow<'static, str> {
     }
 }
 
+const MODEL_KEY: &[u8] = br#""model""#;
+
+fn is_model(key: &[u8]) -> bool {
+    Spelled(key) == Spelled(MODEL_KEY)
+}
+
 /// A rewrite applied in the dialect: the rewrite's document ([`rewrite_document`]) replaces the
 /// request wholesale. Where it changes the request, the new request is built in `scratch`.
 /// `caller_model` is the model the caller's request names, as its one read found it: a rewrite
@@ -217,7 +224,8 @@ pub fn rewritten_read(
     let Some(document) = doc::trimmed(&text) else {
         return Ok(None);
     };
-    if let Some(named) = doc::member(document, MODEL) {
+    let document = ObjectIndex::new(document).ok_or(NotApplied::Fault)?;
+    if let Some(named) = document.get(MODEL_KEY) {
         let same = doc::names(Some(named), routed)
             || match caller_model {
                 Some(ModelRead::Text(text)) => doc::names(Some(named), text),
@@ -233,70 +241,14 @@ pub fn rewritten_read(
     let Some(current) = current else {
         return Ok(None);
     };
-    // The caller's own bytes go on only where no member name repeats, at any depth: the document
-    // holds the last value of each name, so an earlier duplicate it never saw would otherwise
-    // reach the far end.
-    if unchanged(current, document) && unique_names(body) {
-        return Ok(Some(Rewrite::Unchanged));
-    }
-    scratch.out.clear();
-    if replaced(current, document, scratch) {
-        Ok(Some(Rewrite::Replaced))
-    } else {
-        Err(NotApplied::Fault)
-    }
+    let (out, entries) = scratch.parts();
+    let base = entries.len();
+    let current = ObjectIndex::with_source(current, entries).ok_or(NotApplied::Fault)?;
+    let end = entries.len();
+    let result = apply_document(&current, &document, base..end, out, entries);
+    entries.truncate(base);
+    result.map(Some)
 }
-
-/// Whether the rewrite's `document` leaves the request object `current` as it is: the same names
-/// (the `model` the document drops aside) over the same values.
-fn unchanged(current: &[u8], document: &[u8]) -> bool {
-    let (Some(held), Some(named)) = (doc::distinct_keys(current), doc::distinct_keys(document))
-    else {
-        return false;
-    };
-    let model = |object: &[u8]| usize::from(doc::member(object, MODEL).is_some());
-    if held != named - model(document) + model(current) {
-        return false;
-    }
-    let mut all = true;
-    let walked = crate::spans::scan(document, 0, |m| {
-        if !all || doc::names(Some(m.raw_key), MODEL) {
-            return;
-        }
-        all = match (
-            doc::member_raw(current, m.raw_key),
-            doc::member_raw(document, m.raw_key),
-        ) {
-            (Some(have), Some(wanted)) => doc::same(have, wanted),
-            _ => false,
-        };
-    });
-    walked.is_some() && all
-}
-
-/// A member name where it is written, ordered by the name it spells (its escapes decoded): the
-/// set of an object's names holds these, so no name is copied to be compared.
-struct Spelled<'a>(&'a [u8]);
-
-impl Ord for Spelled<'_> {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        Unescaped::of(self.0).cmp(Unescaped::of(other.0))
-    }
-}
-
-impl PartialOrd for Spelled<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Spelled<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for Spelled<'_> {}
 
 /// Whether no object in the JSON value `bytes` repeats a member name (compared decoded, so an
 /// escaped spelling is the same name). The value is one already known to be valid ([`valid`]);
@@ -335,79 +287,102 @@ pub(crate) fn unique_names(bytes: &[u8]) -> bool {
     }
     walk(bytes, 0)
 }
-/// [`rewritten_read`]'s request, built in `scratch`: the caller's members `document` keeps (the
-/// `model` always), in the caller's order, each the caller's own bytes where its value is unchanged,
-/// then the members the caller did not send, in name order. Whether it could be built.
-fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
-    /// What a member of the caller's request becomes.
+
+/// Keep the caller's document as written where it is unchanged and has no repeated names. A
+/// replacement writes the retained members (including `model`) in the caller's last-occurrence
+/// order, then adds the members the caller did not send, in decoded name order.
+fn apply_document(
+    current: &ObjectIndex<'_>,
+    document: &ObjectIndex<'_>,
+    source: Range<usize>,
+    out: &mut Vec<u8>,
+    entries: &mut Vec<doc::Entry>,
+) -> Result<Rewrite, NotApplied> {
     enum Take<'d> {
-        /// The caller's own bytes.
         Own,
-        /// The document's value, as the document holds it.
         Wanted(&'d [u8]),
-        /// Nothing: the document drops the member.
         Drop,
     }
-    let (out, entries) = scratch.parts();
-    out.push(b'{');
+
+    let non_model_count =
+        |object: &ObjectIndex<'_>| object.len() - usize::from(object.get(MODEL_KEY).is_some());
+    let mut unchanged = current.unique() && non_model_count(current) == non_model_count(document);
     let mut first = true;
-    let mut sound = true;
-    let walked = crate::spans::scan(current, 0, |m| {
-        if !sound {
-            return;
+    if !unchanged {
+        out.clear();
+        out.push(b'{');
+    }
+    let base = source.start;
+    for at in source {
+        let entry = entries[at];
+        let (key, own) = current.member(entry);
+        if !current.unique() && current.last(key) != Some(entry) {
+            continue;
         }
-        // Where a name repeats, the last member is the one the document holds.
-        let Some((at, end)) = doc::last_value(current, m.raw_key) else {
-            sound = false;
-            return;
-        };
-        if at != m.value_start {
-            return;
-        }
-        let own = &current[at..end];
-        // The caller's bytes for an unchanged value only where no name inside it repeats (the
-        // hook read the last of each); otherwise the value as the hook saw it.
-        let take = if doc::names(Some(m.raw_key), MODEL) {
+        let model = is_model(key);
+        let take = if model {
             Take::Own
         } else {
-            match doc::member_raw(document, m.raw_key) {
+            match document.get(key) {
                 Some(wanted) if doc::same(own, wanted) && unique_names(own) => Take::Own,
                 Some(wanted) => Take::Wanted(wanted),
                 None => Take::Drop,
             }
         };
-        if matches!(take, Take::Drop) {
-            return;
+        if unchanged {
+            // The caller's model stays in a replacement. Forwarding the entire original
+            // document still requires unique names throughout, including inside that value.
+            if matches!(take, Take::Own) && (!model || unique_names(own)) {
+                continue;
+            }
+            unchanged = false;
+            out.clear();
+            out.push(b'{');
+            // The earlier members already qualified for forwarding. Write their values as-is
+            // before processing the first changed member.
+            for &prior in &entries[base..at] {
+                let (key, own) = current.member(prior);
+                write_key(out, &mut first, key);
+                out.extend_from_slice(own);
+            }
         }
-        if !first {
-            out.push(b',');
-        }
-        first = false;
-        doc::push_string(out, Unescaped::of(m.raw_key));
-        out.push(b':');
         match take {
-            Take::Own => out.extend_from_slice(own),
-            Take::Wanted(wanted) => sound = doc::respell(wanted, out, entries),
+            Take::Own => {
+                write_key(out, &mut first, key);
+                out.extend_from_slice(own);
+            }
+            Take::Wanted(wanted) => {
+                write_key(out, &mut first, key);
+                if !doc::respell(wanted, out, entries) {
+                    return Err(NotApplied::Fault);
+                }
+            }
             Take::Drop => {}
         }
-    });
-    if walked.is_none() || !sound {
-        return false;
     }
-    let done = doc::each_sorted(document, entries, |key, value, entries| {
-        if doc::names(Some(key), MODEL) || doc::last_value(current, key).is_some() {
-            return true;
+    if unchanged {
+        return Ok(Rewrite::Unchanged);
+    }
+    for (key, value) in document.sorted() {
+        if is_model(key) || current.last(key).is_some() {
+            continue;
         }
-        if !first {
-            out.push(b',');
+        write_key(out, &mut first, key);
+        if !doc::respell(value, out, entries) {
+            return Err(NotApplied::Fault);
         }
-        first = false;
-        doc::push_string(out, Unescaped::of(key));
-        out.push(b':');
-        doc::respell(value, out, entries)
-    });
+    }
     out.push(b'}');
-    done
+    Ok(Rewrite::Replaced)
+}
+
+fn write_key(out: &mut Vec<u8>, first: &mut bool, key: &[u8]) {
+    if !*first {
+        out.push(b',');
+    }
+    *first = false;
+    doc::push_string(out, Unescaped::of(key));
+    out.push(b':');
 }
 
 /// The request bound for the far end, answered to an ATTEMPT piece.

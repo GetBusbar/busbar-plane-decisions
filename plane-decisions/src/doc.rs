@@ -3,8 +3,9 @@
 //! spells it (members in name order, the last of a repeated name, strings re-escaped, an exponent
 //! as `e`, a sign and digits). No document tree is built.
 
-use crate::spans::{past_ws, scan, value_end};
+use crate::spans::{past_ws, scan, value_end, RawMember};
 use core::cmp::Ordering;
+use std::collections::BTreeMap;
 
 /// Where a writer sends its bytes, a piece at a time.
 pub(crate) type Put<'p> = &'p mut dyn FnMut(&[u8]);
@@ -214,15 +215,9 @@ pub(crate) fn member_count(object: &[u8]) -> Option<usize> {
 }
 
 /// How many names `object` holds, a repeated one counted once.
+#[cfg(test)]
 pub(crate) fn distinct_keys(object: &[u8]) -> Option<usize> {
-    let mut count = 0;
-    let mut sound = true;
-    scan(object, 0, |m| match last_value(object, m.raw_key) {
-        Some((at, _)) if at == m.value_start => count += 1,
-        Some(_) => {}
-        None => sound = false,
-    })?;
-    sound.then_some(count)
+    Some(ObjectIndex::new(object)?.len())
 }
 
 /// The elements of the array `b`, in order.
@@ -421,22 +416,15 @@ fn same_arrays(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn same_objects(a: &[u8], b: &[u8]) -> bool {
-    let mut equal = true;
-    let walked = scan(a, 0, |m| {
-        if !equal {
-            return;
-        }
-        match last_value(a, m.raw_key) {
-            Some((at, end)) if at == m.value_start => match last_value(b, m.raw_key) {
-                Some((other, other_end)) => equal = same(&a[at..end], &b[other..other_end]),
-                None => equal = false,
-            },
-            Some(_) => {}
-            None => equal = false,
-        }
-    });
-    let (names_a, names_b) = (distinct_keys(a), distinct_keys(b));
-    walked.is_some() && equal && names_a.is_some() && names_a == names_b
+    let (Some(a), Some(b)) = (ObjectIndex::new(a), ObjectIndex::new(b)) else {
+        return false;
+    };
+    a.len() == b.len()
+        && a.sorted()
+            .zip(b.sorted())
+            .all(|((left_key, left), (right_key, right))| {
+                key_is(left_key, right_key) && same(left, right)
+            })
 }
 
 /// A number as `serde_json` keeps it: the mantissa as written, then `e`, a sign and the digits of an
@@ -451,40 +439,120 @@ pub(crate) fn push_number(out: &mut Vec<u8>, number: &[u8]) {
     }
 }
 
-/// One member of an object being re-spelled: where its name and its value lie.
-#[derive(Clone, Copy, Debug)]
+/// A borrowed member name, ordered by the UTF-8 bytes it spells after decoding its escapes.
+pub(crate) struct Spelled<'a>(pub(crate) &'a [u8]);
+
+impl Ord for Spelled<'_> {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        Unescaped::of(self.0).cmp(Unescaped::of(other.0))
+    }
+}
+
+impl PartialOrd for Spelled<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Spelled<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        key_is(self.0, other.0)
+    }
+}
+
+impl Eq for Spelled<'_> {}
+
+/// Where an object member's name and value lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
     key: (usize, usize),
     value: (usize, usize),
 }
 
-fn key_bytes<'o>(object: &'o [u8], entry: &Entry) -> &'o [u8] {
-    &object[entry.key.0..entry.key.1]
+impl Entry {
+    fn of(member: RawMember<'_>) -> Self {
+        Self {
+            key: (member.key_start, member.key_start + member.raw_key.len()),
+            value: (member.value_start, member.value_end),
+        }
+    }
+
+    fn in_object(self, object: &[u8]) -> (&[u8], &[u8]) {
+        (
+            &object[self.key.0..self.key.1],
+            &object[self.value.0..self.value.1],
+        )
+    }
 }
 
-/// The members of `object` pushed on `entries` in name order, a repeated name's members in the
-/// order written; where they lie in `entries`.
-fn sort_run(object: &[u8], entries: &mut Vec<Entry>) -> Option<(usize, usize)> {
-    let base = entries.len();
-    let walked = scan(object, 0, |m| {
-        let new = Entry {
-            key: (m.key_start, m.key_start + m.raw_key.len()),
-            value: (m.value_start, m.value_end),
-        };
-        // Ordered at insert by unescaped name; a repeated name goes after its earlier members,
-        // so those stay in the order written.
-        let at = base
-            + entries[base..].partition_point(|e| {
-                Unescaped::of(key_bytes(object, e)).cmp(Unescaped::of(key_bytes(object, &new)))
-                    != std::cmp::Ordering::Greater
-            });
-        entries.insert(at, new);
-    });
-    if walked.is_none() {
-        entries.truncate(base);
-        return None;
+/// The last member of each decoded name in an object, indexed without copying names or values.
+pub(crate) struct ObjectIndex<'o> {
+    object: &'o [u8],
+    members: BTreeMap<Spelled<'o>, Entry>,
+    unique: bool,
+}
+
+impl<'o> ObjectIndex<'o> {
+    /// Index an object with one span walk.
+    pub(crate) fn new(object: &'o [u8]) -> Option<Self> {
+        Self::scan(object, |_| {})
     }
-    Some((base, entries.len()))
+
+    /// Index an object and append each member span in source order, including duplicates.
+    pub(crate) fn with_source(object: &'o [u8], source: &mut Vec<Entry>) -> Option<Self> {
+        let base = source.len();
+        let indexed = Self::scan(object, |entry| source.push(entry));
+        if indexed.is_none() {
+            source.truncate(base);
+        }
+        indexed
+    }
+
+    fn scan(object: &'o [u8], mut record: impl FnMut(Entry)) -> Option<Self> {
+        let mut members = BTreeMap::new();
+        let mut unique = true;
+        scan(object, 0, |member| {
+            let entry = Entry::of(member);
+            // On a repeated name the map keeps the original key and replaces its span.
+            unique &= members.insert(Spelled(member.raw_key), entry).is_none();
+            record(entry);
+        })?;
+        Some(Self {
+            object,
+            members,
+            unique,
+        })
+    }
+
+    /// The number of distinct decoded names.
+    pub(crate) fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    /// Whether every name occurs once in this object. Values may contain their own objects.
+    pub(crate) fn unique(&self) -> bool {
+        self.unique
+    }
+
+    /// Where the last member of a name (as written) lies.
+    pub(crate) fn last(&self, key: &[u8]) -> Option<Entry> {
+        self.members.get(&Spelled(key)).copied()
+    }
+
+    /// The last value of a name (as written).
+    pub(crate) fn get(&self, key: &[u8]) -> Option<&'o [u8]> {
+        self.last(key).map(|entry| self.member(entry).1)
+    }
+
+    /// The last spelling of each name and its value, in decoded name order.
+    pub(crate) fn sorted(&self) -> impl Iterator<Item = (&'o [u8], &'o [u8])> + '_ {
+        self.members.values().map(move |&entry| self.member(entry))
+    }
+
+    /// A member's raw name and value from a span in this object.
+    pub(crate) fn member(&self, entry: Entry) -> (&'o [u8], &'o [u8]) {
+        entry.in_object(self.object)
+    }
 }
 
 /// Append `value` spelled the way `serde_json::Value` spells it; whether it could be read.
@@ -526,62 +594,43 @@ pub(crate) fn respell(value: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>)
 }
 
 fn respell_object(object: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>) -> bool {
-    let Some((base, end)) = sort_run(object, entries) else {
-        return false;
-    };
-    out.push(b'{');
     let mut first = true;
-    let mut at = base;
-    while at < end {
-        let entry = entries[at];
-        at += 1;
-        if at < end && key_is(key_bytes(object, &entry), key_bytes(object, &entries[at])) {
-            continue;
-        }
-        if !first {
-            out.push(b',');
-        }
+    let sound = each_sorted(object, entries, |key, value, entries| {
+        out.push(if first { b'{' } else { b',' });
         first = false;
-        push_string(out, Unescaped::of(key_bytes(object, &entry)));
+        push_string(out, Unescaped::of(key));
         out.push(b':');
-        if !respell(&object[entry.value.0..entry.value.1], out, entries) {
-            entries.truncate(base);
-            return false;
+        respell(value, out, entries)
+    });
+    if sound {
+        if first {
+            out.push(b'{');
         }
+        out.push(b'}');
     }
-    out.push(b'}');
-    entries.truncate(base);
-    true
+    sound
 }
 
 /// Each member of the object `document` that `serde_json` would hold (the last of a name), in name
-/// order, as `(name as written, value)`, to `each`, which says whether to go on. The members the
-/// walk sorts live in `entries`.
+/// order, as `(name as written, value)`, to `each`, which says whether to go on. The callback can
+/// reuse `entries` for nested objects while the current object's spans stay at their original
+/// offsets.
 pub(crate) fn each_sorted<'o>(
     document: &'o [u8],
     entries: &mut Vec<Entry>,
     mut each: impl FnMut(&'o [u8], &'o [u8], &mut Vec<Entry>) -> bool,
 ) -> bool {
-    let Some((base, end)) = sort_run(document, entries) else {
+    let Some(index) = ObjectIndex::new(document) else {
         return false;
     };
+    let base = entries.len();
+    entries.extend(index.members.into_values());
+    let end = entries.len();
     let mut at = base;
     let mut sound = true;
     while at < end {
-        let entry = entries[at];
+        let (key, value) = entries[at].in_object(document);
         at += 1;
-        if at < end
-            && key_is(
-                key_bytes(document, &entry),
-                key_bytes(document, &entries[at]),
-            )
-        {
-            continue;
-        }
-        let (key, value) = (
-            key_bytes(document, &entry),
-            &document[entry.value.0..entry.value.1],
-        );
         if !each(key, value, entries) {
             sound = false;
             break;
@@ -662,5 +711,21 @@ mod tests {
             assert_eq!(number.is_between(b"0.01", b"0.99"), within, "{raw}");
         }
         assert!(Decimal::from_json(br#""0.5""#).is_none());
+    }
+
+    #[test]
+    fn object_index_keeps_last_spans_in_decoded_name_order() {
+        let object = br#"{"a":1,"b":2,"\u0061":3,"\u0043":4}"#;
+        let mut source = Vec::new();
+        let index = ObjectIndex::with_source(object, &mut source).expect("an object");
+        assert!(!index.unique());
+        assert_eq!(index.len(), 3);
+        assert_eq!(index.last(br#""a""#), Some(source[2]));
+        assert_eq!(index.get(br#""\u0061""#), Some(&b"3"[..]));
+        assert!(index.sorted().eq([
+            (&br#""\u0043""#[..], &b"4"[..]),
+            (&br#""\u0061""#[..], &b"3"[..]),
+            (&br#""b""#[..], &b"2"[..]),
+        ]));
     }
 }
