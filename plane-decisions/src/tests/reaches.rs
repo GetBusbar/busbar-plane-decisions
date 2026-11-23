@@ -3,10 +3,7 @@
 //! `plane.rs` (card DECISIONS-IR-S3); the pair table `cells.tsv` is proven against the plane by
 //! `plane-decisions-plugin/tests/xdialect_table.rs`.
 
-use super::{
-    classify_reaches, reaches, LEGACY_ADMISSION, NO_CLASSIFY_WRITER, NO_LEGACY_MAPPING,
-    NO_LEGACY_WRITER,
-};
+use super::{classify_reaches, reaches, LEGACY_ADMISSION, NO_LEGACY_MAPPING, NO_LEGACY_WRITER};
 use crate::driven::{self, tail};
 
 #[test]
@@ -37,20 +34,19 @@ fn a_legacy_ingress_reaches_no_member_of_the_other_legacy_dialect() {
     );
 }
 
-/// The classify route writes a jev, a nanojev and an OpenAI request, and no Gemini one.
+/// The classify route writes a jev, a nanojev, an OpenAI and a Gemini request (card
+/// DECISIONS-IR-S3-S1): every dialect of the plane is reached; a request one writer cannot render
+/// is refused by that writer (`classify_contract.rs`).
 #[test]
 fn classify_reaches_the_members_it_writes_a_request_for() {
     for served in [
         tail::DIALECT_JEV,
         tail::DIALECT_NANOJEV,
         tail::DIALECT_OPENAI,
+        tail::DIALECT_GEMINI,
     ] {
         assert!(classify_reaches(served).is_ok());
     }
-    assert_eq!(
-        classify_reaches(tail::DIALECT_GEMINI),
-        Err(NO_CLASSIFY_WRITER)
-    );
 }
 
 /// The OpenAI Decisions wire (route 4) reaches an `openai-decisions` member (relayed) as it
