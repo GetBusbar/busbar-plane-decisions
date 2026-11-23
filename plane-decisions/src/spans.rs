@@ -103,9 +103,10 @@ impl RawMember<'_> {
     }
 }
 
-/// Scan the object whose opening brace is the first significant byte at or after `at`, meeting every
-/// member in order (a repeated name is met each time). Returns the opening brace and the closing brace,
-/// or `None` when the bytes are not one well-formed object.
+/// Locate the object starting at the first significant byte at or after `at`, visiting
+/// its member spans in order, including repeated names. A caller that needs valid JSON
+/// must validate the input separately. The scan returns the brace offsets and stops at
+/// the closing brace, or returns `None` if it cannot locate the member boundaries.
 pub(crate) fn scan<'a>(
     b: &'a [u8],
     at: usize,

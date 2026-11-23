@@ -236,9 +236,8 @@ impl Open for Decisions {
     }
 }
 
-/// Every route of this plane is one decision call: a principal's, judged in core's walk against
-/// the key's `allowed_decisions` grant, with a unit (a decision is billed to someone). The plane keeps no
-/// state per caller.
+/// Admission for decision calls. Core checks the key's `allowed_decisions` grant and
+/// opens a billable unit. The plane keeps no state per caller.
 pub(crate) const DECISION: crate::route_record::Admission =
     crate::route_record::Admission::walk(ROOT_TERM);
 
@@ -712,7 +711,8 @@ impl Decisions {
                     write_allow(bytes, &mut s.allow.0)?;
                 }
             }
-            // A non-success is the far end's own answer, relayed whole: no retry, no failover.
+            // A provider non-success ends target selection. Buffered routes still
+            // validate or replace that reply before responding to the caller.
             if let Some(class) = failure_class(head.status) {
                 let attempt = AttemptRec {
                     verdict: plane::ATT_RELAY,

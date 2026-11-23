@@ -163,10 +163,8 @@ pub struct ModelRewritten {
 pub enum NotApplied {
     /// The document names another model: REFUSED, and the kernel refuses the unit.
     Model(ModelRewritten),
-    /// The rewrite has a document and the body's whole document does not parse (a member the
-    /// head only skipped, carrying a bad escape or a lone surrogate): FAULT, which the kernel always
-    /// answers 500 `request rewrite could not be applied`, whatever the hook's `on_error`, the body
-    /// never forwarded.
+    /// The document cannot be rewritten. The plane returns an invalid-input refusal
+    /// before the candidate body is sent.
     Fault,
 }
 
