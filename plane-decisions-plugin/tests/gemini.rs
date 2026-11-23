@@ -310,6 +310,117 @@ fn unsupported_profiles_and_questions_decline_without_upstream_bytes() {
 }
 
 #[test]
+fn exhaustion_preserves_core_refusal_after_any_prepared_attempt() {
+    let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("gemini-exhaustion", b"{}").unwrap();
+    let compatible = ("gemini-decisions", "gemini-decision-1", None);
+    let wrong_model_reason = "Gemini Decisions requires upstream model gemini-decision-1";
+    let wrong_model = (
+        "gemini-decisions",
+        "another-model",
+        Some(wrong_model_reason),
+    );
+    let wrong_dialect = (
+        "jev",
+        "alias",
+        Some("an OpenAI Decisions request has no published mapping to a legacy Decisions dialect"),
+    );
+    let foreign = (
+        "unknown-decisions",
+        "alias",
+        Some("the member speaks a dialect the decisions plane does not"),
+    );
+    let core_reason = "upstream unavailable";
+    let mut refusal = Reply::new();
+    refusal
+        .put_pod_tail(
+            p::tag::REFUSAL,
+            &p::RefusalRec {
+                status: 503,
+                code: 0,
+            },
+            core_reason.as_bytes(),
+        )
+        .unwrap();
+
+    for (case, candidates, expected_status, expected_reason) in [
+        (
+            "prepared then declined",
+            [compatible, wrong_model].as_slice(),
+            503,
+            core_reason,
+        ),
+        (
+            "declined then prepared",
+            [wrong_model, compatible].as_slice(),
+            503,
+            core_reason,
+        ),
+        (
+            "only declined",
+            [wrong_dialect, wrong_model, foreign].as_slice(),
+            400,
+            wrong_model_reason,
+        ),
+        ("only prepared", [compatible].as_slice(), 503, core_reason),
+    ] {
+        let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
+        for (index, &(dialect, model, expected_decline)) in candidates.iter().enumerate() {
+            let mut candidate = target();
+            candidate.attempt = u32::try_from(index + 1).unwrap();
+            candidate.dialect = dialect;
+            candidate.model = model;
+            let mut decline = None;
+            let mut sent_body = false;
+            port.upstream(&mut session, &candidate, &mut |out| match out {
+                PlaneOut::Attempt {
+                    verdict, reason, ..
+                } => {
+                    assert_eq!(verdict, p::ATT_DECLINE, "{case}");
+                    decline = Some(reason.to_owned());
+                }
+                PlaneOut::UpBody(body) => sent_body = !body.is_empty(),
+                PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::Header(_, _) => {
+                    assert!(
+                        expected_decline.is_none(),
+                        "{case}: declined request emitted a head"
+                    );
+                }
+                _ => panic!("{case}: unexpected upstream output"),
+            })
+            .unwrap();
+            assert_eq!(decline.as_deref(), expected_decline, "{case}");
+            assert_eq!(sent_body, expected_decline.is_none(), "{case}");
+            // A failed send before the response head yields no FROM_UPSTREAM pieces.
+        }
+        let mut status = None;
+        let mut body = Vec::new();
+        port.piece(
+            &mut session,
+            p::FROM_CORE,
+            0,
+            p::P_EXHAUSTED,
+            refusal.as_bytes(),
+            &mut |out| match out {
+                PlaneOut::Respond { status: value } => status = Some(value),
+                PlaneOut::Body(value) => body.extend_from_slice(value),
+                PlaneOut::Usage { .. } => panic!("{case}: exhaustion billed usage"),
+                _ => {}
+            },
+        )
+        .unwrap();
+        assert_eq!(status, Some(expected_status), "{case}");
+        let response: Value = sonic_rs::from_slice(&body).unwrap();
+        assert_eq!(
+            response["error"]["message"].as_str(),
+            Some(expected_reason),
+            "{case}"
+        );
+        port.end(session, &mut |_| {}).unwrap();
+    }
+}
+
+#[test]
 fn cut_attempt_usage_is_emitted_before_the_next_attempt_resets_buffers() {
     let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
     let port = host.open_plane("gemini-retry", b"{}").unwrap();

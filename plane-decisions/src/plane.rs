@@ -130,10 +130,26 @@ pub struct Session {
     overflow: bool,
     /// Bounded serialized body for the current translated attempt.
     encoded: Vec<u8>,
-    /// Candidate validation failed before egress; rendered if no candidate can serve it.
-    invalid: Option<&'static str>,
+    /// The latest known local decline, until one upstream request is prepared.
+    candidate_preparation: CandidatePreparation,
     /// Native retry advice retained until the bounded response has been validated.
     retry_after: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+enum CandidatePreparation {
+    #[default]
+    Pending,
+    Declined(&'static str),
+    Prepared,
+}
+
+impl CandidatePreparation {
+    fn record_decline(&mut self, why: &'static str) {
+        if !matches!(self, Self::Prepared) {
+            *self = Self::Declined(why);
+        }
+    }
 }
 
 impl Open for Decisions {
@@ -438,15 +454,14 @@ impl Plane for Decisions {
         };
         // The registry decides whether the caller's request is represented to this member: the
         // classify contract where the member's dialect writes it, any other request where the
-        // member's dialect relays or renders it. A pair it refuses is declined, nothing dialled,
-        // and the caller reads the reason in its 400.
+        // member's dialect relays or renders it. A pair it refuses is declined before dialling.
         let represented = if s.classification.is_some() {
             crate::dialect::classify_reaches(dialect)
         } else {
             crate::dialect::reaches(s.dialect, dialect)
         };
         if let Err(why) = represented {
-            s.invalid = Some(why);
+            s.candidate_preparation.record_decline(why);
             return decline(out, why);
         }
         s.encoded.clear();
@@ -468,10 +483,9 @@ impl Plane for Decisions {
         };
         if let Some(Err(why)) = translated {
             s.encoded.clear();
-            s.invalid = Some(why);
+            s.candidate_preparation.record_decline(why);
             return decline(out, why);
         }
-        s.invalid = None;
         // A new attempt starts a new far-end answer.
         s.far_dialect = dialect;
         s.far_answer = crate::dialect::answer(dialect);
@@ -513,6 +527,7 @@ impl Plane for Decisions {
             _ => &s.body,
         };
         out.put(tag::UP_BODY, sent)?;
+        s.candidate_preparation = CandidatePreparation::Prepared;
         Ok(())
     }
 
@@ -529,9 +544,9 @@ impl Plane for Decisions {
         let bytes = bytes.get();
         match from {
             plane::FROM_UPSTREAM if exchange == 0 => self.far_end(h, s, flags, bytes, out),
-            // Core exhausted its candidates: its refusal, in this dialect's envelope.
+            // Render exhaustion in the caller's dialect. An all-local failure gets its own 400.
             plane::FROM_CORE if flags & plane::P_EXHAUSTED != 0 => {
-                if let Some(why) = s.invalid {
+                if let CandidatePreparation::Declined(why) = s.candidate_preparation {
                     return respond_local(out, s.dialect, 400, why);
                 }
                 let (status, text) = refusal_of(bytes)?;
