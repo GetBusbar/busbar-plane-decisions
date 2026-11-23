@@ -6,8 +6,9 @@
 //! route; nothing is a default. Core refuses a plane whose route leaves one out, so a route cannot
 //! be declared without its admission.
 //!
-//! The wire layout is shared by every plane; this plane states only the one form its routes use:
-//! a principal's request judged under one walk kind, opening a unit, with no state per caller.
+//! Core judges both decision and catalog requests against the caller's grant. Decision
+//! calls open a billable unit. Model listings use the same walk without opening a unit.
+//! Neither admission stores state per caller.
 
 /// `D_ROUTE_ADMISSION`: four little-endian words (route, scope, money, callers), then the walk
 /// kind as text.

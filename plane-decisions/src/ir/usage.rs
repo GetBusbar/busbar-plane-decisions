@@ -2,8 +2,9 @@
 //! [`Usage`] (its parent member, its counts and the billing rule they follow); the plane's reading
 //! of an answer ([`crate::reading`]) reads it through the registry, naming no dialect.
 
-/// Where a dialect's answer states its counts: the top-level member holding them, and the members
-/// under it, `(name, pointer)`, in the reading's order (decision, input tokens, output tokens).
+/// The top-level usage object and its `(name, pointer)` members in settlement order.
+/// The first slot is a legacy decision count or the native provider total. Where
+/// present, the second and third slots are input and output token counts.
 pub(crate) struct Usage {
     pub(crate) parent: &'static [u8],
     pub(crate) counted: &'static [(&'static [u8], &'static str)],

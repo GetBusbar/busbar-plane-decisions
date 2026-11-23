@@ -9,8 +9,9 @@
 //! The plane maps the protocol and nothing else. It declares its routes, dialects
 //! and billable classes (no credential: it is the provider's `auth` binding in core); `request` reads the body for its model and answers FORWARD with that model as a
 //! want (core picks the provider, prices, retries and relays the credential); `upstream` encodes the one
-//! decision call at the member's path with the model spliced to the member's `upstream_model`; `piece` relays
-//! the far end's answer (or normalizes Gemini's bounded typed result) and states factual USAGE. One `plugin!` line; the thin
+//! decision call at the member's path. Native relays splice the configured upstream model. Gemini translates
+//! supported decisions, and the versioned classifier encodes its message window and tiers for the selected
+//! dialect. `piece` relays a native response or renders the translated or classified result and reports usage. One `plugin!` line; the thin
 //! `busbar-plane-decisions-plugin` cdylib carries the `export!` line.
 
 #![forbid(unsafe_code)]
