@@ -4,7 +4,11 @@
 use crate::ir::decision::{self, Answer, Options, Output, Probabilities, Request, Result, Verdict};
 
 /// `answer`, the far end's answer to `request`, rendered for the caller in `bytes`.
-pub(crate) fn answer(request: &Request<'_>, answer: &Answer<'_>, bytes: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn answer(
+    request: &Request<'_>,
+    answer: &Answer<'_>,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
     let mut out = Output::new(bytes, decision::REPLY_LIMIT);
     out.raw(b"{\"model\":");
     out.string(answer.model);

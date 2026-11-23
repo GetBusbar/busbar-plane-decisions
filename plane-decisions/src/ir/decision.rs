@@ -281,7 +281,10 @@ pub(crate) struct Probabilities<'a> {
 }
 
 impl<'a> Probabilities<'a> {
-    pub(crate) const fn new(raw: &'a [u8], at: for<'b> fn(&'b [u8], usize) -> Result<&'b [u8]>) -> Self {
+    pub(crate) const fn new(
+        raw: &'a [u8],
+        at: for<'b> fn(&'b [u8], usize) -> Result<&'b [u8]>,
+    ) -> Self {
         Self { raw, at }
     }
 
