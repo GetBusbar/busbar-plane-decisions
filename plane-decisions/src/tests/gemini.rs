@@ -147,6 +147,13 @@ fn inline_media_preserves_content_order_then_audio_then_video() {
     let body = r#"{"model":"alias","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"before"},{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"input_text","text":"after"}]}],"audio":[{"content_type":"audio/wav","base64":"/w=="}],"videos":["data:video/mp4;base64,AA=="],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
     let wire = encoded(body.as_bytes()).unwrap();
     assert_eq!(doc::member(&wire, "input"), Some(&br#"[{"type":"text","text":"before"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"text","text":"after"},{"type":"audio","mime_type":"audio/wav","data":"/w=="},{"type":"video","mime_type":"video/mp4","data":"AA=="}]"#[..]));
+    for replacement in [
+        r"\u0064ata:Image\/PNG;BASE64,AA==",
+        r"data:image\/png;base64,AA\u003d=",
+    ] {
+        let escaped = body.replace("data:image/png;base64,AA==", replacement);
+        assert_eq!(encoded(escaped.as_bytes()).unwrap(), wire);
+    }
     let escaped = body
         .replace(
             "data:image/png;base64,AA==",
@@ -155,6 +162,14 @@ fn inline_media_preserves_content_order_then_audio_then_video() {
         .replace("audio/wav", r"audio\/wav")
         .replace("/w==", r"\/w\u003d=");
     assert_eq!(encoded(escaped.as_bytes()).unwrap(), wire);
+    let earlier_comma = body.replace(
+        "data:image/png;base64,AA==",
+        r"data:image\/png;base64\u002cAAA,",
+    );
+    assert_eq!(
+        encoded(earlier_comma.as_bytes()),
+        Err("invalid media base64")
+    );
     for replacement in [
         "https://example.invalid/image.png",
         "data:image/png;base64,AA=",
