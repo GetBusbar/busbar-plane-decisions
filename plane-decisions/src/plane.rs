@@ -286,15 +286,18 @@ impl Plane for Decisions {
         }
         // The body is read whole once, here: it is valid, what model it names, and where. The
         // Gemini ingress judges its document on the same read: sound, then naming a model.
-        let read = driven::read_model(body);
+        let facts = crate::dialect::read_facts(dialect, body);
         if op == ops::OP_DECISIONS {
-            let missing = matches!(read, Ok(None)).then_some(driven::MISSING_MODEL);
-            if let Some(why) = decision::distinct(read.is_ok(), body).err().or(missing) {
+            let missing = matches!(facts.model, Ok(None)).then_some(driven::MISSING_MODEL);
+            if let Some(why) = decision::distinct(facts.model.is_ok(), facts.document)
+                .err()
+                .or(missing)
+            {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
         }
-        let model = match driven::named_in(&read) {
+        let model = match facts.named() {
             Ok(model) => model,
             Err(unrouted) => {
                 respond_local(out, dialect, unrouted.status_in(dialect), unrouted.text())?;
@@ -310,7 +313,7 @@ impl Plane for Decisions {
             } else {
                 usize::MAX
             };
-            if let Err(why) = bounded_projection(body, limit, &mut session.encoded) {
+            if let Err(why) = bounded_projection(facts.document, limit, &mut session.encoded) {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
@@ -330,7 +333,7 @@ impl Plane for Decisions {
             out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
         if projected {
-            project(out, model, body, &session.encoded)?;
+            project(out, model, &facts, &session.encoded)?;
             session.encoded.clear();
         }
         session.caller = driven::relayed_fields(
@@ -341,7 +344,8 @@ impl Plane for Decisions {
         );
         // The model's place is kept in the whole body: in a form, past the request part's start.
         let offset = session.form.as_ref().map_or(0, |form| form.request.start);
-        (session.named, session.model_at) = read
+        (session.named, session.model_at) = facts
+            .model
             .ok()
             .flatten()
             .map(|(model, at)| (model, shifted(at, offset)))
@@ -513,7 +517,8 @@ impl Plane for Decisions {
                     }
                 };
                 // The rewrite keeps the caller's `model` and moves it: its place is read again.
-                s.model_at = driven::read_model(&scratch.out)
+                s.model_at = crate::dialect::read_facts(s.dialect, &scratch.out)
+                    .model
                     .ok()
                     .flatten()
                     .map(|(_, at)| shifted(at, offset));
@@ -898,11 +903,16 @@ fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
 
 /// RQ_PROJECT: the PJ_* facts and the one CONVERSATION `turn` ([`bounded_projection`]).
 /// The plane reads nothing of the content for itself: no fact is minted from it.
-fn project(out: &mut Out<'_>, model: Option<&str>, body: &[u8], turn: &[u8]) -> Result<(), Fail> {
+fn project(
+    out: &mut Out<'_>,
+    model: Option<&str>,
+    facts: &decision::RequestFacts<'_>,
+    turn: &[u8],
+) -> Result<(), Fail> {
     if let Some(model) = model {
         out.put_fact_text(fact::PJ_MODEL, model)?;
     }
-    out.put_fact(fact::PJ_TOTAL_CHARS, driven::chars_of(body) as u64)?;
+    out.put_fact(fact::PJ_TOTAL_CHARS, facts.chars() as u64)?;
     out.put_fact(fact::PJ_MESSAGE_COUNT, 1)?;
     out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
