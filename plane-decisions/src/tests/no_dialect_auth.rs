@@ -1,7 +1,7 @@
 //! NO RETIRED ITEM (1.6 final ABI): the admitted describe states no D_DIALECT (now
 //! D_PROVIDER_PROTOCOL), no D_DIALECT_AUTH row and no DA_* member, and no route credential-header
-//! or challenge item. The outbound presentation of a keyed member is the plane's own `auth:`
-//! `{style, settings}` fill, never a describe row.
+//! or challenge item. The default outbound binding of a keyed member is stated per protocol word as
+//! D_PROTOCOL_AUTH (style and settings; core binds both opaquely, the plane never sees the key).
 
 use busbar_plugin_abi::plane::tag;
 use busbar_plugin_test::fake_needs::FakeNeeds;
@@ -42,4 +42,53 @@ fn the_admitted_describe_states_no_retired_item() {
         4,
         "the four protocol words ride D_PROVIDER_PROTOCOL: {protocols:?}"
     );
+}
+
+/// The nested `D_PROTOCOL_AUTH` item's three TEXT members (protocol word, style, settings).
+fn texts(body: &[u8]) -> Vec<String> {
+    busbar_plugin_abi::records::Records::new(body)
+        .map(|rec| {
+            let rec = rec.expect("a well-formed nested record");
+            assert_eq!(rec.tag, busbar_plugin_abi::records::tag::TEXT);
+            rec.text().expect("utf-8 text").to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn each_protocol_states_its_default_outbound_binding_byte_for_byte() {
+    let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new())
+        .unwrap_or_else(|refusal| panic!("the plane is admitted: {refusal:?}"));
+    let described = harness
+        .registry()
+        .described(harness.identity())
+        .expect("the admitted image has a describe");
+    let mut rows: Vec<Vec<String>> = described
+        .items
+        .iter()
+        .filter(|(t, _)| *t == tag::D_PROTOCOL_AUTH)
+        .map(|(_, body)| texts(body))
+        .collect();
+    rows.sort();
+    let bearer = |word: &str| {
+        vec![
+            word.to_owned(),
+            "bearer".to_owned(),
+            format!(
+                "{{\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
+            ),
+        ]
+    };
+    let mut expected = vec![
+        bearer("jev"),
+        bearer("nanojev"),
+        bearer("openai-decisions"),
+        vec![
+            "gemini-decisions".to_owned(),
+            "api-key".to_owned(),
+            "{\"header\":\"x-goog-api-key\",\"own\":{},\"passthrough\":{},\"families\":[],\"protocol\":\"gemini-decisions\"}".to_owned(),
+        ],
+    ];
+    expected.sort();
+    assert_eq!(rows, expected);
 }

@@ -55,14 +55,29 @@ pub(crate) const CLAIMS: &[(&str, &str, u32)] = &[
 /// The dialect a refusal on a path no route names is rendered in: System One's envelope.
 pub(crate) const UNROUTED: u32 = DIALECT_JEV;
 
-/// The header a member of the `dialect` takes its key in, where it takes none as
-/// `Authorization: Bearer`.
-pub(crate) const fn key_header(dialect: u32) -> Option<&'static str> {
+/// The default outbound binding a keyed member of the `dialect` (index) states when it names no
+/// `auth:` (D_PROTOCOL_AUTH): the style word and its settings JSON. Core binds both opaquely.
+pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {
     match dialect {
-        DIALECT_GEMINI => Some(gemini_decisions::KEY_HEADER),
-        _ => None,
+        DIALECT_GEMINI => (
+            STYLE_API_KEY,
+            format!(
+                "{{\"header\":\"{}\",\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}",
+                gemini_decisions::KEY_HEADER
+            ),
+        ),
+        _ => (
+            STYLE_BEARER,
+            format!("{{\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"),
+        ),
     }
 }
+
+/// The style word of a key presented in a named header.
+const STYLE_API_KEY: &str = "api-key";
+
+/// The style word of a key presented as `Authorization: Bearer`.
+const STYLE_BEARER: &str = "bearer";
 
 /// How the core carries an answer of a member of the `far` dialect to the caller ([`Answer`]).
 pub(crate) const fn answer(far: u32) -> Answer {

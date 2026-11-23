@@ -184,6 +184,16 @@ impl Open for Decisions {
         for word in crate::dialect::DIALECTS {
             d.item_text(tag::D_PROVIDER_PROTOCOL, word);
         }
+        // The default outbound binding of a keyed member per protocol word: core binds the style and
+        // settings opaquely when a provider entry states a key and no `auth:` (the plane never sees the key).
+        for (index, word) in (0u32..).zip(crate::dialect::DIALECTS) {
+            let (style, settings) = crate::dialect::protocol_auth(index, word);
+            d.item_nested(tag::D_PROTOCOL_AUTH, |n| {
+                n.put_text(rtag::TEXT, word)?;
+                n.put_text(rtag::TEXT, style)?;
+                n.put_text(rtag::TEXT, &settings)
+            });
+        }
         d.item_text(tag::D_PROVIDER_SCHEMA, PROVIDER_SCHEMA);
         // Where this plane's members sit in its block: every `models` entry is one member, read by
         // core with its member grammar and served on this plane alone (ROOT-TERM-CUT G4).
