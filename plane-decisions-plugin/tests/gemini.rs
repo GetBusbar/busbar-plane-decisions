@@ -6,6 +6,7 @@ use busbar_plugin_abi::{
 };
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
+use sonic_rs::{JsonValueTrait, Value};
 
 fn request() -> PlaneIn<'static> {
     PlaneIn {
@@ -143,7 +144,8 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
     let port = host.open_plane("gemini-errors", b"{}").unwrap();
     for (upstream_status, upstream_body, expected, paid) in [
         (200, br#"{"answers":{},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#.as_slice(), 502, true),
-        (429, br#"{"error":{"code":"rate_limited","message":"retry later"}}"#, 429, false),
+        (429, br#"{"error": {"code":"rate_limited","message":"retry later"}}"#, 429, false),
+        (429, br#"{"error":"retry later"}"#, 502, false),
         (200, br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}"#, 502, false),
     ] {
         let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
@@ -163,7 +165,21 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
         }).unwrap();
         assert_eq!(status, Some(expected));
         assert_eq!(input, paid.then_some(31));
-        if upstream_status == 429 { assert_eq!(body, upstream_body); assert_eq!(retry, Some(b"7".to_vec())); }
+        match (upstream_status, expected) {
+            (429, 429) => {
+                assert_eq!(body, upstream_body);
+                assert_eq!(retry, Some(b"7".to_vec()));
+            }
+            (429, 502) => {
+                let error: Value = sonic_rs::from_slice(&body).unwrap();
+                assert_eq!(
+                    error["error"]["message"].as_str(),
+                    Some("invalid provider error envelope")
+                );
+                assert_eq!(retry, None);
+            }
+            _ => {}
+        }
         port.end(session, &mut |_| {}).unwrap();
     }
 }
@@ -172,10 +188,26 @@ fn malformed_answer_still_bills_reported_input_and_native_errors_preserve_retry_
 fn unsupported_profiles_and_questions_decline_without_upstream_bytes() {
     let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
     let port = host.open_plane("gemini-declines", b"{}").unwrap();
-    for (route, dialect, body) in [
-        (4, "jev", INPUT),
-        (1, "gemini-decisions", br#"{"model":"alias","state":"Evidence","questions":{"q":{"type":"noul","instructions":"Check"}}}"#.as_slice()),
-        (4, "gemini-decisions", br#"{"model":"alias","input":"Evidence","questions":[{"type":"box","instructions":"Locate"}]}"#),
+    for (route, dialect, body, invalid) in [
+        (
+            4,
+            "jev",
+            INPUT,
+            Some("an OpenAI Decisions request has no published mapping to a legacy Decisions dialect"),
+        ),
+        (
+            1,
+            "gemini-decisions",
+            br#"{"model":"alias","state":"Evidence","questions":{"q":{"type":"noul","instructions":"Check"}}}"#,
+            Some("a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile"),
+        ),
+        (
+            4,
+            "gemini-decisions",
+            br#"{"model":"alias","input":"Evidence","questions":[{"type":"box","instructions":"Locate"}]}"#,
+            Some("unsupported Gemini question type"),
+        ),
+        (4, "unknown-decisions", INPUT, None),
     ] {
         let mut req = request();
         req.route = route;
@@ -183,19 +215,33 @@ fn unsupported_profiles_and_questions_decline_without_upstream_bytes() {
         let mut session = port.request(&req, body, &mut |_| {}).unwrap();
         let mut candidate = target();
         candidate.dialect = dialect;
-        let mut declined = false;
+        let mut attempt_reason = None;
         port.upstream(&mut session, &candidate, &mut |out| match out {
-            PlaneOut::Attempt { verdict, .. } => { assert_eq!(verdict, p::ATT_DECLINE); declined = true; },
+            PlaneOut::Attempt { verdict, reason, .. } => {
+                assert_eq!(verdict, p::ATT_DECLINE);
+                attempt_reason = Some(reason.to_owned());
+            }
             _ => panic!("declined candidate must emit no request bytes"),
         }).unwrap();
-        assert!(declined);
+        assert_eq!(
+            attempt_reason.as_deref(),
+            Some(invalid.unwrap_or("the member speaks a dialect the decisions plane does not"))
+        );
         let mut refusal = Reply::new();
         refusal.put_pod_tail(p::tag::REFUSAL, &p::RefusalRec {status: 503, code: 0}, b"exhausted").unwrap();
-        let mut status = None;
-        port.piece(&mut session, p::FROM_CORE, 0, p::P_EXHAUSTED, refusal.as_bytes(), &mut |out| {
-            if let PlaneOut::Respond { status: value } = out { status = Some(value); }
+        let (mut status, mut response) = (None, Vec::new());
+        port.piece(&mut session, p::FROM_CORE, 0, p::P_EXHAUSTED, refusal.as_bytes(), &mut |out| match out {
+            PlaneOut::Respond { status: value } => status = Some(value),
+            PlaneOut::Body(value) => response.extend_from_slice(value),
+            _ => {}
         }).unwrap();
-        assert_eq!(status, Some(400));
+        assert_eq!(status, Some(if invalid.is_some() { 400 } else { 503 }));
+        let response: Value = sonic_rs::from_slice(&response).unwrap();
+        let envelope = if route == 1 { "detail" } else { "error" };
+        assert_eq!(
+            response[envelope]["message"].as_str(),
+            Some(invalid.unwrap_or("exhausted"))
+        );
         port.end(session, &mut |_| {}).unwrap();
     }
 }
