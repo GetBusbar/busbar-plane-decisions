@@ -361,6 +361,7 @@ dependencies = [
  "busbar-plane-decisions-plugin",
  "busbar-plugin-abi",
  "busbar-plugin-test",
+ "proc-macro2",
  "ring",
  "sonic-rs",
 ]

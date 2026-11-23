@@ -22,6 +22,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
+
 /// The words that name a dialect of this plane, lower case: the jev and nanojev legacy wires (and
 /// their vendor and route words), OpenAI Decisions and Gemini Decisions. A word is found inside a
 /// longer identifier too (`DIALECT_NANOJEV`, `GeminiReply`, `"openai-decisions"`).
@@ -169,18 +171,56 @@ fn dialect_of(relative: &str) -> Option<&'static str> {
 }
 
 /// The other dialect modules a dialect's code reaches by path (`dialect::x`, `super::x`).
-fn foreign_imports(code: &str, own: &str) -> Vec<String> {
-    let words: Vec<&str> = runs(code).collect();
+fn foreign_imports(source: &str, own: &str) -> Result<Vec<String>, LexError> {
     let mut found = Vec::new();
-    for pair in words.windows(2) {
-        if (pair[0] == "dialect" || pair[0] == "super")
-            && pair[1] != own
-            && DIALECT_MODULES.contains(&pair[1])
-        {
-            found.push(format!("{}::{}", pair[0], pair[1]));
+    find_foreign_paths(source.parse()?, own, &mut found);
+    Ok(found)
+}
+
+fn find_foreign_paths(stream: TokenStream, own: &str, found: &mut Vec<String>) {
+    let tokens: Vec<_> = stream.into_iter().collect();
+    for (i, token) in tokens.iter().enumerate() {
+        let qualifier = match token {
+            TokenTree::Group(group) => {
+                find_foreign_paths(group.stream(), own, found);
+                continue;
+            }
+            TokenTree::Ident(ident) if ident == "super" => "super",
+            TokenTree::Ident(ident) if ident == "dialect" || ident == "r#dialect" => "dialect",
+            _ => continue,
+        };
+        if let [TokenTree::Punct(first), TokenTree::Punct(second), branch, ..] = &tokens[i + 1..] {
+            if first.as_char() == ':'
+                && first.spacing() == Spacing::Joint
+                && second.as_char() == ':'
+            {
+                find_foreign_branches(qualifier, branch, own, found);
+            }
         }
     }
-    found
+}
+
+fn find_foreign_branches(qualifier: &str, branch: &TokenTree, own: &str, found: &mut Vec<String>) {
+    match branch {
+        TokenTree::Ident(ident) => {
+            let name = ident.to_string();
+            let name = name.strip_prefix("r#").unwrap_or(&name);
+            if name != own && DIALECT_MODULES.contains(&name) {
+                found.push(format!("{qualifier}::{name}"));
+            }
+        }
+        TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+            // Each entry of a grouped use starts a branch with the same qualifier.
+            let entries: Vec<_> = group.stream().into_iter().collect();
+            for entry in entries
+                .split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+                .filter_map(|entry| entry.first())
+            {
+                find_foreign_branches(qualifier, entry, own, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether a file is test code: the crate's `src/tests/` and the test-only modules it names.
@@ -271,7 +311,8 @@ fn no_dialect_imports_another_dialect() {
             continue;
         };
         let source = std::fs::read_to_string(path).expect("a source file reads");
-        for import in foreign_imports(&code(&source), own) {
+        let imports = foreign_imports(&source, own).unwrap_or_else(|e| panic!("{relative}: {e}"));
+        for import in imports {
             faults.push(format!(
                 "{relative}: dialect {own} reaches {import}; a dialect imports only the IR"
             ));
@@ -288,11 +329,38 @@ fn the_scanner_reads_identifiers_and_literals_not_comments() {
                   let b = \"openai-decisions\"; let c = '\"'; let d = r#\"GeminiReply\"#;\n\
                   fn f<'a>(x: &'a str) {} // systemone\n";
     assert_eq!(dialect_words(&code(sample)), 3);
+}
+
+#[test]
+fn foreign_imports_follow_plain_and_grouped_paths() {
+    let sample = r"
+        use crate::{dialect::nanojev, ir};
+        use super::{helpers::jev, {r#jev as legacy}, openai_decisions::{self, write}};
+        fn render() {
+            crate::dialect::gemini_decisions::write();
+            super::nanojev::read();
+        }
+    ";
     assert_eq!(
-        foreign_imports(
-            "use crate::dialect::jev::Read; use super::nanojev;",
-            "nanojev"
-        ),
-        ["dialect::jev"]
+        foreign_imports(sample, "nanojev").unwrap(),
+        [
+            "super::jev",
+            "super::openai_decisions",
+            "dialect::gemini_decisions"
+        ]
     );
+}
+
+#[test]
+fn foreign_imports_ignore_prose_and_unrelated_identifiers() {
+    let sample = r##"
+        // super::jev
+        /* use super::{helpers, jev}; */
+        fn f() {
+            let _ = "dialect::openai_decisions";
+            let _ = r#"use super::{helpers, gemini_decisions};"#;
+            let _ = (dialect, jev);
+        }
+    "##;
+    assert!(foreign_imports(sample, "nanojev").unwrap().is_empty());
 }
