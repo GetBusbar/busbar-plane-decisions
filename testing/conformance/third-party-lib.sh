@@ -53,6 +53,15 @@ tp_source() { # tp_source <bundle> <dir> <url> <commit>: the pinned source dir o
   tp_stage_git "$2" "$3" "$4" >&2 && printf '%s\n' "$2"
 }
 
+tp_uv() { # tp_uv [<bundle>]: the pinned uv on PATH and its cache in the job's temporary directory (never the evidence directory, which is uploaded). The CI job's staged
+  # bundle (busbar-release ci/instruments.tsv row of the suite: $TP_INSTRUMENTS/<bundle>/uv/bin, ci/instruments/uv-stage.sh)
+  # is the one source; a uv already on PATH is used only when the suite names no bundle. Nothing is read from the machine.
+  local u="${TP_INSTRUMENTS:-/opt/busbar-conformance}/${1:-}/uv/bin"
+  if [ -n "${1:-}" ] && [ -x "$u/uv" ]; then PATH="$u:$PATH"
+  elif [ -n "${1:-}" ] || ! command -v uv > /dev/null; then tp_die "uv is not staged (${1:-no bundle} $u): the instrument row of the suite stages it (busbar-release ci/instruments/uv-stage.sh)"; fi
+  export PATH UV_CACHE_DIR="${UV_CACHE_DIR:-${TMPDIR:-/tmp}/busbar-third-party-uv-cache}"
+}
+
 tp_wait_http() { # tp_wait_http <url> <seconds>: any HTTP status counts as up
   local i
   for i in $(seq 1 "$2"); do
