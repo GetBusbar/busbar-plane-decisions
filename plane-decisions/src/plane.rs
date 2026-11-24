@@ -214,6 +214,9 @@ impl Open for Decisions {
         for name in HEAD_READ {
             plane::head_read(d, name);
         }
+        for name in UPSTREAM_CARRIERS {
+            plane::upstream_carrier(d, name);
+        }
     }
 }
 
@@ -230,6 +233,12 @@ pub const HEAD_READ: &[&str] = &[
     "x-stainless-*",
     "x-goog-*",
 ];
+
+/// The head fields this plane's upstream protocols carry a credential in (D_UPSTREAM_CARRIER): Gemini's
+/// `x-goog-api-key` (`gemini_decisions::KEY_HEADER`; the others present `authorization`, core's own carrier).
+/// Core adds them to its declared carrier set, so a caller's copy is never lent to this plane, labelled or seen
+/// by a hook, even under the `x-goog-*` read prefix above.
+pub const UPSTREAM_CARRIERS: &[&str] = &[crate::dialect::gemini_decisions::KEY_HEADER];
 
 /// Every route of this plane is one decision call: a principal's, judged in core's walk against
 /// the key's `allowed_decisions` grant, with a unit (a decision is billed to someone). The plane keeps no
