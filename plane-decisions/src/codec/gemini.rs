@@ -32,7 +32,12 @@ struct Media {
     parts: usize,
 }
 
-pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn encode(
+    request: &Request,
+    body: &[u8],
+    model: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
     if model != MODEL {
         return Err("Gemini Decisions requires upstream model gemini-decision-1");
     }
@@ -40,10 +45,9 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     out.raw(b"{\"model\":");
     out.string(model);
     out.raw(b",\"input\":[");
-    input(request, &mut out)?;
+    input(request, body, &mut out)?;
     out.raw(b"],\"questions\":{");
-    for (at, question) in request.questions().enumerate() {
-        let question = question?;
+    for (at, question) in request.questions(body).enumerate() {
         if at != 0 {
             out.raw(b",");
         }
@@ -91,9 +95,9 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     out.finish()
 }
 
-fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
+fn input(request: &Request, body: &[u8], out: &mut Output<'_>) -> Result<()> {
     let mut media = Media::default();
-    let raw = request.input;
+    let (raw, audio, videos) = request.input(body);
     if raw.first() == Some(&b'"') {
         string(raw, true)?;
         text_part(raw, &mut media, out);
@@ -127,7 +131,7 @@ fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
             }
         }
     }
-    for (raw, kind) in [(request.audio, "audio"), (request.videos, "video")] {
+    for (raw, kind) in [(audio, "audio"), (videos, "video")] {
         if let Some(raw) = raw.filter(|raw| *raw != b"null") {
             for clip in doc::Elems::new(raw).ok_or("media must be an array")? {
                 media_part(clip, kind, &mut media, out)?;
@@ -314,7 +318,8 @@ fn indexed<const N: usize>(raw: &[u8], prefix: Option<u8>) -> Option<(usize, [Op
 }
 
 pub(crate) fn normalize(
-    request: &Request<'_>,
+    request: &Request,
+    body: &[u8],
     model: &str,
     reply: &[u8],
     bytes: &mut Vec<u8>,
@@ -362,8 +367,7 @@ pub(crate) fn normalize(
     out.raw(b"{\"model\":");
     out.string(model);
     out.raw(b",\"answers\":[");
-    for (at, question) in request.questions().enumerate() {
-        let question = question?;
+    for (at, question) in request.questions(body).enumerate() {
         if at != 0 {
             out.raw(b",");
         }

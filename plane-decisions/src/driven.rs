@@ -8,6 +8,7 @@
 use crate::codec::{self, CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::doc::{self, Scratch, Unescaped};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 #[cfg(test)]
 use crate::reading::{count, Units};
@@ -207,11 +208,28 @@ pub struct At {
 /// regardless of field names; numeric values remain opaque. This is the one walk of the whole
 /// document a request makes; the session keeps the place for its splice ([`spliced_at`]).
 pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
+    read_json_model::<false>(body, MAX_PARSE_DEPTH)
+}
+
+/// Read a model while rejecting repeated object member names at any depth.
+pub(crate) fn read_distinct_model(
+    body: &[u8],
+    room: usize,
+) -> Result<Option<(ModelRead, At)>, Unrouted> {
+    read_json_model::<true>(body, room)
+}
+
+fn read_json_model<const DISTINCT: bool>(
+    body: &[u8],
+    room: usize,
+) -> Result<Option<(ModelRead, At)>, Unrouted> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     core::str::from_utf8(body).map_err(|_| Unrouted::Unparsable)?;
     let mut skip = Skip::new(body);
-    let model = skip.top_level().map_err(|()| Unrouted::Unparsable)?;
+    let model = skip
+        .top_level::<DISTINCT>(room, &mut Names::default())
+        .map_err(|()| Unrouted::Unparsable)?;
     if skip.next_non_space().is_some() {
         return Err(Unrouted::Unparsable);
     }
@@ -269,36 +287,43 @@ impl<'b> Skip<'b> {
 
     /// Validate any root value; only an object's model is interpreted for routing, and where its
     /// value sits is kept.
-    fn top_level(&mut self) -> Result<Option<(ModelRead, At)>, ()> {
+    fn top_level<const DISTINCT: bool>(
+        &mut self,
+        room: usize,
+        names: &mut Names<'b>,
+    ) -> Result<Option<(ModelRead, At)>, ()> {
         self.eat_spaces();
         if self.peek() == Some(b'{') {
             self.at += 1;
-            return self.head_object();
+            return self.head_object::<DISTINCT>(room.checked_sub(1).ok_or(())?, names);
         }
-        self.skip_one(MAX_PARSE_DEPTH)?;
+        self.skip_one::<DISTINCT>(room, names)?;
         Ok(None)
     }
 
     /// The root object's members, its `{` consumed: the last `model` member's value, and where it
     /// sits.
-    fn head_object(&mut self) -> Result<Option<(ModelRead, At)>, ()> {
+    fn head_object<const DISTINCT: bool>(
+        &mut self,
+        room: usize,
+        names: &mut Names<'b>,
+    ) -> Result<Option<(ModelRead, At)>, ()> {
         let mut model = None;
         match self.next_non_space() {
             Some(b'}') => return Ok(None),
             Some(b'"') => {}
             _ => return Err(()),
         }
+        if DISTINCT {
+            names.open();
+        }
         loop {
-            let key_start = self.at - 1;
-            self.skip_string()?;
-            let is_model = Unescaped::of(&self.bytes[key_start..self.at]).eq(MODEL.bytes());
-            if self.next_non_space() != Some(b':') {
-                return Err(());
-            }
+            let key = self.skip_key::<DISTINCT>(names)?;
+            let is_model = Unescaped::of(key).eq(MODEL.bytes());
             self.eat_spaces();
             let start = self.at;
             // The root object is one of the containers the depth allows.
-            self.skip_one(MAX_PARSE_DEPTH - 1)?;
+            self.skip_one::<DISTINCT>(room, names)?;
             if is_model {
                 let at = At {
                     start,
@@ -307,7 +332,12 @@ impl<'b> Skip<'b> {
                 model = Some((decoded(&self.bytes[start..self.at])?, at));
             }
             match self.next_non_space() {
-                Some(b'}') => return Ok(model),
+                Some(b'}') => {
+                    if DISTINCT {
+                        names.close();
+                    }
+                    return Ok(model);
+                }
                 Some(b',') if self.next_non_space() == Some(b'"') => {}
                 _ => return Err(()),
             }
@@ -317,7 +347,11 @@ impl<'b> Skip<'b> {
     /// One value validated without recursion, holding no more than `room` containers one inside
     /// another (an empty one counted): the containers still open are kept innermost last (`true`
     /// an object).
-    fn skip_one(&mut self, room: usize) -> Result<(), ()> {
+    fn skip_one<const DISTINCT: bool>(
+        &mut self,
+        room: usize,
+        names: &mut Names<'b>,
+    ) -> Result<(), ()> {
         // The containers still open, innermost in the lowest bit: `room` is at most
         // [`MAX_PARSE_DEPTH`], which a `u128` holds.
         let mut open = 0_u128;
@@ -341,7 +375,10 @@ impl<'b> Skip<'b> {
                             self.at += 1;
                             open = (open << 1) | 1;
                             depth += 1;
-                            self.skip_key()?;
+                            if DISTINCT {
+                                names.open();
+                            }
+                            self.skip_key::<DISTINCT>(names)?;
                             continue;
                         }
                         (_, true) => return Err(()),
@@ -363,10 +400,13 @@ impl<'b> Skip<'b> {
                 match (self.next_non_space(), object) {
                     (Some(b','), false) => break,
                     (Some(b','), true) if self.next_non_space() == Some(b'"') => {
-                        self.skip_key()?;
+                        self.skip_key::<DISTINCT>(names)?;
                         break;
                     }
                     (Some(b']'), false) | (Some(b'}'), true) => {
+                        if DISTINCT && object {
+                            names.close();
+                        }
                         open >>= 1;
                         depth -= 1;
                     }
@@ -376,11 +416,17 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// A skipped object's key and its colon, the key's opening quote consumed.
-    fn skip_key(&mut self) -> Result<(), ()> {
+    /// An object's raw key and its colon, the key's opening quote consumed.
+    fn skip_key<const DISTINCT: bool>(&mut self, names: &mut Names<'b>) -> Result<&'b [u8], ()> {
+        let start = self.at - 1;
         self.skip_string()?;
+        let bytes = self.bytes;
+        let key = &bytes[start..self.at];
+        if DISTINCT {
+            names.insert(key)?;
+        }
         if self.next_non_space() == Some(b':') {
-            Ok(())
+            Ok(key)
         } else {
             Err(())
         }
@@ -541,13 +587,24 @@ pub fn spliced_at(body: &[u8], at: At, upstream: &str, out: &mut Vec<u8>) -> boo
 /// conversion; strings must have valid escapes and paired surrogates.
 #[must_use]
 pub fn valid(body: &[u8]) -> bool {
+    valid_json::<false>(body, MAX_PARSE_DEPTH)
+}
+
+/// Validate the document and reject repeated object member names in the same syntax walk.
+pub(crate) fn valid_distinct(body: &[u8], room: usize) -> bool {
+    valid_json::<true>(body, room)
+}
+
+fn valid_json<const DISTINCT: bool>(body: &[u8], room: usize) -> bool {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
     if core::str::from_utf8(body).is_err() {
         return false;
     }
     let mut walk = Skip::new(body);
-    walk.skip_one(MAX_PARSE_DEPTH).is_ok() && walk.next_non_space().is_none()
+    walk.skip_one::<DISTINCT>(room, &mut Names::default())
+        .is_ok()
+        && walk.next_non_space().is_none()
 }
 
 /// The dialect whose route `path` names (a query is not the path), where one does.
@@ -744,6 +801,7 @@ fn unchanged(current: &[u8], document: &[u8]) -> bool {
 
 /// A member name where it is written, ordered by the name it spells (its escapes decoded): the
 /// set of an object's names holds these, so no name is copied to be compared.
+#[derive(Clone, Copy)]
 struct Spelled<'a>(&'a [u8]);
 
 impl Ord for Spelled<'_> {
@@ -766,6 +824,69 @@ impl PartialEq for Spelled<'_> {
 
 impl Eq for Spelled<'_> {}
 
+/// Duplicate checking for objects still open in the syntax walk.
+#[derive(Default)]
+struct Names<'b> {
+    objects: Vec<ObjectNames<'b>>,
+}
+
+/// Small objects keep their names inline before allocating a tree.
+const INLINE_NAMES: usize = 4;
+
+enum ObjectNames<'b> {
+    Inline([Option<Spelled<'b>>; INLINE_NAMES]),
+    Many(BTreeSet<Spelled<'b>>),
+}
+
+impl<'b> ObjectNames<'b> {
+    const fn new() -> Self {
+        Self::Inline([None; INLINE_NAMES])
+    }
+
+    fn insert(&mut self, key: Spelled<'b>) -> bool {
+        match self {
+            Self::Inline(keys) => {
+                for slot in keys.iter_mut() {
+                    match slot {
+                        Some(previous) if *previous == key => return false,
+                        Some(_) => {}
+                        None => {
+                            *slot = Some(key);
+                            return true;
+                        }
+                    }
+                }
+                let mut tree = BTreeSet::new();
+                for previous in keys.iter().flatten() {
+                    tree.insert(*previous);
+                }
+                tree.insert(key);
+                *self = Self::Many(tree);
+                true
+            }
+            Self::Many(keys) => keys.insert(key),
+        }
+    }
+}
+
+impl<'b> Names<'b> {
+    fn open(&mut self) {
+        self.objects.push(ObjectNames::new());
+    }
+
+    fn close(&mut self) {
+        let _ = self.objects.pop();
+    }
+
+    fn insert(&mut self, key: &'b [u8]) -> Result<(), ()> {
+        self.objects
+            .last_mut()
+            .is_some_and(|object| object.insert(Spelled(key)))
+            .then_some(())
+            .ok_or(())
+    }
+}
+
 /// Whether no object in the JSON value `bytes` repeats a member name (compared decoded, so an
 /// escaped spelling is the same name). The value is one already known to be valid ([`valid`]);
 /// an object that does not scan counts as repeating.
@@ -779,7 +900,7 @@ pub(crate) fn unique_names(bytes: &[u8]) -> bool {
         // string or a number, however long, is not read to its end to learn it holds no names.
         match value.get(crate::spans::past_ws(value, 0)).copied() {
             Some(b'{') => {
-                let mut seen = std::collections::BTreeSet::new();
+                let mut seen = ObjectNames::new();
                 let mut sound = true;
                 let walked = crate::spans::scan(value, 0, |m| {
                     if !sound {

@@ -13,7 +13,7 @@ const ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confiden
 
 /// The request as an attempt reads it: the document check the session's body has passed, then
 /// the parse.
-fn parsed(body: &[u8]) -> Result<Request<'_>, &'static str> {
+fn parsed(body: &[u8]) -> Result<Request, &'static str> {
     decisions::document(body, decisions::REQUEST_LIMIT)?;
     Request::parse(body)
 }
@@ -21,14 +21,14 @@ fn parsed(body: &[u8]) -> Result<Request<'_>, &'static str> {
 fn encoded(body: &[u8]) -> Result<Vec<u8>, &'static str> {
     let request = parsed(body)?;
     let mut output = Vec::new();
-    gemini::encode(&request, "gemini-decision-1", &mut output)?;
+    gemini::encode(&request, body, "gemini-decision-1", &mut output)?;
     Ok(output)
 }
 
 fn normalized(body: &[u8], answer: &[u8]) -> Result<Vec<u8>, &'static str> {
     let request = parsed(body)?;
     let mut output = Vec::new();
-    gemini::normalize(&request, "gemini-decision-1", answer, &mut output)?;
+    gemini::normalize(&request, body, "gemini-decision-1", answer, &mut output)?;
     Ok(output)
 }
 
@@ -38,7 +38,7 @@ fn predicate_uses_selected_native_model_and_restores_array_result() {
     assert_eq!(normalized(PREDICATE, ANSWER).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"predicate","probability":0.8}],"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
     let mut bytes = Vec::new();
     let request = Request::parse(PREDICATE).unwrap();
-    assert!(gemini::encode(&request, "gemini-generic-llm", &mut bytes).is_err());
+    assert!(gemini::encode(&request, PREDICATE, "gemini-generic-llm", &mut bytes).is_err());
 }
 
 #[test]
@@ -121,6 +121,17 @@ fn unsupported_and_ambiguous_requests_are_refused_before_encoding() {
     assert!(decisions::document(b"{}", 1).is_err());
     let deep = format!("{}0{}", "[".repeat(101), "]".repeat(101));
     assert!(decisions::document(deep.as_bytes(), decisions::REQUEST_LIMIT).is_err());
+    let repeated_model = br#"{"model":"a","\u006dodel":"b"}"#;
+    assert_eq!(
+        decisions::read_model(repeated_model),
+        Err("invalid decision JSON or duplicate object member"),
+    );
+    let repeated_model_with_deep_input =
+        format!(r#"{{"model":"a","\u006dodel":"b","input":{deep}}}"#);
+    assert_eq!(
+        decisions::read_model(repeated_model_with_deep_input.as_bytes()),
+        Err("decision document exceeds byte or depth limit"),
+    );
 }
 
 #[test]

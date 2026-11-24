@@ -47,6 +47,7 @@ const METHODS: u64 = plane::M_REQUEST
 
 /// The words an attempt is declined in when the member speaks a dialect this plane does not.
 pub(crate) const FOREIGN_DIALECT: &str = "the member speaks a dialect the decisions plane does not";
+const UNSUPPORTED_PAIR: &str = "unsupported Decisions ingress and target profile";
 
 /// One opened instance. It holds no data; the only state is which unreadable counts it has warned of.
 #[derive(Debug, Default)]
@@ -66,13 +67,42 @@ impl Decisions {
     }
 }
 
+/// Adapter-specific fields. Classification and Gemini serve disjoint routes.
+#[derive(Debug, Default)]
+enum AdapterRequest {
+    #[default]
+    None,
+    Classification(classification::Request),
+    Gemini(decisions::Result<decisions::Request>),
+}
+
+impl AdapterRequest {
+    fn classification(&self) -> Option<&classification::Request> {
+        match self {
+            Self::Classification(request) => Some(request),
+            _ => None,
+        }
+    }
+
+    /// Reuse the Gemini descriptor of `body` for each attempt and its reply.
+    fn gemini(&mut self, body: &[u8]) -> decisions::Result<&decisions::Request> {
+        if matches!(self, Self::None) {
+            *self = Self::Gemini(decisions::Request::parse(body));
+        }
+        match self {
+            Self::Gemini(request) => request.as_ref().map_err(|&reason| reason),
+            _ => Err(UNSUPPORTED_PAIR),
+        }
+    }
+}
+
 /// One request's state, from `request` to `end`.
 #[derive(Debug, Default)]
 pub struct Session {
     /// The route's dialect ([`tail::DIALECTS`] index): the envelope of this plane's own refusals.
     dialect: u32,
-    /// The classification request, on the classification route.
-    classification: Option<classification::Request>,
+    /// Parsed classification or Gemini fields, where an adapter uses them.
+    adapter: AdapterRequest,
     /// The request body, as the caller sent it (or as a hook's rewrite left it).
     body: Vec<u8>,
     /// Jev's `multipart/form-data` request: the caller's document type and where the JSON request
@@ -272,31 +302,28 @@ impl Plane for Decisions {
             .form
             .as_ref()
             .map_or(whole, |form| form.document(whole));
-        let refused = match op {
-            ops::OP_DECISIONS => decisions::bounded(body, decisions::REQUEST_LIMIT).err(),
-            ops::OP_CLASSIFY => match classification::Request::parse(body) {
-                Ok(request) => {
-                    session.classification = Some(request);
-                    None
+        if op == ops::OP_CLASSIFY {
+            match classification::Request::parse(body) {
+                Ok(request) => session.adapter = AdapterRequest::Classification(request),
+                Err(why) => {
+                    respond_local(out, dialect, 400, why)?;
+                    return Ok(session);
                 }
-                Err(why) => Some(why),
-            },
-            _ => None,
-        };
-        if let Some(why) = refused {
-            respond_local(out, dialect, 400, why)?;
-            return Ok(session);
-        }
-        // The body is read whole once, here: it is valid, what model it names, and where. The
-        // Gemini ingress judges its document on the same read: sound, then naming a model.
-        let read = driven::read_model(body);
-        if op == ops::OP_DECISIONS {
-            let missing = matches!(read, Ok(None)).then_some(driven::MISSING_MODEL);
-            if let Some(why) = decisions::distinct(read.is_ok(), body).err().or(missing) {
-                respond_local(out, dialect, 400, why)?;
-                return Ok(session);
             }
         }
+        // The syntax walk also finds the model and its location. Gemini checks unique names
+        // and its tighter depth limit in that walk.
+        let read = if op == ops::OP_DECISIONS {
+            match decisions::read_model(body).and_then(|read| read.ok_or(driven::MISSING_MODEL)) {
+                Ok(read) => Ok(Some(read)),
+                Err(why) => {
+                    respond_local(out, dialect, 400, why)?;
+                    return Ok(session);
+                }
+            }
+        } else {
+            driven::read_model(body)
+        };
         let model = match driven::named_in(&read) {
             Ok(model) => model,
             Err(unrouted) => {
@@ -368,19 +395,20 @@ impl Plane for Decisions {
         };
         // Busbar's classify route writes each member's own request (jev, nanojev, OpenAI); every
         // other route reaches only the members its pair rule names.
-        let admitted = if s.classification.is_some() {
+        let admitted = if s.adapter.classification().is_some() {
             classify_reaches(dialect)
         } else {
             supported_pair(s.dialect, dialect)
         };
         if !admitted {
-            s.invalid = Some("unsupported Decisions ingress and target profile");
+            s.invalid = Some(UNSUPPORTED_PAIR);
             return decline(out);
         }
         s.encoded.clear();
         if dialect == tail::DIALECT_GEMINI {
-            let translated = decisions::Request::parse(&s.body)
-                .and_then(|request| gemini::encode(&request, target.model.get(), &mut s.encoded));
+            let translated = s.adapter.gemini(&s.body).and_then(|request| {
+                gemini::encode(request, &s.body, target.model.get(), &mut s.encoded)
+            });
             if let Err(why) = translated {
                 s.encoded.clear();
                 s.invalid = Some(why);
@@ -415,7 +443,7 @@ impl Plane for Decisions {
         }
         let upstream = target.model.get();
         let upstream = (!upstream.is_empty()).then_some(upstream);
-        let sent: &[u8] = match (&s.classification, upstream) {
+        let sent: &[u8] = match (s.adapter.classification(), upstream) {
             _ if dialect == tail::DIALECT_GEMINI => &s.encoded,
             (Some(request), _) => {
                 request.provider_body(dialect, upstream, &mut s.encoded);
@@ -518,6 +546,9 @@ impl Plane for Decisions {
                     .ok()
                     .flatten()
                     .map(|(_, at)| shifted(at, offset));
+                if matches!(s.adapter, AdapterRequest::Gemini(_)) {
+                    s.adapter = AdapterRequest::None;
+                }
                 Ok(())
             }
             Ok(Some(driven::Rewrite::Unchanged)) => Ok(()),
@@ -589,7 +620,7 @@ impl Decisions {
                 };
                 out.put_pod_tail(tag::ATTEMPT, &attempt, b"")?;
             }
-            if s.classification.is_none() && s.far_dialect != tail::DIALECT_GEMINI {
+            if s.adapter.classification().is_none() && s.far_dialect != tail::DIALECT_GEMINI {
                 out.put_pod(
                     tag::RESPOND,
                     &Respond {
@@ -611,7 +642,7 @@ impl Decisions {
         }
         if flags & plane::P_BODY != 0 {
             s.reading.piece(bytes);
-            if s.classification.is_some() || s.far_dialect == tail::DIALECT_GEMINI {
+            if s.adapter.classification().is_some() || s.far_dialect == tail::DIALECT_GEMINI {
                 if !s.overflow {
                     let limit = if s.far_dialect == tail::DIALECT_GEMINI {
                         decisions::REPLY_LIMIT
@@ -654,7 +685,7 @@ impl Decisions {
             if s.far_dialect == tail::DIALECT_GEMINI {
                 self.gemini_reply(s, out)?;
             }
-            if let Some(request) = &s.classification {
+            if let Some(request) = s.adapter.classification() {
                 s.encoded.clear();
                 let normalized = !s.overflow
                     && s.reading.success(s.status)
@@ -722,9 +753,15 @@ impl Decisions {
         let result = if s.overflow {
             Err("provider decision response exceeds byte limit")
         } else if (200..300).contains(&status) {
-            decisions::Request::parse(&s.body).and_then(|request| {
+            s.adapter.gemini(&s.body).and_then(|request| {
                 // The one model an attempt at this dialect is encoded for.
-                gemini::normalize(&request, gemini::MODEL, &s.classified, &mut s.encoded)
+                gemini::normalize(
+                    request,
+                    &s.body,
+                    gemini::MODEL,
+                    &s.classified,
+                    &mut s.encoded,
+                )
             })
         } else {
             decisions::document(&s.classified, decisions::REPLY_LIMIT).and_then(|()| {

@@ -6,18 +6,36 @@ use crate::{doc, driven, spans};
 pub(crate) const REQUEST_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const REPLY_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 100;
+const DOCUMENT_LIMIT: &str = "decision document exceeds byte or depth limit";
+const INVALID_DOCUMENT: &str = "invalid decision JSON or duplicate object member";
 pub(crate) type Result<T> = core::result::Result<T, &'static str>;
 
-pub(crate) struct Question<'a> {
-    pub(crate) name: Option<&'a [u8]>,
-    pub(crate) instructions: &'a [u8],
-    pub(crate) kind: Kind<'a>,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Question<S> {
+    pub(crate) name: Option<S>,
+    pub(crate) instructions: S,
+    pub(crate) kind: Kind<S>,
 }
 
-pub(crate) enum Kind<'a> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind<S> {
     Predicate,
-    Choice(Options<'a>),
-    Score(Options<'a>),
+    Choice(Options<S>),
+    Score(Options<S>),
+}
+
+impl<S> Question<S> {
+    fn map<T>(self, mut field: impl FnMut(S) -> T) -> Question<T> {
+        Question {
+            name: self.name.map(&mut field),
+            instructions: field(self.instructions),
+            kind: match self.kind {
+                Kind::Predicate => Kind::Predicate,
+                Kind::Choice(options) => Kind::Choice(options.map(field)),
+                Kind::Score(options) => Kind::Score(options.map(field)),
+            },
+        }
+    }
 }
 
 pub(crate) struct OptionText<'a> {
@@ -25,30 +43,63 @@ pub(crate) struct OptionText<'a> {
     pub(crate) description: Option<&'a [u8]>,
 }
 
-pub(crate) struct Request<'a> {
-    /// The `input` member's value.
-    pub(crate) input: &'a [u8],
-    /// The `audio` and `videos` members' values, where the request has them.
-    pub(crate) audio: Option<&'a [u8]>,
-    pub(crate) videos: Option<&'a [u8]>,
-    /// The `questions` member's value: an array judged when the request was read.
-    questions: &'a [u8],
-    /// How many questions it holds.
-    count: usize,
+/// A byte range in the owned request body. The decisions body limit fits in `u32`.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: u32,
+    end: u32,
 }
 
-impl<'a> Request<'a> {
-    /// How many questions the request asks.
-    pub(crate) const fn question_count(&self) -> usize {
-        self.count
+impl Span {
+    fn within(body: &[u8], field: &[u8]) -> Self {
+        // Parsed fields are slices of the same bounded body.
+        let start = field.as_ptr().addr() - body.as_ptr().addr();
+        Self {
+            start: start as u32,
+            end: (start + field.len()) as u32,
+        }
     }
 
-    /// The questions, in order, each read from the array as it is reached.
-    pub(crate) fn questions(&self) -> impl Iterator<Item = Result<Question<'a>>> {
-        doc::Elems::new(self.questions)
-            .into_iter()
-            .flatten()
-            .map(parse_question)
+    fn get(self, body: &[u8]) -> &[u8] {
+        &body[self.start as usize..self.end as usize]
+    }
+}
+
+/// The Gemini adapter's validated fields, kept as offsets so the session can own its body.
+#[derive(Debug)]
+pub(crate) struct Request {
+    input: Span,
+    audio: Option<Span>,
+    videos: Option<Span>,
+    questions: Vec<Question<Span>>,
+}
+
+impl Request {
+    /// How many questions the request asks.
+    pub(crate) const fn question_count(&self) -> usize {
+        self.questions.len()
+    }
+
+    /// The input and its optional audio and video attachments in the body this request describes.
+    pub(crate) fn input<'a>(
+        &self,
+        body: &'a [u8],
+    ) -> (&'a [u8], Option<&'a [u8]>, Option<&'a [u8]>) {
+        (
+            self.input.get(body),
+            self.audio.map(|span| span.get(body)),
+            self.videos.map(|span| span.get(body)),
+        )
+    }
+
+    /// The validated questions in caller order, borrowing from the body this request describes.
+    pub(crate) fn questions<'a>(
+        &'a self,
+        body: &'a [u8],
+    ) -> impl Iterator<Item = Question<&'a [u8]>> + 'a {
+        self.questions
+            .iter()
+            .map(move |question| (*question).map(|span| span.get(body)))
     }
 }
 
@@ -107,25 +158,31 @@ impl<'a> Output<'a> {
 /// A decision document: within `limit` bytes and the nesting bound, valid JSON, no object
 /// repeating a member name.
 pub(crate) fn document(bytes: &[u8], limit: usize) -> Result<()> {
-    bounded(bytes, limit)?;
-    distinct(driven::valid(bytes), bytes)
+    checked(bytes, limit, || {
+        driven::valid_distinct(bytes, MAX_DEPTH).then_some(())
+    })
 }
 
-/// [`document`]'s bounds, which are judged before the document is walked.
-pub(crate) fn bounded(bytes: &[u8], limit: usize) -> Result<()> {
-    if bytes.len() > limit || spans::exceeds_max_depth(bytes, MAX_DEPTH) {
-        return Err("decision document exceeds byte or depth limit");
-    }
-    Ok(())
+/// Check a bounded request document and read its routing model in the same walk.
+pub(crate) fn read_model(bytes: &[u8]) -> Result<Option<(driven::ModelRead, driven::At)>> {
+    checked(bytes, REQUEST_LIMIT, || {
+        driven::read_distinct_model(bytes, MAX_DEPTH).ok()
+    })
 }
 
-/// [`document`]'s soundness, for a caller whose own walk already says whether `bytes` are
-/// `valid` JSON.
-pub(crate) fn distinct(valid: bool, bytes: &[u8]) -> Result<()> {
-    if !valid || !driven::unique_names(bytes) {
-        return Err("invalid decision JSON or duplicate object member");
+fn checked<T>(bytes: &[u8], limit: usize, parse: impl FnOnce() -> Option<T>) -> Result<T> {
+    if bytes.len() > limit {
+        return Err(DOCUMENT_LIMIT);
     }
-    Ok(())
+    parse().ok_or_else(|| {
+        // A malformed prefix can stop the syntax walk early. The depth refusal still
+        // takes precedence if the document's structural depth exceeds the limit.
+        if spans::exceeds_max_depth(bytes, MAX_DEPTH) {
+            DOCUMENT_LIMIT
+        } else {
+            INVALID_DOCUMENT
+        }
+    })
 }
 
 /// Read the allowed fields and reject any others in the same object walk.
@@ -163,14 +220,17 @@ pub(crate) fn id_text(id: &[u8; 4]) -> &str {
     core::str::from_utf8(id).unwrap_or("")
 }
 
-impl<'a> Request<'a> {
+impl Request {
     /// The request `body` states. The body is a [`document`] already: the session's body is
     /// checked when it arrives and again when a hook's rewrite replaces it. An attempt or its
     /// normalization can read the adapter's fields using that prior syntax check.
     ///
     /// The body's own members are found in one walk of it. A body carrying media is megabytes
     /// long, and each lookup by name is a walk of all of it.
-    pub(crate) fn parse(body: &'a [u8]) -> Result<Self> {
+    pub(crate) fn parse(body: &[u8]) -> Result<Self> {
+        if body.len() > REQUEST_LIMIT {
+            return Err(DOCUMENT_LIMIT);
+        }
         let [model, input, raw, images, audio, videos] = fields(body, TOP)?;
         if images.is_some() {
             return Err("array input uses ordered input_image parts");
@@ -178,28 +238,27 @@ impl<'a> Request<'a> {
         string(model.ok_or(MISSING)?, true)?;
         let input = input.ok_or(MISSING)?;
         let raw = raw.ok_or(MISSING)?;
-        let mut count = 0;
+        let span = |raw| Span::within(body, raw);
+        let mut questions = Vec::new();
         for question in doc::Elems::new(raw).ok_or("questions must be an array")? {
-            if count == MAX_QUESTIONS {
+            if questions.len() == MAX_QUESTIONS {
                 return Err("Gemini compatibility accepts at most 128 questions");
             }
-            parse_question(question)?;
-            count += 1;
+            questions.push(parse_question(question)?.map(span));
         }
-        if count == 0 {
+        if questions.is_empty() {
             return Err("questions must not be empty");
         }
         Ok(Self {
-            input,
-            audio,
-            videos,
-            questions: raw,
-            count,
+            input: span(input),
+            audio: audio.map(span),
+            videos: videos.map(span),
+            questions,
         })
     }
 }
 
-fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
+fn parse_question(raw: &[u8]) -> Result<Question<&[u8]>> {
     let ([kind, instructions, name, choices, levels], known) =
         doc::fields(raw, ["type", "instructions", "name", "choices", "levels"]).ok_or(MISSING)?;
     let kind = kind.ok_or(MISSING)?;
@@ -252,19 +311,29 @@ pub(crate) const MAX_QUESTIONS: usize = 128;
 
 /// The options of a choice or score question, read from the array that states them. The array was
 /// judged when the request was read, so it is walked again here and never held apart.
-#[derive(Clone, Copy)]
-pub(crate) struct Options<'a> {
-    raw: &'a [u8],
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Options<S> {
+    raw: S,
     score: bool,
     len: usize,
 }
 
-impl<'a> Options<'a> {
+impl<S> Options<S> {
     /// How many options there are.
     pub(crate) const fn len(&self) -> usize {
         self.len
     }
 
+    fn map<T>(self, field: impl FnOnce(S) -> T) -> Options<T> {
+        Options {
+            raw: field(self.raw),
+            score: self.score,
+            len: self.len,
+        }
+    }
+}
+
+impl<'a> Options<&'a [u8]> {
     /// The options, in order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = Result<OptionText<'a>>> {
         let field = if self.score { "label" } else { "value" };
@@ -281,7 +350,7 @@ impl<'a> Options<'a> {
     }
 }
 
-fn array_options(raw: &[u8], score: bool) -> Result<Options<'_>> {
+fn array_options(raw: &[u8], score: bool) -> Result<Options<&[u8]>> {
     let limit = if score { MAX_LEVELS } else { MAX_CHOICES };
     let field = if score { "label" } else { "value" };
     let mut seen: [&[u8]; MAX_CHOICES] = [<&[u8]>::default(); MAX_CHOICES];
