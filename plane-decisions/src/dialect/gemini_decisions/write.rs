@@ -337,7 +337,7 @@ fn escaped_media_url_parts(raw: &[u8]) -> Option<(String, &str)> {
 
 fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -> Result<()> {
     if raw.first() == Some(&b'"') {
-        let decoded;
+        let decoded: Cow<'_, str>;
         let (header, data) = match escaped_media_url_parts(raw) {
             Some((header, data)) => {
                 decoded = Cow::Owned(header);
