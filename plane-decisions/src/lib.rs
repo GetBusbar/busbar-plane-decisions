@@ -213,7 +213,7 @@ mod classify_contract;
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
 
-/// The describe states the outbound credential presentation of each dialect (DEC-AUTHSTYLE).
+/// The describe states no retired item (the 1.6 final ABI).
 #[cfg(test)]
 #[path = "tests/no_dialect_auth.rs"]
 mod no_dialect_auth;
@@ -234,7 +234,7 @@ mod root_term;
 #[path = "tests/session_ceiling.rs"]
 mod session_ceiling;
 
-/// Core resolves the model's protocol override or the provider's protocol into `Target.dialect`.
+/// A model that names a provider states no protocol; the plane reads `Target.protocol` alone (PV-8).
 #[cfg(test)]
 #[path = "tests/model_protocol.rs"]
 mod model_protocol;

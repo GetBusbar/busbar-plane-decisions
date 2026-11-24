@@ -1,5 +1,6 @@
-//! Each decisions model names a provider. Core resolves the model's optional protocol override
-//! or the provider's protocol into `Target.dialect`, which the plane uses for routing.
+//! MODEL PROTOCOL (PV-8): a decisions model that names `provider:` states no protocol; the provider
+//! entry states it, and core refuses a restated one. The plane reads the dialect of a target from
+//! `Target.protocol` alone and reads no model-level word.
 
 use crate::dialect;
 use crate::driven;

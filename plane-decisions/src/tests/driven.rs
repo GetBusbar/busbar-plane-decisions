@@ -1979,8 +1979,8 @@ fn body_walked_once() {
         let target = TargetIn {
             attempt,
             flags: 0,
-            dialect: "jev",
-            model,
+            protocol: "jev",
+            member: model,
             base_path: "",
             upstream: "https://fixture.invalid",
             provider: "fixture",

@@ -210,34 +210,66 @@ impl Open for Decisions {
             d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(id));
         }
         for word in crate::dialect::DIALECTS {
-            d.item_text(tag::D_DIALECT, word);
+            d.item_text(tag::D_PROVIDER_PROTOCOL, word);
+        }
+        // The default outbound binding of a keyed member per protocol word: core binds the style and
+        // settings opaquely when a provider entry states a key and no `auth:` (the plane never sees the key).
+        for (index, word) in (0u32..).zip(crate::dialect::DIALECTS) {
+            let (style, settings) = crate::dialect::protocol_auth(index, word);
+            d.item_nested(tag::D_PROTOCOL_AUTH, |n| {
+                n.put_text(rtag::TEXT, word)?;
+                n.put_text(rtag::TEXT, style)?;
+                n.put_text(rtag::TEXT, &settings)
+            });
         }
         d.item_text(tag::D_PROVIDER_SCHEMA, PROVIDER_SCHEMA);
         // Where this plane's members sit in its block: every `models` entry is one member, read by
         // core with its member grammar and served on this plane alone (ROOT-TERM-CUT G4).
         d.upstream_path(MEMBER_PATH);
-        // The native outbound credential presentation of each dialect, in core's generic fields:
-        // core picks a keyed provider's style from these rows when it states no `auth:` (a 1.5.5
-        // provider is migrated, never refused: BUSBAR-9007 otherwise). They stay until core's
-        // providers library states that default itself (additive first; STREAM-AUTHSTYLE).
-        for (index, word) in (0u32..).zip(crate::dialect::DIALECTS) {
-            d.item_nested(tag::D_DIALECT_AUTH, |n| {
-                n.put_text(rtag::TEXT, word)?;
-                n.put_text(rtag::TEXT, PRESENT_HEADER)?;
-                match crate::dialect::key_header(index) {
-                    Some(header) => n.put_text(tag::DA_KEY_HEADER, header),
-                    None => Ok(()),
-                }
+        // The words core publishes its series under and names its members by. No member-set path: no member
+        // set sits in the `decisions:` block.
+        for &(slot, word) in METRIC_WORDS {
+            d.item_nested(D_METRIC_LABEL, |n| {
+                n.put_text(ML_SLOT, slot)?;
+                n.put_text(ML_WORD, word)
             });
         }
         for (class, unit, expected) in tail::BILLABLE_CLASSES {
             class_item(d, class, *unit, *expected);
         }
+        d.item(tag::D_UNIT_SUM, &tokens_sum_item());
+        for name in HEAD_READ {
+            plane::head_read(d, name);
+        }
+        for name in UPSTREAM_CARRIERS {
+            plane::upstream_carrier(d, name);
+        }
     }
 }
 
-/// Admission for decision calls. Core checks the key's `allowed_decisions` grant and
-/// opens a billable unit. The plane keeps no state per caller.
+/// The client head fields this plane reads (D_HEAD_READ; a trailing `*` is a prefix). Core lends a plane no
+/// client head field it did not state, and never a credential carrier. The plane reads `content-type` (a
+/// decision call's form), and a same-protocol relay hands the far end the caller's own head (`accept`,
+/// `user-agent` and the vendor SDK families `openai-*`, `x-stainless-*`, `x-goog-*`; a carrier inside a prefix,
+/// `x-goog-api-key`, is withheld by core whatever is stated here).
+pub const HEAD_READ: &[&str] = &[
+    "accept",
+    "content-type",
+    "user-agent",
+    "openai-*",
+    "x-stainless-*",
+    "x-goog-*",
+];
+
+/// The head fields this plane's upstream protocols carry a credential in (D_UPSTREAM_CARRIER): Gemini's
+/// `x-goog-api-key` (`gemini_decisions::KEY_HEADER`; the others present `authorization`, core's own carrier).
+/// Core adds them to its declared carrier set, so a caller's copy is never lent to this plane, labelled or seen
+/// by a hook, even under the `x-goog-*` read prefix above.
+pub const UPSTREAM_CARRIERS: &[&str] = &[crate::dialect::gemini_decisions::KEY_HEADER];
+
+/// Every route of this plane is one decision call: a principal's, judged in core's walk against
+/// the key's `allowed_decisions` grant, with a unit (a decision is billed to someone). The plane keeps no
+/// state per caller.
 pub(crate) const DECISION: crate::route_record::Admission =
     crate::route_record::Admission::walk(ROOT_TERM);
 
@@ -251,16 +283,31 @@ pub(crate) const LISTING: crate::route_record::Admission =
 /// reaches that model and no other.
 pub(crate) const ROOT_TERM: &str = "decisions";
 
-/// The presentation word of a header-carried key (core's `PRESENT_HEADER`).
-const PRESENT_HEADER: &str = "header";
-
 /// Where this plane's members sit in its `decisions:` block (D_UPSTREAM_PATH).
 const MEMBER_PATH: &str = "/models/*";
 
-/// The closed empty provider schema declares that the plane owns no extra provider keys.
-/// Core owns `protocol` and resolves the model's override or the provider's protocol into
-/// `Target.dialect`. This schema registers the plane with core's provider catalog in both linked
-/// and dropped-in builds.
+/// `D_METRIC_LABEL` (plane kind, 1.6 growth, describe): one metric word the plane owns; nested `ML_SLOT` then
+/// `ML_WORD`. The pinned SDK does not expose these tags yet, so they are stated raw.
+const D_METRIC_LABEL: u16 = 0x01B6;
+/// `ML_SLOT`: the slot core names (TEXT).
+const ML_SLOT: u16 = 0x01B7;
+/// `ML_WORD`: the plane's word for it (TEXT).
+const ML_WORD: u16 = 0x01B8;
+
+/// The `(slot, word)` pairs this plane states: the label keys core publishes a member set and a member under,
+/// and the nouns it speaks its members in. The plane has no member sets of its own (its settings refuse a
+/// `pools` key), so it states no member-set noun.
+const METRIC_WORDS: &[(&str, &str)] = &[
+    ("member_set_label", "pool"),
+    ("member_label", "model"),
+    ("noun.member", "model"),
+    ("noun.members", "models"),
+];
+
+/// The provider keys this plane owns in a `providers:` entry (D_PROVIDER_SCHEMA): none. An attempt
+/// reads only core's projection (`Target.protocol`, `.member`, `.base_path`), so the closed empty
+/// object admits an entry of core's keys alone. Stating it is what makes core build this image a
+/// provider catalog, linked or dropped in alike.
 const PROVIDER_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{}}"#;
 
 /// `CALLER_HOLDER` of the frozen interface names: a credential holder, verified by core. A decision is
@@ -306,6 +353,12 @@ fn class_item(d: &mut Describe<'_>, class: &str, unit: u32, expected: f64) {
         tag::D_USAGE_CLASS,
         &[&class_record(unit, expected), class.as_bytes()],
     );
+}
+
+/// The body of the `D_UNIT_SUM` item: [`tail::TOKENS_SUM`] over exactly [`tail::TOKEN_CLASSES`].
+fn tokens_sum_item() -> Vec<u8> {
+    busbar_plugin_abi::unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
+        .expect("each text fits one length byte")
 }
 
 /// A D_USAGE_CLASS item's `UsageClassRec`: the unit, a reserved zero and the expected units.
@@ -418,7 +471,7 @@ impl Plane for Decisions {
         }
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
         if let Some(model) = model {
-            out.put_fact_text(plane::W_MODEL, model)?;
+            out.put_fact_text(plane::W_MEMBER, model)?;
         }
         // A dialect that keeps the preselection estimates states them; one that does not (the
         // Gemini ingress) overrides the declared decision/request defaults to zero.
@@ -460,7 +513,7 @@ impl Plane for Decisions {
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
         // A dialect no claim of this plane names is declined, never dialled at another dialect's path.
-        let Some((dialect, request)) = driven::dialect_of(target.dialect.get())
+        let Some((dialect, request)) = driven::dialect_of(target.protocol.get())
             .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
         else {
             return decline(out, FOREIGN_DIALECT);
@@ -478,7 +531,7 @@ impl Plane for Decisions {
             return decline(out, why);
         }
         s.encoded.clear();
-        let upstream = target.model.get();
+        let upstream = target.member.get();
         let upstream = (!upstream.is_empty()).then_some(upstream);
         // A classification is rendered by the member's dialect writer; any other request, for a
         // member of another dialect, is read into the IR and rendered by that dialect's writer;
@@ -491,7 +544,7 @@ impl Plane for Decisions {
                 &mut s.encoded,
             )),
             None => {
-                crate::dialect::write_request(dialect, &s.body, target.model.get(), &mut s.encoded)
+                crate::dialect::write_request(dialect, &s.body, target.member.get(), &mut s.encoded)
             }
         };
         if let Some(Err(why)) = translated {
@@ -1034,11 +1087,10 @@ fn project(
     turn: &[u8],
 ) -> Result<(), Fail> {
     if let Some(model) = model {
-        out.put_fact_text(fact::PJ_MODEL, model)?;
+        out.put_fact_text(fact::PJ_MEMBER, model)?;
     }
     out.put_fact(fact::PJ_TOTAL_CHARS, facts.chars() as u64)?;
     out.put_fact(fact::PJ_MESSAGE_COUNT, 1)?;
-    out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
     out.put_fact(fact::PJ_TEXT_COMPLETE, u64::from(text_complete))?;
     out.put(rtag::CONVERSATION, turn)?;
@@ -1093,8 +1145,37 @@ mod tests {
         assert_eq!(word(&body, 0), plane::UNIT_COUNT);
         assert_eq!(f64::from_le_bytes(body[8..16].try_into().unwrap()), 1.0);
         assert_eq!(&body[16..], b"decision");
-        let tokens = class_record(plane::UNIT_TOKENS, f64::NAN);
+        let tokens = class_record(plane::UNIT_COUNT, f64::NAN);
         assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
+    }
+
+    /// THE PLANE DECLARES ONE UNIT SUM (D_UNIT_SUM 0x01C8): `tokens` over exactly its token classes
+    /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
+    /// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
+    #[test]
+    fn the_tokens_sum_is_the_token_classes() {
+        use busbar_plugin_abi::unit_sum;
+        assert_eq!(tag::D_UNIT_SUM, 0x01C8);
+        let declared = |class: &str| tail::BILLABLE_CLASSES.iter().any(|(c, ..)| *c == class);
+        let body = tokens_sum_item();
+        let sum = unit_sum::read(&body, &declared).expect("a loadable sum");
+        assert_eq!(sum.name, "tokens");
+        let members = sum
+            .classes
+            .collect::<Result<Vec<_>, _>>()
+            .expect("judged members");
+        assert_eq!(members, ["input_tokens", "output_tokens"]);
+        let token_classes: Vec<&str> = tail::BILLABLE_CLASSES
+            .iter()
+            .filter(|(class, ..)| *class != tail::CLASS_DECISION && *class != tail::CLASS_REQUEST)
+            .map(|(class, ..)| *class)
+            .collect();
+        assert_eq!(
+            members, token_classes,
+            "the sum is every token class, no other"
+        );
+        assert!(!members.contains(&tail::CLASS_DECISION));
+        assert!(!members.contains(&tail::CLASS_REQUEST));
     }
 
     #[test]

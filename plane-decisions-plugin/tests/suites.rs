@@ -11,7 +11,7 @@
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::{self, MigrateExpect, PlaneCase, PlaneIn};
 
-/// What an operator writes today: the section as 1.5.x wrote it (models, hooks, catalogue: all core's now).
+/// What an operator writes today: a current 1.6 section (models, hooks, catalogue: all core's now).
 const OPERATOR_BAG: &[u8] =
     br#"{"models": {"jev": {"provider": "typesafe", "upstream_model": "jev-1.13.0"}}, "hooks": []}"#;
 
@@ -87,7 +87,7 @@ fn the_plane_suite() {
 }
 
 #[test]
-fn a_1_5_5_section_opens_canonical_with_nothing_to_write_back() {
+fn a_current_section_opens_canonical_with_nothing_to_write_back() {
     suites::migrate(
         &busbar_plane_decisions::PLUGIN,
         OPERATOR_BAG,

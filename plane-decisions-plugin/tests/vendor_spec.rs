@@ -294,8 +294,8 @@ fn target<'a>(dialect: &'a str, model: &'a str) -> TargetIn<'a> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect,
-        model,
+        protocol: dialect,
+        member: model,
         base_path: "",
         upstream: "https://far-end.invalid",
         provider: "vendor-spec",
@@ -2985,7 +2985,7 @@ fn vendor_spec_openai_a_dropped_in_image_states_its_provider_schema() {
         .registry()
         .described(identity)
         .expect("the admitted image has a describe");
-    let words: Vec<&str> = described.paths(p::tag::D_DIALECT).collect();
+    let words: Vec<&str> = described.paths(p::tag::D_PROVIDER_PROTOCOL).collect();
     for word in ["jev", "nanojev", "gemini-decisions", OPENAI_DIALECT] {
         assert!(words.contains(&word), "{word} is declared: {words:?}");
     }

@@ -26,19 +26,19 @@ pub mod tail {
         (CLASS_REQUEST, busbar_plugin_abi::plane::UNIT_COUNT, 1.0),
         (
             CLASS_INPUT_TOKENS,
-            busbar_plugin_abi::plane::UNIT_TOKENS,
+            busbar_plugin_abi::plane::UNIT_COUNT,
             f64::NAN,
         ),
         (
             CLASS_OUTPUT_TOKENS,
-            busbar_plugin_abi::plane::UNIT_TOKENS,
+            busbar_plugin_abi::plane::UNIT_COUNT,
             f64::NAN,
         ),
     ];
 
     /// The class a success's decision count is billed in: the hosted provider's `/usage/units`, the
     /// upstream's own `/execution/states` for `nanojev`, or the plane's floor of one. It is the
-    /// durable string 1.5.x ledgers carry.
+    /// durable string the ledger carries.
     pub const CLASS_DECISION: &str = "decision";
 
     /// The request fee class: one on a successful legacy decision. Native-token responses and
@@ -62,6 +62,15 @@ pub mod tail {
 
     /// The index of `CLASS_OUTPUT_TOKENS` in [`BILLABLE_CLASSES`].
     pub const CLASS_OUTPUT_TOKENS_INDEX: u32 = 3;
+
+    /// The token classes (the classes of [`BILLABLE_CLASSES`] past `decision` and `request`), in index order: the members
+    /// of the one unit sum this plane declares.
+    pub const TOKEN_CLASSES: [&str; 2] = [CLASS_INPUT_TOKENS, CLASS_OUTPUT_TOKENS];
+
+    /// The one unit sum this plane declares (D_UNIT_SUM): the count of its two token classes
+    /// together, a unit in the same list as the classes, priced, limited and budgeted under this
+    /// name. `decision` and `request` are units already, as classes.
+    pub const TOKENS_SUM: &str = "tokens";
 }
 
 /// A protocol's index in [`crate::dialect::DIALECTS`], where this plane speaks it.

@@ -29,8 +29,8 @@ fn target() -> TargetIn<'static> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: "gemini-decisions",
-        model: "gemini-decision-1",
+        protocol: "gemini-decisions",
+        member: "gemini-decision-1",
         base_path: "",
         upstream: "https://generativelanguage.googleapis.com",
         provider: "configured-google",
@@ -364,7 +364,7 @@ fn unsupported_profiles_and_questions_decline_without_upstream_bytes() {
         req.path = if route == 1 { "/v1/systemone" } else { "/v1/decisions" };
         let mut session = port.request(&req, body, &mut |_| {}).unwrap();
         let mut candidate = target();
-        candidate.dialect = dialect;
+        candidate.protocol = dialect;
         let mut attempt_reason = None;
         port.upstream(&mut session, &candidate, &mut |out| match out {
             PlaneOut::Attempt { verdict, reason, .. } => {
@@ -455,8 +455,8 @@ fn exhaustion_preserves_core_refusal_after_any_prepared_attempt() {
         for (index, &(dialect, model, expected_decline)) in candidates.iter().enumerate() {
             let mut candidate = target();
             candidate.attempt = u32::try_from(index + 1).unwrap();
-            candidate.dialect = dialect;
-            candidate.model = model;
+            candidate.protocol = dialect;
+            candidate.member = model;
             let mut decline = None;
             let mut sent_body = false;
             port.upstream(&mut session, &candidate, &mut |out| match out {

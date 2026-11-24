@@ -70,8 +70,8 @@ fn classify_rewrites_keep_the_upstream_request_and_normalized_answer_in_sync() {
     let target = TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: "jev",
-        model: "provider-classifier",
+        protocol: "jev",
+        member: "provider-classifier",
         base_path: "",
         upstream: "https://classifier.example",
         provider: "fixture",
