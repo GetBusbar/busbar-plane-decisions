@@ -251,7 +251,14 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
         assert_eq!(usage.as_slice(), expected_usage);
         match (upstream_status, expected) {
             (400, 400) | (401, 401) | (405, 405) | (429, 429) => {
-                assert_eq!(body, upstream_body);
+                // The far end's words, in the OpenAI caller's error object, never its own envelope.
+                let far: Value = sonic_rs::from_slice(upstream_body).unwrap();
+                let error: Value = sonic_rs::from_slice(&body).unwrap();
+                assert_eq!(
+                    error["error"]["message"].as_str(),
+                    far["error"]["message"].as_str()
+                );
+                assert!(error["error"]["type"].as_str().is_some(), "{error:?}");
                 assert_eq!(retry, Some(b"7".to_vec()));
             }
             (401 | 405 | 429, 502) => {

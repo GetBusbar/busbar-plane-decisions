@@ -5,6 +5,7 @@
 //! the request read for its model, the one upstream decision call, the far end's answer relayed and its
 //! usage stated, a hook's rewrite and the sessionless refusal.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -916,12 +917,14 @@ impl Decisions {
         } else if (200..300).contains(&status) {
             crate::dialect::read_answer(s.far_dialect, &s.body, &s.classified, &mut s.encoded)
         } else {
-            decision::document(&s.classified, decision::REPLY_LIMIT).and_then(|()| {
-                let error = decision::member(&s.classified, "error")?;
-                if error.first() != Some(&b'{') {
-                    return Err("invalid provider error envelope");
-                }
-                decision::string(decision::member(error, "message")?, false)
+            // The far end's error is never relayed in its own envelope: the caller reads its
+            // route's error document (`error_body`, the one place a caller's error shape is
+            // chosen), the far end's status, code and words unchanged.
+            far_error(&s.classified).map(|(code, words)| {
+                let status = u16::try_from(status).unwrap_or(502);
+                crate::dialect::error_body(s.dialect, status, code.as_deref(), &words, &mut |p| {
+                    s.encoded.extend_from_slice(p)
+                });
             })
         };
         if let Err(why) = result {
@@ -948,17 +951,28 @@ impl Decisions {
             for record in Records::new(s.status_fields.0.as_bytes()) {
                 out.put(rtag::PAIR, record?.body)?;
             }
-            out.put(
-                tag::BODY,
-                if (200..300).contains(&status) {
-                    &s.encoded
-                } else {
-                    &s.classified
-                },
-            )?;
+            out.put(tag::BODY, &s.encoded)?;
         }
         Ok(())
     }
+}
+
+/// A far end's error: its code, where it states one as a string, and its words.
+type FarError<'a> = (Option<Cow<'a, str>>, Cow<'a, str>);
+
+/// A far end's error document, `{"error": {"message": <string>, "code"?: ...}}`: its code where
+/// it is a string (Gemini's `safety`; a number or none is no code) and its words, or why the reply
+/// is no such document.
+fn far_error(reply: &[u8]) -> decision::Result<FarError<'_>> {
+    decision::document(reply, decision::REPLY_LIMIT)?;
+    let error = decision::member(reply, "error")?;
+    if error.first() != Some(&b'{') {
+        return Err("invalid provider error envelope");
+    }
+    let message = decision::member(error, "message")?;
+    decision::string(message, false)?;
+    let words = doc::text(message).ok_or("invalid provider error envelope")?;
+    Ok((doc::member(error, "code").and_then(doc::text), words))
 }
 
 /// Relay all delivered challenges on a 401 or method fields on a 405, in provider order.

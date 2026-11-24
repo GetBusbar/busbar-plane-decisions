@@ -159,11 +159,18 @@ pub(crate) const fn request(ingress: u32) -> &'static Rules {
 }
 
 /// A refusal the kernel decided, its status and message unchanged, in the error envelope of the
-/// `dialect` the caller's route speaks, handed to `put` a piece at a time; a dialect with no
-/// envelope of its own answers in System One's.
+/// `dialect` the caller's route speaks ([`error_body`], code `decision_request_refused`).
 pub(crate) fn refusal_body(dialect: u32, status: u16, text: &str, put: Put<'_>) {
+    error_body(dialect, status, Some("decision_request_refused"), text, put);
+}
+
+/// An error, its status, code and words unchanged, in the error envelope of the `dialect` the
+/// caller's route speaks, handed to `put` a piece at a time: the one place a caller's error shape
+/// is chosen, for core's refusals and a far end's own error alike. A dialect with no envelope of
+/// its own answers in System One's; an envelope with no code member drops `code`.
+pub(crate) fn error_body(dialect: u32, status: u16, code: Option<&str>, text: &str, put: Put<'_>) {
     match dialect {
-        DIALECT_GEMINI => gemini_decisions::write::refusal(status, text, put),
+        DIALECT_GEMINI => gemini_decisions::write::error(status, code, text, put),
         DIALECT_NANOJEV => nanojev::write::refusal(text, put),
         _ => jev::write::refusal(status, text, put),
     }

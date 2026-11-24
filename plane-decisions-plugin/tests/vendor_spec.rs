@@ -1990,10 +1990,10 @@ fn vendor_spec_gemini_published_answers_relay_and_bill_the_stated_usage() {
     }
 }
 
-/// The guide's error document, with each code it lists, is relayed whole under its status and
-/// bills nothing.
+/// The guide's error document, with each code it lists, reaches the OpenAI caller as OpenAI's error
+/// object under its status, its code and words unchanged, and bills nothing.
 #[test]
-fn vendor_spec_gemini_published_error_relays_whole_and_bills_nothing() {
+fn vendor_spec_gemini_published_error_reaches_the_caller_as_its_error_and_bills_nothing() {
     let document = published_error();
     assert_eq!(at(&document, &["error", "code"]).as_str(), Some("safety"));
     assert!(at(&document, &["error", "message"]).is_str());
@@ -2019,7 +2019,20 @@ fn vendor_spec_gemini_published_error_relays_whole_and_bills_nothing() {
             5,
         );
         assert_eq!(answered.status, Some(400), "{code}");
-        assert_eq!(answered.body, error, "{code}: relayed whole");
+        // The OpenAI caller reads OpenAI's error object, never Google's envelope: the guide's code
+        // and words unchanged under its status.
+        assert_eq!(openai_error_document(&answered.body), Ok(()), "{code}");
+        let body: Value = sonic_rs::from_slice(&answered.body).expect("a JSON error document");
+        assert_eq!(at(&body, &["error", "code"]).as_str(), Some(code));
+        assert_eq!(
+            at(&body, &["error", "message"]).as_str(),
+            at(&document, &["error", "message"]).as_str(),
+            "{code}"
+        );
+        assert_eq!(
+            at(&body, &["error", "type"]).as_str(),
+            Some("invalid_request_error")
+        );
         assert!(answered.usage.is_empty(), "{code}: a refusal bills nothing");
     }
 }

@@ -162,7 +162,7 @@ up	header	content-type	application/json
 up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"The package arrived with a broken screen.\"}],\"questions\":{\"q000\":{\"instructions\":\"Does the customer report a damaged item?\",\"type\":\"noul\"}}}
 down	status	400
 down	header	content-type	application/json
-down	body	{\"error\":{\"code\":\"safety\",\"message\":\"Request blocked due to safety violations (harmful content). Please modify your input and retry.\"}}
+down	body	{\"error\":{\"type\":\"invalid_request_error\", \"code\":\"safety\",\"message\":\"Request blocked due to safety violations (harmful content). Please modify your input and retry.\", \"param\":null}}
 cell	openai-decisions	gemini-decisions	openai-unreadable
 up	method	POST
 up	path	/v1beta/decisions

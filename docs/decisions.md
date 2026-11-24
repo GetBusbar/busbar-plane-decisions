@@ -138,9 +138,10 @@ additional units.
 
 An upstream HTTP non-success ends the attempt without a retry and bills zero usage. On native
 Jev, NanoJev and OpenAI relays, the caller receives the upstream status, content type and body. OpenAI also relays `Retry-After` up
-to 128 bytes. For Gemini translation on `/v1/decisions`, an upstream non-success preserves its
-status and body when it is valid JSON with unique object keys and a string `error.message`,
-within 4 MiB and JSON depth 100. It also preserves a nonempty `Retry-After` up to 128 bytes. A malformed or
+to 128 bytes. For Gemini translation on `/v1/decisions`, an upstream non-success that is valid JSON with unique object keys and a string `error.message`,
+within 4 MiB and JSON depth 100, keeps its status and reaches the caller as an OpenAI error object: `type`
+from the status, Gemini's `error.code` when it is a string (else `null`), its `error.message` unchanged,
+and `param` `null`. It also preserves a nonempty `Retry-After` up to 128 bytes. A malformed or
 oversized Gemini response yields a local 502. For classification, upstream non-successes and
 unusable provider answers yield a bounded 502 `classification_unavailable`.
 

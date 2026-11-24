@@ -468,9 +468,10 @@ fn emit_media(
     Ok(())
 }
 
-/// A refusal the kernel decided, its status and message unchanged, in the Decisions error
-/// envelope, handed to `put` a piece at a time.
-pub(crate) fn refusal(status: u16, text: &str, put: doc::Put<'_>) {
+/// An error, its status and words unchanged, in the Decisions error envelope (OpenAI's `Error`:
+/// `type` by the status, `code` as given or `null`, `message`, `param` `null`), handed to `put` a
+/// piece at a time.
+pub(crate) fn error(status: u16, code: Option<&str>, text: &str, put: doc::Put<'_>) {
     let kind = match status {
         401 => "authentication_error",
         403 => "permission_error",
@@ -480,7 +481,12 @@ pub(crate) fn refusal(status: u16, text: &str, put: doc::Put<'_>) {
     };
     put(br#"{"error":{"type":"#);
     doc::put_string(kind, &mut *put);
-    put(br#", "code":"decision_request_refused","message":"#);
+    put(br#", "code":"#);
+    match code {
+        Some(code) => doc::put_string(code, &mut *put),
+        None => put(b"null"),
+    }
+    put(br#","message":"#);
     doc::put_string(text, &mut *put);
     put(br#", "param":null}}"#);
 }
