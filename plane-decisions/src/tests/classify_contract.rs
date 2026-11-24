@@ -371,3 +371,123 @@ fn openai_usage_bills_tokens_as_reported_with_no_decision_floor() {
     assert_eq!(output.class, tail::CLASS_OUTPUT_TOKENS_INDEX);
     assert_eq!((output.source, output.amount), (Source::Reported, 3));
 }
+
+/// A hook's accepted classification document drives both the provider request and answer check.
+/// An invalid replacement must refuse without changing the previously accepted request.
+#[test]
+fn classification_rewrite_refreshes_the_adapter_and_refuses_invalid_documents() {
+    use busbar_plugin_abi::{
+        fail::refused,
+        plane as p,
+        records::{tag, Reply, U32Rec, Writer},
+    };
+    use busbar_plugin_test::{
+        suites::{harness::Harness, PlaneIn},
+        FakeNeeds, PlaneOut, PortError, TargetIn,
+    };
+
+    let host = Harness::admit(&crate::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("classification-rewrite", b"{}").unwrap();
+    let req = PlaneIn {
+        route: 3,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path: PATH,
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let target = TargetIn {
+        attempt: 1,
+        flags: 0,
+        dialect: "jev",
+        model: "upstream-classifier",
+        base_path: "",
+        upstream: "https://example.invalid",
+        provider: "fixture",
+        params: &[],
+        admission: &[],
+    };
+    let original = body(&named(2));
+    let replacement = br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"Sort these books"}],"tiers":[{"label":"easy","description":"Simple request"},{"label":"hard","description":"Complex request"}]}"#;
+    let envelope = |document: &[u8]| {
+        sonic_rs::to_vec(&sonic_rs::json!({
+            "messages": [{"role": "user", "content": std::str::from_utf8(document).unwrap()}],
+            "tools": [],
+        }))
+        .unwrap()
+    };
+    for reject_invalid in [false, true] {
+        let mut session = port.request(&req, &original, &mut |_| {}).unwrap();
+        port.rewrite(&mut session, &envelope(replacement), &mut |_| {})
+            .unwrap();
+        if reject_invalid {
+            for invalid in [br#"{"version":1,"tiers":[]}"#.as_slice(), br#"{"version":2,"model":"classifier","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":"a","description":"d"},{"label":"b","description":"d"}]}"#.as_slice()] {
+                assert!(matches!(port.rewrite(&mut session, &envelope(invalid), &mut |_| {}),
+                    Err(PortError::Refused {code: refused::R_INVALID, ..})));
+            }
+        }
+        let mut sent = Vec::new();
+        port.upstream(&mut session, &target, &mut |out| {
+            if let PlaneOut::UpBody(bytes) = out {
+                sent.extend_from_slice(bytes);
+            }
+        })
+        .unwrap();
+        let mut expected = Vec::new();
+        Request::parse(replacement).unwrap().provider_body(
+            tail::DIALECT_JEV,
+            Some(target.model),
+            &mut expected,
+        );
+        assert_eq!(
+            sent, expected,
+            "the accepted replacement survives invalid rewrites"
+        );
+        let mut head = Reply::new();
+        head.put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .unwrap();
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_HEAD,
+            head.as_bytes(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let answer = answer("easy", r#"{"easy":0.75,"hard":0.25}"#);
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_BODY,
+            answer.as_bytes(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let mut normalized = Vec::new();
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            p::P_END,
+            &[],
+            &mut |out| {
+                if let PlaneOut::Body(bytes) = out {
+                    normalized.extend_from_slice(bytes);
+                }
+            },
+        )
+        .unwrap();
+        assert!(String::from_utf8(normalized)
+            .unwrap()
+            .contains(r#""label":"easy""#));
+        port.end(session, &mut |_| {}).unwrap();
+    }
+}
