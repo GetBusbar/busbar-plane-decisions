@@ -1,0 +1,257 @@
+//! `gemini-decisions` response reader into the decision and classify IRs.
+
+use std::borrow::Cow;
+
+use crate::doc;
+use crate::ir::classify;
+use crate::ir::decision::{
+    self, check_distribution, fields, id, id_index, id_text, judged_probability, member, string,
+    token, Answer, DistributionCheck, FarError, Kind, Probabilities, Question, Request, Result,
+    Usage, Verdict, DISPLAY_ROUNDED_SUM, HALF_HUNDREDTH,
+};
+
+pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answer<'a>> {
+    decision::document(reply, decision::REPLY_LIMIT)?;
+    if doc::member(reply, "error").is_some_and(|value| value != b"null") {
+        return Err("provider returned an error in a success response");
+    }
+    let raw_usage = doc::member(reply, "usage").filter(|u| *u != b"null");
+    if let Some(usage) = raw_usage {
+        validate_modality_usage(usage)?;
+    }
+    let answers = member(reply, "answers")?;
+    let count = request.question_count();
+    if doc::member_count(answers) != Some(count) {
+        return Err("provider answer count mismatch");
+    }
+    let answers = decision::slots(answers, |name| id_index(name, Some(b'q')))?;
+    Ok(Answer::new(
+        Cow::Borrowed(super::MODEL),
+        answers,
+        verdict,
+        raw_usage.map(usage),
+    ))
+}
+
+/// Parses a Gemini Decisions error body (`{"error": {"message": <string>, "code"?: ...}}`).
+pub(crate) fn error(reply: &[u8]) -> Result<FarError<'_>> {
+    decision::document(reply, decision::REPLY_LIMIT)?;
+    let error = member(reply, "error")?;
+    if error.first() != Some(&b'{') {
+        return Err("invalid provider error envelope");
+    }
+    let message = member(error, "message")?;
+    string(message, false)?;
+    let words = doc::text(message).ok_or("invalid provider error envelope")?;
+    Ok((doc::member(error, "code").and_then(doc::text), words))
+}
+
+fn validate_modality_usage(usage: &[u8]) -> Result<()> {
+    if usage.first() != Some(&b'{') {
+        return Err("invalid provider usage object");
+    }
+    for modalities in [
+        "input_tokens_by_modality",
+        "cached_tokens_by_modality",
+        "output_tokens_by_modality",
+        "tool_use_tokens_by_modality",
+    ]
+    .into_iter()
+    .filter_map(|name| doc::member(usage, name))
+    {
+        for (at, modality) in doc::Elems::new(modalities)
+            .ok_or("invalid provider modality usage")?
+            .enumerate()
+        {
+            if at == 16 {
+                return Err("provider modality usage exceeds metadata bound");
+            }
+            fields(modality, &["modality", "tokens"])?;
+            let name = Some(member(modality, "modality")?);
+            if !["text", "image", "audio", "video", "document"]
+                .into_iter()
+                .any(|known| doc::names(name, known))
+                || token(member(modality, "tokens")?).is_none()
+            {
+                return Err("invalid provider modality usage");
+            }
+        }
+    }
+    Ok(())
+}
+
+// Decisions emit no output tokens, so a nonzero count is carried but does not settle; the total is
+// kept only when it equals the input.
+fn usage(usage: &[u8]) -> Usage<'_> {
+    let count = |name: &str| doc::member(usage, name).filter(|value| token(value).is_some());
+    let input = count("total_input_tokens");
+    let output = count("total_output_tokens");
+    Usage {
+        input_tokens: input,
+        output_tokens: output,
+        output_settles: output.and_then(token) == Some(0),
+        total_tokens: count("total_tokens").filter(|value| {
+            output.and_then(token) == Some(0) && token(value) == input.and_then(token)
+        }),
+        derive_total: false,
+    }
+}
+
+fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>> {
+    match &question.kind {
+        Kind::Predicate(_) => {
+            if !doc::names(doc::member(answer, "type"), "noul") {
+                return Err("provider answer type mismatch");
+            }
+            let value = member(answer, "noul")?;
+            let (exact, p) =
+                classify::checked_probability(value).ok_or("invalid provider probability")?;
+            if !exact.is_between(b"0.01", b"0.99") {
+                return Err("invalid noul probability");
+            }
+            check_confidence(
+                confidence_value(member(answer, "confidence")?)?,
+                p.max(1.0 - p),
+            )?;
+            Ok(Verdict::Predicate { probability: value })
+        }
+        Kind::Choice(options) | Kind::Score(options) => {
+            let score = matches!(&question.kind, Kind::Score(_));
+            let expected = if score { "score" } else { "choice" };
+            if !doc::names(doc::member(answer, "type"), expected) {
+                return Err("provider answer type mismatch");
+            }
+            let confidence = member(answer, "confidence")?;
+            let reported = confidence_value(confidence)?;
+            let probabilities = member(answer, "probabilities")?;
+            if doc::member_count(probabilities) != Some(options.len()) {
+                return Err("provider option count mismatch");
+            }
+            if score {
+                let value = member(answer, "score")?;
+                let number = doc::Decimal::from_json(value).ok_or("invalid score")?;
+                let max_level = [b'0' + (options.len() - 1) as u8];
+                if !number.is_between(b"0", &max_level) {
+                    return Err("score outside rubric");
+                }
+                let legend = member(answer, "legend")?;
+                if doc::member_count(legend) != Some(options.len()) {
+                    return Err("provider legend mismatch");
+                }
+                for index in 0..options.len() {
+                    let digits = [b'0' + index as u8];
+                    string(
+                        member(legend, core::str::from_utf8(&digits).unwrap_or(""))?,
+                        true,
+                    )?;
+                }
+                let level = core::str::from_utf8(value)
+                    .ok()
+                    .and_then(|text| text.parse::<f64>().ok())
+                    .ok_or("invalid score")?;
+                let slots = decision::slots(probabilities, |name| id_index(name, None))?;
+                let winner = check_distribution(
+                    &slots,
+                    options.len(),
+                    DistributionCheck {
+                        tolerance: DISPLAY_ROUNDED_SUM,
+                        pick: None,
+                        score: Some((level, HALF_HUNDREDTH)),
+                    },
+                )?;
+                check_confidence(reported, winner.approximate)?;
+                Ok(Verdict::Score {
+                    score: value,
+                    confidence,
+                    level: winner.index,
+                    options: *options,
+                    probabilities: Probabilities::new(
+                        probabilities,
+                        |name| id_index(name, None),
+                        judged_probability,
+                    ),
+                })
+            } else {
+                let chosen = member(answer, "choice")?;
+                let mut picked = None;
+                for (index, option) in options.iter().enumerate() {
+                    if doc::names(Some(chosen), id_text(&id(b'c', index))) {
+                        picked = Some((index, option?.value));
+                        break;
+                    }
+                }
+                let (index, value) = picked.ok_or("unknown provider choice")?;
+                let slots = decision::slots(probabilities, |name| id_index(name, Some(b'c')))?;
+                let winner = check_distribution(
+                    &slots,
+                    options.len(),
+                    DistributionCheck {
+                        tolerance: DISPLAY_ROUNDED_SUM,
+                        pick: Some(index),
+                        score: None,
+                    },
+                )?;
+                check_confidence(reported, winner.approximate)?;
+                Ok(Verdict::Choice {
+                    value,
+                    confidence,
+                    options: *options,
+                    probabilities: Probabilities::new(
+                        probabilities,
+                        |name| id_index(name, Some(b'c')),
+                        judged_probability,
+                    ),
+                })
+            }
+        }
+    }
+}
+
+fn confidence_value(raw: &[u8]) -> Result<f64> {
+    classify::checked_probability(raw)
+        .map(|(_, value)| value)
+        .ok_or("invalid provider probability")
+}
+
+fn check_confidence(reported: f64, winner: f64) -> Result<()> {
+    if (reported - winner).abs() > HALF_HUNDREDTH + f64::EPSILON {
+        return Err("confidence contradicts probabilities");
+    }
+    Ok(())
+}
+
+const CLASSIFICATION_PROVENANCE: &[u8] =
+    br#","schema":"gemini-choice-v1","source":"gemini-decisions","version":1}"#;
+
+pub(crate) fn classification<'a>(
+    request: &classify::Request,
+    value: &'a [u8],
+) -> classify::Result<classify::Answer<'a>> {
+    if doc::member(value, "error").is_some_and(|error| error != classify::NULL) {
+        return Err("provider returned an error in a success response");
+    }
+    let answer = doc::member(value, "answers")
+        .filter(|answers| doc::member_count(answers) == Some(1))
+        .and_then(|answers| doc::member(answers, id_text(&id(b'q', 0))))
+        .ok_or("invalid classifier answers")?;
+    if !doc::names(doc::member(answer, "type"), "choice") {
+        return Err("unsupported classifier answer schema");
+    }
+    let tiers = request.tiers().len();
+    let chosen = doc::member(answer, "choice")
+        .and_then(|choice| (0..tiers).find(|at| doc::names(Some(choice), id_text(&id(b'c', *at)))))
+        .ok_or("unknown classifier label")?;
+    let confidence = doc::member(answer, "confidence")
+        .and_then(classify::Confidence::parse)
+        .ok_or("invalid confidence")?;
+    let numbers = doc::member(answer, "probabilities").ok_or("incomplete probabilities")?;
+    let numbers = classify::Probs::keyed(numbers, tiers, |name| id_index(name, Some(b'c')))?;
+    let winner = classify::consistent(tiers, chosen, &numbers, DISPLAY_ROUNDED_SUM)?;
+    check_confidence(confidence.approximate, winner)?;
+    Ok(classify::Answer {
+        chosen,
+        confidence: Some(confidence),
+        probabilities: Some(numbers),
+        provenance: CLASSIFICATION_PROVENANCE,
+    })
+}
