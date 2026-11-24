@@ -496,7 +496,7 @@ impl Plane for Decisions {
                     decisions::document(&scratch.out, decisions::REQUEST_LIMIT)
                         .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
                 }
-                let offset = match &mut s.form {
+                let (document, offset) = match &mut s.form {
                     Some(form) => {
                         if !form.replace_request(&mut s.body, &scratch.out) {
                             return Err(Fail::refused_because(
@@ -504,16 +504,15 @@ impl Plane for Decisions {
                                 multipart::REWRITE_SPLITS,
                             ));
                         }
-                        form.request.start
+                        (scratch.out.as_slice(), form.request.start)
                     }
                     None => {
-                        s.body.clear();
-                        s.body.extend_from_slice(&scratch.out);
-                        0
+                        s.body = scratch.out;
+                        (s.body.as_slice(), 0)
                     }
                 };
                 // The rewrite keeps the caller's `model` and moves it: its place is read again.
-                s.model_at = driven::read_model(&scratch.out)
+                s.model_at = driven::read_model(document)
                     .ok()
                     .flatten()
                     .map(|(_, at)| shifted(at, offset));
@@ -730,7 +729,7 @@ impl Decisions {
         } else {
             decisions::document(&s.classified, decisions::REPLY_LIMIT).and_then(|()| {
                 let error = decisions::member(&s.classified, "error")?;
-                if doc::distinct_keys(error).is_none() {
+                if error.first() != Some(&b'{') {
                     return Err("invalid provider error envelope");
                 }
                 decisions::string(decisions::member(error, "message")?, false)

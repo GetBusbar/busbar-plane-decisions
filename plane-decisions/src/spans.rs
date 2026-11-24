@@ -6,6 +6,8 @@
 //! JSON parser, so the few walks the document code needs (core's `spans` module of the old contract, kept
 //! at the same grammar) live here, on `sonic-rs` where a string has to be decoded.
 
+use memchr::memchr2;
+
 /// `i` moved past the JSON whitespace (space, tab, line feed, carriage return) at it.
 pub(crate) fn past_ws(b: &[u8], mut i: usize) -> usize {
     while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
@@ -22,14 +24,13 @@ pub(crate) fn string_end(b: &[u8], open_quote: usize) -> Option<usize> {
         return None;
     }
     let mut i = open_quote + 1;
-    while let Some(c) = b.get(i) {
-        match c {
-            b'\\' => i += 2,
-            b'"' => return Some(i + 1),
-            _ => i += 1,
+    loop {
+        i += memchr2(b'"', b'\\', b.get(i..)?)?;
+        if b[i] == b'"' {
+            return Some(i + 1);
         }
+        i += 2;
     }
-    None
 }
 
 /// One past the JSON value that starts at `start` (whitespace before it allowed), respecting nested
@@ -151,21 +152,16 @@ pub(crate) fn scan<'a>(
 #[must_use]
 pub(crate) fn exceeds_max_depth(bytes: &[u8], max: usize) -> bool {
     let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    for &b in bytes {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
         match b {
-            b'"' => in_string = true,
+            b'"' => {
+                let Some(end) = string_end(bytes, i) else {
+                    return false;
+                };
+                i = end;
+                continue;
+            }
             b'{' | b'[' => {
                 depth += 1;
                 if depth > max {
@@ -175,6 +171,7 @@ pub(crate) fn exceeds_max_depth(bytes: &[u8], max: usize) -> bool {
             b'}' | b']' => depth = depth.saturating_sub(1),
             _ => {}
         }
+        i += 1;
     }
     false
 }

@@ -8,37 +8,11 @@ use serde::Deserialize;
 
 /// A normalized answer's parts: the chosen tier (an index), the confidence, and each tier's
 /// probabilities as written.
-type Answer<'a> = (usize, Option<f64>, Option<Probs<'a>>);
-
-/// The probabilities of an answer, kept as the text the provider wrote and read per tier.
-#[derive(Clone, Copy)]
-enum Probs<'a> {
-    /// An object with one member per tier label.
-    Named(&'a [u8]),
-    /// An array of `{value, probability}`, one element per tier.
-    Listed(&'a [u8]),
-}
-
-impl<'a> Probs<'a> {
-    /// The probability text written for `tier`.
-    fn of(self, tier: &Tier) -> Option<&'a [u8]> {
-        match self {
-            Self::Named(map) => doc::member(map, &tier.label),
-            Self::Listed(list) => doc::Elems::new(list)?.find_map(|element| {
-                let value =
-                    doc::member(element, "value").filter(|value| value.first() == Some(&b'"'))?;
-                if tier.label.bytes().eq(Unescaped::of(value)) {
-                    doc::member(element, "probability")
-                } else {
-                    None
-                }
-            }),
-        }
-    }
-}
+type Answer<'a> = (usize, Option<f64>, Option<[Option<&'a [u8]>; MAX_TIERS]>);
 
 pub(crate) const MAX_BYTES: usize = 65_536;
 pub(crate) const PATH: &str = "/busbar/decisions/v1/classify";
+const MAX_TIERS: usize = 32;
 
 /// What the provider is asked to judge the latest request by.
 const INSTRUCTIONS: &str = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
@@ -94,16 +68,16 @@ impl Request {
             sonic_rs::from_slice(bytes).map_err(|_| "invalid classification request")?;
         // Ordered at insert (stable: equal labels stay adjacent for the duplicate check). A tier
         // list over the cap is refused below, so it is not worth ordering.
-        if request.tiers.len() <= 32 {
-            let given = std::mem::take(&mut request.tiers);
-            for tier in given {
-                let at = request.tiers.partition_point(|t| t.label <= tier.label);
-                request.tiers.insert(at, tier);
+        if request.tiers.len() <= MAX_TIERS {
+            for index in 1..request.tiers.len() {
+                let at = request.tiers[..index]
+                    .partition_point(|t| t.label <= request.tiers[index].label);
+                request.tiers[at..=index].rotate_right(1);
             }
         }
         if request.version != 1
             || request.model.is_empty()
-            || !(2..=32).contains(&request.tiers.len())
+            || !(2..=MAX_TIERS).contains(&request.tiers.len())
             || request
                 .tiers
                 .windows(2)
@@ -275,10 +249,12 @@ impl Request {
                     {
                         return Err("incomplete probabilities");
                     }
-                    consistent(&self.tiers, chosen, |tier| {
-                        doc::member(map, &tier.label).and_then(probability)
-                    })?;
-                    Some(Probs::Named(map))
+                    let mut numbers = [None; MAX_TIERS];
+                    for (number, tier) in numbers.iter_mut().zip(&self.tiers) {
+                        *number = doc::member(map, &tier.label);
+                    }
+                    consistent(&numbers[..self.tiers.len()], chosen)?;
+                    Some(numbers)
                 }
             };
             (chosen, confidence, probabilities)
@@ -299,13 +275,13 @@ impl Request {
             // The names are exactly the tiers' labels, each over a probability: in name order.
             Some(numbers) => {
                 out.push(b'{');
-                for (at, tier) in self.tiers.iter().enumerate() {
+                for (at, (tier, number)) in self.tiers.iter().zip(numbers).enumerate() {
                     if at != 0 {
                         out.push(b',');
                     }
                     doc::push_string(out, tier.label.bytes());
                     out.push(b':');
-                    doc::push_number(out, numbers.of(tier).unwrap_or(NULL));
+                    doc::push_number(out, number.unwrap_or(NULL));
                 }
                 out.push(b'}');
             }
@@ -351,24 +327,20 @@ impl Request {
         let probabilities = match doc::member(answer, "probabilities") {
             None | Some(NULL) => None,
             Some(list) => {
-                // Every element names a tier and carries a probability; as many elements as
-                // tiers, each tier then found, means each is named exactly once.
+                // The element count and a value in every tier slot imply each tier was named once.
                 let mut elements = 0;
+                let mut numbers = [None; MAX_TIERS];
                 for element in doc::Elems::new(list).ok_or("incomplete probabilities")? {
-                    tier_of(doc::member(element, "value")).ok_or("incomplete probabilities")?;
-                    doc::member(element, "probability").ok_or("invalid probabilities")?;
+                    let [label, number] = doc::members(element, ["value", "probability"]);
+                    let index = tier_of(label).ok_or("incomplete probabilities")?;
+                    numbers[index] = Some(number.ok_or("invalid probabilities")?);
                     elements += 1;
                 }
-                let numbers = Probs::Listed(list);
-                if elements != self.tiers.len() {
+                let by_tier = &numbers[..self.tiers.len()];
+                if elements != self.tiers.len() || by_tier.iter().any(Option::is_none) {
                     return Err("incomplete probabilities");
                 }
-                for tier in &self.tiers {
-                    numbers.of(tier).ok_or("incomplete probabilities")?;
-                }
-                consistent(&self.tiers, chosen, |tier| {
-                    numbers.of(tier).and_then(probability)
-                })?;
+                consistent(by_tier, chosen)?;
                 Some(numbers)
             }
         };
@@ -383,19 +355,16 @@ fn only_element(array: &[u8]) -> Option<&[u8]> {
     elems.next().is_none().then_some(first)
 }
 
-/// Whether the probabilities `of` reads for each of the request's `tiers`, in tier order, are
-/// all present, sum to one, and none is above the `chosen` tier's. The walk is over this
-/// request's own tiers, never over state.
-fn consistent<'t>(
-    tiers: &'t [Tier],
-    chosen: usize,
-    mut of: impl FnMut(&'t Tier) -> Option<f64>,
-) -> Result<(), &'static str> {
+/// Check that the probabilities in tier order are all present, sum to one, and none is above
+/// the chosen tier's probability.
+fn consistent(numbers: &[Option<&[u8]>], chosen: usize) -> Result<(), &'static str> {
     let mut sum = 0.0_f64;
     let mut highest = 0.0_f64;
     let mut selected = None;
-    for (at, tier) in tiers.iter().enumerate() {
-        let p = of(tier).ok_or("invalid probabilities")?;
+    for (at, number) in numbers.iter().enumerate() {
+        let p = number
+            .and_then(probability)
+            .ok_or("invalid probabilities")?;
         sum += p;
         highest = highest.max(p);
         if at == chosen {

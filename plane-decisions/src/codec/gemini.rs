@@ -1,9 +1,15 @@
 //! Gemini's native Decisions encoding; no networking, credentials or pricing.
 
-use base64::Engine as _;
+use std::borrow::Cow;
 
-use super::decisions::{self, fields, id, id_text, member, string, Kind, Output, Request, Result};
-use crate::doc;
+use base64::Engine as _;
+use serde::Deserialize;
+
+use super::decisions::{
+    self, fields, id, id_text, member, string, Kind, Output, Request, Result, MAX_CHOICES,
+    MAX_LEVELS, MAX_QUESTIONS, MISSING,
+};
+use crate::{doc, spans};
 
 const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
 
@@ -143,27 +149,29 @@ fn text_part(raw: &[u8], media: &mut Media, out: &mut Output<'_>) {
     out.raw(b"}");
 }
 
+/// A media string borrows its JSON contents when they have no escapes.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct MediaText<'a>(#[serde(borrow)] Cow<'a, str>);
+
 fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -> Result<()> {
-    let (data, mime);
-    let url;
     if raw.first() == Some(&b'"') {
-        url = sonic_rs::from_slice::<String>(raw).map_err(|_| "invalid media data URL")?;
-        let (header, bytes) = url
+        let MediaText(url) = sonic_rs::from_slice(raw).map_err(|_| "invalid media data URL")?;
+        let (header, data) = url
             .strip_prefix("data:")
             .and_then(|value| value.split_once(','))
             .ok_or("remote media is unsupported; supply an inline base64 data URL")?;
-        mime = header
+        let mime = header
             .strip_suffix(";base64")
             .filter(|mime| !mime.contains(';'))
             .ok_or("invalid base64 media type")?;
-        data = bytes;
         emit_media(kind, mime, data, media, out)
     } else {
         fields(raw, &["content_type", "base64"])?;
-        let mime = sonic_rs::from_slice::<String>(member(raw, "content_type")?)
-            .map_err(|_| "invalid media type")?;
-        let data = sonic_rs::from_slice::<String>(member(raw, "base64")?)
-            .map_err(|_| "invalid media base64")?;
+        let MediaText(mime) =
+            sonic_rs::from_slice(member(raw, "content_type")?).map_err(|_| "invalid media type")?;
+        let MediaText(data) =
+            sonic_rs::from_slice(member(raw, "base64")?).map_err(|_| "invalid media base64")?;
         emit_media(kind, &mime, &data, media, out)
     }
 }
@@ -256,10 +264,48 @@ fn emit_media(
     out.string(kind);
     out.raw(b",\"mime_type\":");
     out.string(mime);
-    out.raw(b",\"data\":");
-    out.string(data);
-    out.raw(b"}");
+    // The validated base64 alphabet contains no bytes that need JSON escaping.
+    out.raw(b",\"data\":\"");
+    out.raw(data.as_bytes());
+    out.raw(b"\"}");
     Ok(())
+}
+
+/// A generated question/choice ID has a prefix and three digits. Score keys have one digit.
+fn wire_index(raw: &[u8], prefix: Option<u8>) -> Option<usize> {
+    if raw.first() != Some(&b'"') {
+        return None;
+    }
+    let mut name = doc::Unescaped::of(raw);
+    if prefix.is_some() && name.next() != prefix {
+        return None;
+    }
+    let mut digit = || {
+        name.next()
+            .filter(u8::is_ascii_digit)
+            .map(|b| usize::from(b - b'0'))
+    };
+    let index = if prefix.is_some() {
+        digit()? * 100 + digit()? * 10 + digit()?
+    } else {
+        digit()?
+    };
+    name.next().is_none().then_some(index)
+}
+
+/// Index the generated keys of an object already checked for unique names; count unknown keys too.
+fn indexed<const N: usize>(raw: &[u8], prefix: Option<u8>) -> Option<(usize, [Option<&[u8]>; N])> {
+    let mut count = 0;
+    let mut values = [None; N];
+    spans::scan(raw, 0, |field| {
+        count += 1;
+        if let Some(slot) =
+            wire_index(field.raw_key, prefix).and_then(|index| values.get_mut(index))
+        {
+            *slot = raw.get(field.value_start..field.value_end);
+        }
+    })?;
+    Some((count, values))
 }
 
 pub(crate) fn normalize(
@@ -269,12 +315,22 @@ pub(crate) fn normalize(
     bytes: &mut Vec<u8>,
 ) -> Result<()> {
     decisions::document(reply, decisions::REPLY_LIMIT)?;
-    if doc::member(reply, "error").is_some_and(|value| value != b"null") {
+    let [error, answers, usage] = doc::members(reply, ["error", "answers", "usage"]);
+    if error.is_some_and(|value| value != b"null") {
         return Err("provider returned an error in a success response");
     }
-    if let Some(modalities) =
-        doc::member(reply, "usage").and_then(|usage| doc::member(usage, "input_tokens_by_modality"))
-    {
+    let [modalities, input, output, total] = usage.map_or([None; 4], |usage| {
+        doc::members(
+            usage,
+            [
+                "input_tokens_by_modality",
+                "total_input_tokens",
+                "total_output_tokens",
+                "total_tokens",
+            ],
+        )
+    });
+    if let Some(modalities) = modalities {
         for (at, modality) in doc::Elems::new(modalities)
             .ok_or("invalid provider modality usage")?
             .enumerate()
@@ -290,9 +346,11 @@ pub(crate) fn normalize(
             }
         }
     }
-    let answers = member(reply, "answers")?;
-    if doc::distinct_keys(answers) != Some(request.question_count()) {
-        return Err("provider answer count mismatch");
+    let answer_count_error = "provider answer count mismatch";
+    let (count, answers) =
+        indexed::<MAX_QUESTIONS>(answers.ok_or(MISSING)?, Some(b'q')).ok_or(answer_count_error)?;
+    if count != request.question_count() {
+        return Err(answer_count_error);
     }
     let mut out = Output::new(bytes, decisions::REPLY_LIMIT);
     out.raw(b"{\"model\":");
@@ -303,7 +361,7 @@ pub(crate) fn normalize(
         if at != 0 {
             out.raw(b",");
         }
-        let answer = member(answers, id_text(&id(b'q', at)))?;
+        let answer = answers[at].ok_or(MISSING)?;
         out.raw(b"{");
         if let Some(name) = question.name {
             out.raw(b"\"name\":");
@@ -331,9 +389,13 @@ pub(crate) fn normalize(
                 }
                 let confidence = member(answer, "confidence")?;
                 probability(confidence)?;
-                let probabilities = member(answer, "probabilities")?;
-                if doc::distinct_keys(probabilities) != Some(options.len()) {
-                    return Err("provider option count mismatch");
+                let option_count_error = "provider option count mismatch";
+                let prefix = (!score).then_some(b'c');
+                let (count, probabilities) =
+                    indexed::<MAX_CHOICES>(member(answer, "probabilities")?, prefix)
+                        .ok_or(option_count_error)?;
+                if count != options.len() {
+                    return Err(option_count_error);
                 }
                 out.raw(b"\"type\":");
                 out.string(expected);
@@ -344,30 +406,24 @@ pub(crate) fn normalize(
                     {
                         return Err("score outside rubric");
                     }
-                    let legend = member(answer, "legend")?;
-                    if doc::distinct_keys(legend) != Some(options.len()) {
-                        return Err("provider legend mismatch");
+                    let legend_error = "provider legend mismatch";
+                    let (count, legend) = indexed::<MAX_LEVELS>(member(answer, "legend")?, None)
+                        .ok_or(legend_error)?;
+                    if count != options.len() {
+                        return Err(legend_error);
                     }
-                    for index in 0..options.len() {
-                        let digits = [b'0' + index as u8];
-                        string(
-                            member(legend, core::str::from_utf8(&digits).unwrap_or(""))?,
-                            true,
-                        )?;
+                    for label in &legend[..options.len()] {
+                        string(label.ok_or(MISSING)?, true)?;
                     }
                     out.raw(b",\"score\":");
                     out.raw(value);
                 } else {
                     let chosen = member(answer, "choice")?;
-                    let mut picked = None;
-                    for (index, option) in options.iter().enumerate() {
-                        if doc::names(Some(chosen), id_text(&id(b'c', index))) {
-                            picked = Some(option?.value);
-                            break;
-                        }
-                    }
+                    let picked = wire_index(chosen, prefix)
+                        .and_then(|index| options.iter().nth(index))
+                        .ok_or("unknown provider choice")??;
                     out.raw(b",\"choice\":");
-                    out.raw(picked.ok_or("unknown provider choice")?);
+                    out.raw(picked.value);
                 }
                 out.raw(b",\"confidence\":");
                 out.raw(confidence);
@@ -377,18 +433,11 @@ pub(crate) fn normalize(
                     if index != 0 {
                         out.raw(b",");
                     }
-                    let digits = [b'0' + index as u8];
-                    let choice_id = id(b'c', index);
-                    let key = if score {
-                        core::str::from_utf8(&digits).unwrap_or("")
-                    } else {
-                        id_text(&choice_id)
-                    };
-                    let value = member(probabilities, key)?;
+                    let value = probabilities[index].ok_or(MISSING)?;
                     probability(value)?;
                     out.raw(b"{\"value\":");
                     if score {
-                        out.raw(&digits);
+                        out.raw(&[b'0' + index as u8]);
                         out.raw(b",\"label\":");
                     }
                     out.raw(option.value);
@@ -402,23 +451,25 @@ pub(crate) fn normalize(
         out.raw(b"}");
     }
     out.raw(b"]");
-    if let Some(usage) = doc::member(reply, "usage") {
-        let input = doc::member(usage, "total_input_tokens").and_then(token);
-        let output = doc::member(usage, "total_output_tokens").and_then(token);
+    if usage.is_some() {
+        let input_tokens = input.and_then(token);
+        let output_tokens = output.and_then(token);
+        let total_tokens = total.and_then(token);
         out.raw(b",\"usage\":{");
         let mut first = true;
-        for (native, public) in [
-            ("total_input_tokens", "input_tokens"),
-            ("total_output_tokens", "output_tokens"),
-            ("total_tokens", "total_tokens"),
+        for (value, public) in [
+            (input.filter(|_| input_tokens.is_some()), "input_tokens"),
+            (output.filter(|_| output_tokens == Some(0)), "output_tokens"),
+            (
+                total.filter(|_| {
+                    total_tokens.is_some()
+                        && output_tokens == Some(0)
+                        && total_tokens == input_tokens
+                }),
+                "total_tokens",
+            ),
         ] {
-            if let Some(value) = doc::member(usage, native).filter(|value| token(value).is_some()) {
-                if public == "output_tokens" && token(value) != Some(0) {
-                    continue;
-                }
-                if public == "total_tokens" && (output != Some(0) || token(value) != input) {
-                    continue;
-                }
+            if let Some(value) = value {
                 if !first {
                     out.raw(b",");
                 }

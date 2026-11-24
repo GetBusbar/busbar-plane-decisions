@@ -55,7 +55,7 @@ impl<'a> Request<'a> {
 const TOP: [&str; 6] = ["model", "input", "questions", "images", "audio", "videos"];
 
 /// The words a required member that is absent is refused in.
-const MISSING: &str = "missing required decision field";
+pub(crate) const MISSING: &str = "missing required decision field";
 
 /// One bounded output buffer. Escaping also goes through the checked append.
 pub(crate) struct Output<'a> {
@@ -244,13 +244,13 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
 }
 
 /// The most options a choice question has.
-const MAX_CHOICES: usize = 255;
+pub(crate) const MAX_CHOICES: usize = 255;
 
 /// The most levels a score question has.
-const MAX_LEVELS: usize = 10;
+pub(crate) const MAX_LEVELS: usize = 10;
 
 /// The most questions a request has.
-const MAX_QUESTIONS: usize = 128;
+pub(crate) const MAX_QUESTIONS: usize = 128;
 
 /// The options of a choice or score question, read from the array that states them. The array was
 /// judged when the request was read, so it is walked again here and never held apart.

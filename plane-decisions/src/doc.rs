@@ -187,6 +187,24 @@ pub(crate) fn member<'a>(object: &'a [u8], key: &str) -> Option<&'a [u8]> {
     found
 }
 
+/// The last value of each requested name, found in one walk of the object.
+pub(crate) fn members<'a, const N: usize>(
+    object: &'a [u8],
+    keys: [&str; N],
+) -> [Option<&'a [u8]>; N] {
+    let mut found = [None; N];
+    if scan(object, 0, |m| {
+        if let Some(index) = keys.iter().position(|key| m.is(key)) {
+            found[index] = object.get(m.value_start..m.value_end);
+        }
+    })
+    .is_none()
+    {
+        return [None; N];
+    }
+    found
+}
+
 /// Where the last member of `object` named as `raw_key` (as written) has its value.
 pub(crate) fn last_value(object: &[u8], raw_key: &[u8]) -> Option<(usize, usize)> {
     let mut found = None;
@@ -314,21 +332,24 @@ fn same_arrays(a: &[u8], b: &[u8]) -> bool {
 
 fn same_objects(a: &[u8], b: &[u8]) -> bool {
     let mut equal = true;
+    let mut names = 0;
     let walked = scan(a, 0, |m| {
         if !equal {
             return;
         }
         match last_value(a, m.raw_key) {
-            Some((at, end)) if at == m.value_start => match last_value(b, m.raw_key) {
-                Some((other, other_end)) => equal = same(&a[at..end], &b[other..other_end]),
-                None => equal = false,
-            },
+            Some((at, end)) if at == m.value_start => {
+                names += 1;
+                match last_value(b, m.raw_key) {
+                    Some((other, other_end)) => equal = same(&a[at..end], &b[other..other_end]),
+                    None => equal = false,
+                }
+            }
             Some(_) => {}
             None => equal = false,
         }
     });
-    let (names_a, names_b) = (distinct_keys(a), distinct_keys(b));
-    walked.is_some() && equal && names_a.is_some() && names_a == names_b
+    walked.is_some() && equal && distinct_keys(b) == Some(names)
 }
 
 /// A number as `serde_json` keeps it: the mantissa as written, then `e`, a sign and the digits of an
