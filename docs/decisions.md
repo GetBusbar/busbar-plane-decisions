@@ -41,7 +41,7 @@ In a Jev multipart body, the first part is the JSON document named `request`, fo
 named image parts. Start with the first boundary and end at the closing boundary, which may include
 trailing spaces or tabs and a final CRLF. Write each part header on a single line. Busbar rejects folded part headers, MIME preambles and epilogues. It applies model splices and request-hook rewrites within the JSON part.
 
-`GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. The LLM plane lists on the same path, and Busbar picks the listing by what the key may see: when every name the key may see is a decision model it answers in this shape; when the key also reaches LLM pools or models it answers the LLM plane's listing (OpenAI `{"object":"list","data":[...]}`, every visible name). A key granted only decision models therefore reads `ModelMetadataList`. The same jev listing is also served at `GET /busbar/decisions/v1/models` whatever else the key may see.
+`GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. The models plane lists on the same path, and Busbar picks the listing by what the key may see: when every name the key may see is a decision model it answers in this shape; when the key also reaches LLM pools or models it answers the models plane's listing (OpenAI `{"object":"list","data":[...]}`, every visible name). A key granted only decision models therefore reads `ModelMetadataList`. The same jev listing is also served at `GET /busbar/decisions/v1/models` whatever else the key may see.
 
 Which endpoint reaches which model's dialect:
 
@@ -78,6 +78,10 @@ record with just the `message` number. Empty records alone do not satisfy the in
 An `input_image` part requires `image_url` to be a string with an inline base64 data URL. Top-level
 `audio` and `videos` entries may also use objects with `content_type` and `base64`. They follow all
 message content, with audio before video. Gemini receives the caller's question instructions verbatim.
+
+## Classifying support tickets
+
+Give the triage application a grant for the classifier it calls. The classify route reads the ticket's messages and candidate labels into the decisions plane's intermediate representation. A provider writer renders the supported request and the plane reads back the label and any reported probabilities. For example, a request containing an assistant message cannot cross to Gemini Decisions because its input has no role field. The plane refuses that mapping before dispatch. A decisions backend returns caller-supplied labels and scores and does not advertise content for an output gate.
 
 ## Configure a model
 

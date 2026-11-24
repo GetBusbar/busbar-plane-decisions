@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Suite decisions-openai-sdk: the official OpenAI SDK's own test of the Decisions API as a third-party judge, run AS ITS
-# AUTHORS PROVIDE IT on the conformance build machine (line `conf`, /srv/eb/conformance). Third-party suites are exempt
+# AUTHORS PROVIDE IT from the CI job's staged openai-python bundle (busbar-release ci/instruments.tsv). Third-party suites are exempt
 # from the no-Python rule only there; this launcher is never run on a developer's Mac.
 #
 # Judge: openai/openai-python v3.56.0 (de5720ee96e6b8da24a4b6116e92bb24adda70fd, Apache-2.0; Stainless), the SAME pin
@@ -31,11 +31,19 @@ tp_setup "${CONFORMANCE_SUITE:-decisions-openai-sdk}"
 
 SDK="$TP_HOME/src/openai-python"
 SDK=$(tp_source openai-python "$SDK" https://github.com/openai/openai-python de5720ee96e6b8da24a4b6116e92bb24adda70fd)
-export PATH="/srv/eb/conformance/uv/bin:$PATH" UV_CACHE_DIR="/srv/eb/conformance/uv/cache"
+tp_uv openai-python
 # the judge pins its interpreter in .python-version; that exact version is installed and no other is fetched
 ( cd "$SDK" && uv python install "$(cat .python-version)" ) > "$CONFORMANCE_OUT/interpreter-install.log" 2>&1
 export UV_PYTHON_DOWNLOADS=never
-( cd "$SDK" && ./scripts/steady/install ) > "$CONFORMANCE_OUT/steady-install.log" 2>&1 || tp_die "the SDK's Steady did not install (log $CONFORMANCE_OUT/steady-install.log)"
+# Steady: in the CI job's bundle it is staged with the SDK (busbar-release ci/instruments/steady-stage.sh runs the SDK's own
+# ./scripts/steady/install at the pins of its scripts/steady/manifest.json, outside the forge's git rules, which refuse the
+# clone the install makes), and the SDK's ./scripts/run-steady verifies it (source sha256, Deno archive and binary) before
+# every start; nothing is fetched at run time. A bundle without it is refused; the conformance machine's clone installs it.
+case $SDK in
+  "${TP_INSTRUMENTS:-/opt/busbar-conformance}/openai-python/src")
+    [ -d "$SDK/scripts/steady/.cache" ] || tp_die "Steady is not staged in the openai-python bundle (busbar-release ci/instruments/steady-stage.sh)";;
+  *) ( cd "$SDK" && ./scripts/steady/install ) > "$CONFORMANCE_OUT/steady-install.log" 2>&1 || tp_die "the SDK's Steady did not install (log $CONFORMANCE_OUT/steady-install.log)";;
+esac
 DATA=$TP_PORT_BASE; ADMIN=$((TP_PORT_BASE + 1)); PROXY=$((TP_PORT_BASE + 10)); PEER=$((TP_PORT_BASE + 11)); MOCK=$((TP_PORT_BASE + 12))
 
 # the judge file must be the audited bytes

@@ -187,8 +187,10 @@ impl Open for Decisions {
             d.item(tag::D_ROUTE_CALLER, &caller_body(*id));
             // The route's record: every route states it, so none can be mounted unadmitted.
             d.item(crate::route_record::D_ROUTE_ADMISSION, &DECISION.item(*id));
-            // Render route refusals in the dialect's envelope; authentication refusals delegate
-            // to core so every unverified caller receives its canonical answer.
+            // Every refusal on the route is rendered in its dialect's error envelope, core's 401 to
+            // an unverified caller included (D311; TypeSafe OpenAPI 0.2.0: `authentication_error`).
+            // Core keeps the status, the challenge and the words, so every unverified caller of the
+            // route still receives one identical answer.
             d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(*id));
         }
         // The model listing, at TypeSafe's `GET /v1/models` and at this plane's own prefix, answered by
@@ -653,7 +655,8 @@ impl Plane for Decisions {
         }
     }
 
-    /// RENDER_REFUSAL: authentication stays core's; other refusals use the route's dialect.
+    /// RENDER_REFUSAL: a core decision, its 401 to an unverified caller included (D311), in the
+    /// client's dialect, derived from the route's path.
     /// RENDER_CATALOG: the model listing, in the jev dialect's `ModelMetadataList` shape.
     fn render(
         &self,
@@ -670,11 +673,6 @@ impl Plane for Decisions {
             return Err(Fail::unsupported());
         }
         let (status, text) = refusal_of(arg.get())?;
-        if status == 401 {
-            // Core owns the unverified answer's bytes and WWW-Authenticate challenge. Declining
-            // rendering retains that answer instead of replacing it with a vendor envelope.
-            return Err(Fail::unsupported());
-        }
         let dialect = driven::dialect_at(req.path.get()).unwrap_or(crate::dialect::UNROUTED);
         respond_local(out, dialect, status, text)
     }

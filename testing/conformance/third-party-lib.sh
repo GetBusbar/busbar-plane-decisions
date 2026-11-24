@@ -10,7 +10,7 @@
 #                      TP_HOME          staged judges (default /srv/eb/conformance/judges)
 #                      TP_PORT_BASE     first of the loopback ports one launcher uses (default 18480)
 # The mounted release binary runs on its release glibc base, on the host network.
-# Secrets (admin token, signing key, caller key) are made here, kept in mode-600 files, never printed.
+# Secrets (admin token, caller key) are made here, kept in mode-600 files, never printed; the signing key goes to the engine through its environment only.
 set -euo pipefail
 
 TP_HOME="${TP_HOME:-/srv/eb/conformance/judges}"
@@ -56,6 +56,15 @@ tp_source() { # tp_source <bundle> <dir> <url> <commit>: the pinned source dir o
   tp_stage_git "$2" "$3" "$4" >&2 && printf '%s\n' "$2"
 }
 
+tp_uv() { # tp_uv [<bundle>]: the pinned uv on PATH and its cache in the job's temporary directory (never the evidence directory, which is uploaded). The CI job's staged
+  # bundle (busbar-release ci/instruments.tsv row of the suite: $TP_INSTRUMENTS/<bundle>/uv/bin, ci/instruments/uv-stage.sh)
+  # is the one source; a uv already on PATH is used only when the suite names no bundle. Nothing is read from the machine.
+  local u="${TP_INSTRUMENTS:-/opt/busbar-conformance}/${1:-}/uv/bin"
+  if [ -n "${1:-}" ] && [ -x "$u/uv" ]; then PATH="$u:$PATH"
+  elif [ -n "${1:-}" ] || ! command -v uv > /dev/null; then tp_die "uv is not staged (${1:-no bundle} $u): the instrument row of the suite stages it (busbar-release ci/instruments/uv-stage.sh)"; fi
+  export PATH UV_CACHE_DIR="${UV_CACHE_DIR:-${TMPDIR:-/tmp}/busbar-third-party-uv-cache}"
+}
+
 tp_wait_http() { # tp_wait_http <url> <seconds>: any HTTP status counts as up
   local deadline=$((SECONDS + $2)) code
   while (( SECONDS < deadline )); do
@@ -67,20 +76,44 @@ tp_wait_http() { # tp_wait_http <url> <seconds>: any HTTP status counts as up
 }
 
 tp_engine() { # tp_engine <name> <data port> <admin port> <providers.yaml text> <settings blocks text> [-e VAR=value ...]
+  # Booted as busbar-release's product subject boots (crates/busbar-release-conformance/src/product/subject.rs,
+  # SIGNING-KEY-ENV): BUSBAR_BIN is core alone, which links no store, no secret source and no admin-tokens, so the
+  # packs the job hands over (BUSBAR_CONFORMANCE_SELF_PACK and each BUSBAR_CONFORMANCE_PACK_<REPO> of
+  # testing/conformance/plugins) go into the engine's plugins dir, each pinned in plugins.fetch by its sha256. With the
+  # harness build at hand (BUSBAR_TEST_HARNESS_BIN, its first-party key in the environment) the harness-signed packs are
+  # admitted by it; without it they are unsigned (allow_unsigned). The signing key reaches the engine through its
+  # environment only (BUSBAR_CONFORMANCE_SIGNING_KEY, `{ env: .. }`, served by busbar-secret-env), never a file.
   local name=$1 data=$2 admin=$3 providers=$4 blocks=$5; shift 5
-  local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data"
+  local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data" bin="$BUSBAR_BIN" plugins="" rows="" v p f
   mkdir -p "$w"
   while [ $# -gt 0 ]; do envs+=(-e "$2"); shift 2; done
-  (
-    umask 077
-    # mktemp requests mode 0600 even with a default ACL. The CI artifact scrub matches *.key.
-    signing_key_tmp=$(mktemp --suffix=.key -- "$w/.signing-key.XXXXXX") || tp_die "could not create a private signing key file"
-    trap 'rm -f -- "$signing_key_tmp"' EXIT
-    docker run --rm --entrypoint /busbar -u "$(id -u):$(id -g)" -v "$BUSBAR_BIN:/busbar:ro" "$TP_ENGINE_IMAGE" \
-      --generate-signing-key > "$signing_key_tmp" 2> /dev/null || tp_die "could not generate a signing key"
-    [ -s "$signing_key_tmp" ] || tp_die "the binary generated no signing key"
-    mv -fT -- "$signing_key_tmp" "$w/signing.key" || tp_die "could not install the signing key"
-  ) || return 1
+  for v in $(env | sed -n 's/^\(BUSBAR_CONFORMANCE_SELF_PACK\|BUSBAR_CONFORMANCE_PACK_[A-Z0-9_]*\)=.\+$/\1/p' | sort -u); do
+    p=${!v}; f=$(basename "$p")
+    mkdir -p "$w/plugins"; cp "$p" "$w/plugins/$f" || tp_die "the pack $p could not be copied"
+    rows="$rows    - { url: \"http://127.0.0.1/$f\", sha256: \"$(sha256sum "$w/plugins/$f" | cut -d' ' -f1)\" }
+"
+  done
+  if [ -n "$rows" ]; then
+    plugins="plugins:
+  enabled: true
+  dir: \"/work/plugins\"
+"
+    if [ -n "${BUSBAR_TEST_HARNESS_BIN:-}" ]; then
+      bin=$BUSBAR_TEST_HARNESS_BIN
+      [ -z "${BUSBAR_TEST_HARNESS_FIRST_PARTY_KEY:-}" ] || envs+=(-e BUSBAR_TEST_HARNESS_FIRST_PARTY_KEY)
+    else
+      plugins="$plugins  trust:
+    allow_unsigned: true
+"
+    fi
+    plugins="$plugins  fetch:
+$rows"
+  fi
+  echo "$bin" > "$w/subject-binary"
+  BUSBAR_CONFORMANCE_SIGNING_KEY=$(docker run --rm --entrypoint /busbar -u "$(id -u):$(id -g)" -v "$bin:/busbar:ro" "$TP_ENGINE_IMAGE" --generate-signing-key 2> /dev/null | tr -d '\r\n')
+  [ -n "$BUSBAR_CONFORMANCE_SIGNING_KEY" ] || tp_die "the binary generated no signing key"
+  export BUSBAR_CONFORMANCE_SIGNING_KEY
+  envs+=(-e BUSBAR_CONFORMANCE_SIGNING_KEY)
   TP_ADMIN_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
   ( umask 077; printf '%s' "$TP_ADMIN_TOKEN" > "$w/operator-token" )
   asha=$(printf '%s' "$TP_ADMIN_TOKEN" | sha256sum | cut -c1-64)
@@ -92,20 +125,20 @@ listen: "127.0.0.1:$data"
 listen_insecure_transport: { accept: [plaintext], reason: "loopback conformance run" }
 admin_listen: "127.0.0.1:$admin"
 admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback conformance run" }
-store: { module: memory }
+${plugins}store: { module: memory }
 public_url: "http://127.0.0.1:$data"
 identity-providers:
   admin-tokens: { module: admin-tokens, settings: { sha256: "$asha" } }
 auth:
   chain: [keys]
-  signing_key: { file: "/work/signing.key" }
+  signing_key: { env: BUSBAR_CONFORMANCE_SIGNING_KEY }
   admin_auth: [admin-tokens]
 groups:
   conformance:
     limits: [{ requests: 100000, per: day }]
 $blocks
 EOF
-  local run=(docker run --entrypoint /busbar -u "$(id -u):$(id -g)" --network host -v "$BUSBAR_BIN:/busbar:ro" -v "$w:/work" -w /work
+  local run=(docker run --entrypoint /busbar -u "$(id -u):$(id -g)" --network host -v "$bin:/busbar:ro" -v "$w:/work" -w /work
     -e BUSBAR_CONFIG=/work/config.yaml "${envs[@]}")
   "${run[@]}" --rm "$TP_ENGINE_IMAGE" --version > "$w/version.txt" 2>&1 || true
   # no --validate: it does not open the secret instances a provider key needs; a refused config shows at boot
