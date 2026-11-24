@@ -722,6 +722,25 @@ mod count_tests {
     }
 
     #[test]
+    fn decimal_lexemes_follow_json_number_grammar() {
+        for (text, expected) in [
+            ("0.0", 0),
+            ("0e+2", 0),
+            ("1E+2", 100_000_000),
+            ("1e-2", 10_000),
+            ("10.25e+1", 102_500_000),
+        ] {
+            assert_eq!(micros(text), Some(expected), "{text}");
+        }
+        for text in [
+            "00", "01", "00.5", "01e2", "1.", "0.", "1.e2", ".5", "1e", "1e+", "1e-", "1e++2",
+            "1e+-2", "1e--2", "1e-+2", "1e2e3", "1.2.3", "-0",
+        ] {
+            assert_eq!(micros(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn a_count_of_one_is_one_whole_unit() {
         assert_eq!(Count::ONE.micros(), 1_000_000);
     }
