@@ -31,5 +31,5 @@
     {"id": "probabilities", "on": "answer", "at": {"gemini-decisions": "/body/answers/q000/probabilities", "classify": "/body/probabilities"}, "value": {"gemini-decisions": {"c000": 0.2, "c001": 0.8}, "classify": {"easy": 0.2, "hard": 0.8}}}
   ],
   "set": {"gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]},
-  "units": {"input_tokens": 40, "output_tokens": 0}
+  "units": {"input_tokens": 40}
 }
