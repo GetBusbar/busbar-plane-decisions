@@ -37,5 +37,6 @@ busbar-plugin-test = { workspace = true }
 # this lock through the test host) and the published OpenAPI document read on the fleet's JSON seam.
 ring = { workspace = true }
 sonic-rs = { workspace = true }
-# Tokenize Rust source for the layering guard.
+# Parse Rust scopes and preserve source token spelling for the layering guard.
 proc-macro2 = { workspace = true }
+syn = { workspace = true }

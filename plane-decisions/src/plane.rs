@@ -773,12 +773,16 @@ impl Decisions {
     fn finish(&self, h: &Host, s: &mut Session, cut: bool, out: &mut Out<'_>) -> Result<(), Fail> {
         let mut unreadable = None;
         let counts = if cut {
+            unreadable = s
+                .reading
+                .cut_refused(s.status)
+                .map(|pointer| (pointer, true));
             s.reading.cut(s.status)
         } else {
             match s.reading.counts(s.status) {
                 Ok(counts) => counts,
                 Err(UnreadableUsage(pointer)) => {
-                    unreadable = Some(pointer);
+                    unreadable = Some((pointer, s.reading.refused_count()));
                     s.reading.floored(s.status)
                 }
             }
@@ -827,8 +831,8 @@ impl Decisions {
             };
             out.put_pod_tail(tag::USAGE, &usage, class.as_bytes())?;
         }
-        if let Some(pointer) = unreadable {
-            self.unreadable_count(h, s, pointer, out)?;
+        if let Some((pointer, refused)) = unreadable {
+            self.unreadable_count(h, s, pointer, refused, out)?;
         }
         Ok(())
     }
@@ -840,9 +844,9 @@ impl Decisions {
         h: &Host,
         s: &Session,
         pointer: &'static str,
+        refused: bool,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        let refused = s.reading.success(s.status) && s.reading.refused_count();
         let consequence = if s.reading.native() {
             "unknown or inconsistent native token usage remains unknown; no floor is substituted"
         } else if refused {

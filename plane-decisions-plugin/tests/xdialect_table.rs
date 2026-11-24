@@ -239,6 +239,32 @@ fn check_caller_request(
             }
         }
     }
+    if caller == "openai-decisions" {
+        for (index, question) in body["questions"]
+            .as_array()
+            .expect("the OpenAI request schema requires a question array")
+            .iter()
+            .enumerate()
+        {
+            if question["type"].as_str() != Some("choice") {
+                continue;
+            }
+            let mut values = BTreeSet::new();
+            for choice in question["choices"]
+                .as_array()
+                .expect("the OpenAI choice schema requires a choice array")
+                .iter()
+            {
+                let value = &choice["value"];
+                // The schema allows strings and booleans. Keep their types in the key.
+                if !values.insert((value.as_str(), value.as_bool())) {
+                    return Err(format!(
+                        "duplicate OpenAI choice value {value:?} in questions[{index}]"
+                    ));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -305,6 +331,63 @@ fn openai_question_instruction_arrays_require_documented_content_parts() {
                 "{case} accepted invalid instructions: {whole:?}"
             );
         }
+    }
+}
+
+#[test]
+fn openai_message_json_parts_require_objects() {
+    let table = table();
+    let mut whole = table.cases["openai-image"].caller["openai-decisions"]["whole"].clone();
+    whole["body"]["input"] = sonic_rs::json!([{
+        "type": "message",
+        "role": "user",
+        "content": [
+            {"type": "input_text", "text": "Read this", "prompt_cache_breakpoint": {"mode": "explicit"}},
+            {"type": "input_json", "data": {"nested": [true, null]}}
+        ]
+    }]);
+    check_caller_request(&table, "openai-decisions", "decide", &whole)
+        .expect("a JSON object and a text part with a cache breakpoint conform");
+
+    for valid in [
+        sonic_rs::json!([{"nested": false}, {"nested": null}]),
+        sonic_rs::json!([]),
+    ] {
+        whole["body"]["input"][0]["content"][1]["data"] = valid;
+        check_caller_request(&table, "openai-decisions", "decide", &whole)
+            .expect("an array of objects conforms");
+    }
+    for invalid in [
+        sonic_rs::json!("plain text"),
+        sonic_rs::json!([123]),
+        sonic_rs::json!([{}, false]),
+    ] {
+        whole["body"]["input"][0]["content"][1]["data"] = invalid;
+        assert!(
+            check_caller_request(&table, "openai-decisions", "decide", &whole).is_err(),
+            "the message accepted invalid JSON data: {whole:?}"
+        );
+    }
+}
+
+#[test]
+fn openai_choices_require_distinct_typed_values() {
+    let table = table();
+    let mut whole = table.cases["openai-choice"].caller["openai-decisions"]["whole"].clone();
+    whole["body"]["questions"][0]["choices"] = sonic_rs::json!([
+        {"value": "true", "description": "Spelled true"},
+        {"value": true, "description": "Boolean true"},
+        {"value": "false", "description": "Spelled false"},
+        {"value": false, "description": "Boolean false"}
+    ]);
+    check_caller_request(&table, "openai-decisions", "decide", &whole)
+        .expect("strings and booleans with the same spelling are distinct");
+
+    for duplicate in [sonic_rs::json!("true"), sonic_rs::json!(true)] {
+        whole["body"]["questions"][0]["choices"][3]["value"] = duplicate;
+        let error = check_caller_request(&table, "openai-decisions", "decide", &whole)
+            .expect_err("the same typed value is invalid even when descriptions differ");
+        assert!(error.contains("duplicate OpenAI choice value"), "{error}");
     }
 }
 
@@ -906,9 +989,22 @@ fn the_plane_declines_exactly_the_refused_rows() {
             params: &[],
             admission: &[],
         };
-        let mut declined = false;
+        let mut verdicts = Vec::new();
+        let mut outbound = 0;
         if let Err(error) = port.upstream(&mut session, &target, &mut |out| match out {
-            PlaneOut::Attempt { verdict, .. } => declined |= verdict == p::ATT_DECLINE,
+            PlaneOut::Attempt { verdict, .. } => verdicts.push(verdict),
+            PlaneOut::Header(..)
+            | PlaneOut::UpCarrier { .. }
+            | PlaneOut::UpProtocol(_)
+            | PlaneOut::UpMethod(_)
+            | PlaneOut::UpPath(_)
+            | PlaneOut::UpScope(_)
+            | PlaneOut::UpBody(_)
+            | PlaneOut::UpMsg { .. }
+            | PlaneOut::UpEnd
+            | PlaneOut::UpCut
+            | PlaneOut::UpNew { .. }
+            | PlaneOut::ExMsg { .. } => outbound += 1,
             PlaneOut::Usage { .. } => billed = true,
             _ => {}
         }) {
@@ -918,13 +1014,19 @@ fn the_plane_declines_exactly_the_refused_rows() {
             ));
         }
         let refused = matches!(cell.expect, Expect::Refused(_));
-        if declined != refused {
+        let expected_verdicts: &[u32] = if refused { &[p::ATT_DECLINE] } else { &[] };
+        if verdicts.as_slice() != expected_verdicts {
             faults.push(format!(
-                "cells.tsv:{} ({}): the table says {}, the plane {} the member",
+                "cells.tsv:{} ({}): expected attempt verdicts {expected_verdicts:?}, got {verdicts:?}",
                 cell.line,
                 cell.label(),
-                if refused { "refused" } else { "served" },
-                if declined { "declined" } else { "dialled" }
+            ));
+        }
+        if refused && outbound > 0 {
+            faults.push(format!(
+                "cells.tsv:{} ({}): a refused attempt emitted {outbound} outbound request records",
+                cell.line,
+                cell.label(),
             ));
         }
         // A refused row, its members exhausted, is answered the row's 400 in the caller's own

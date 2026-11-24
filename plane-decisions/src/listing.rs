@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use busbar_plugin_abi::plane::tag;
 use busbar_plugin_abi::records::{Full, Writer};
 
-use crate::doc;
+use crate::{doc, spans};
 
 /// The listing routes, `(route id, path)`: this plane's own prefix, and TypeSafe's path.
 pub(crate) const ROUTES: [(u32, &str); 2] = [(5, "/busbar/decisions/v1/models"), (6, "/v1/models")];
@@ -29,8 +29,7 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    fn new(catalog: Option<&'a [u8]>, name: &str) -> Self {
-        let entry = catalog.and_then(|catalog| doc::member(catalog, name));
+    fn new(name: &str, entry: Option<&'a [u8]>) -> Self {
         let mut head = Vec::new();
         head.extend_from_slice(br#"{"name":"#);
         doc::push_string(&mut head, name.bytes());
@@ -65,13 +64,23 @@ pub(crate) fn write_body(
     settings: &[u8],
     names: &[&str],
 ) -> Result<(), Full> {
-    let catalog = doc::member(settings, "catalog");
-    let mut models = BTreeMap::new();
-    for &name in names {
-        models
-            .entry(name)
-            .or_insert_with(|| Model::new(catalog, name));
+    let mut granted: BTreeMap<&str, Option<&[u8]>> =
+        names.iter().map(|&name| (name, None)).collect();
+    if !granted.is_empty() {
+        if let Some(catalog) = doc::member(settings, "catalog") {
+            let _ = spans::scan(catalog, 0, |field| {
+                if let Some(name) = doc::text(field.raw_key) {
+                    if let Some(entry) = granted.get_mut(name.as_ref()) {
+                        *entry = catalog.get(field.value_start..field.value_end);
+                    }
+                }
+            });
+        }
     }
+    let models: BTreeMap<_, _> = granted
+        .into_iter()
+        .map(|(name, entry)| (name, Model::new(name, entry)))
+        .collect();
     let mut parts: Vec<&[u8]> = vec![br#"{"models":["#];
     for (i, name) in names.iter().enumerate() {
         if i != 0 {

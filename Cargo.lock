@@ -365,6 +365,7 @@ dependencies = [
  "proc-macro2",
  "ring",
  "sonic-rs",
+ "syn 2.0.117",
 ]
 
 [[package]]

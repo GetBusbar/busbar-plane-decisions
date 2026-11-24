@@ -25,7 +25,7 @@ use busbar_plugin_abi::{
 use busbar_plugin_test::spec::{Case, Expect, Table};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
-use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
+use sonic_rs::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value};
 
 /// The plane's caller routes, as the table names them (the same rows as `xdialect_table.rs`).
 const CALLERS: &[(&str, u32, &str, &str)] = &[
@@ -96,11 +96,12 @@ fn drive(caller: &str, upstream: &str, case: &Case) -> Vec<String> {
         caller,
         upstream,
     );
+    // The pair-table runner defaults a missing or unreadable status to 200.
     let status = answer
         .get("status")
         .and_then(JsonValueTrait::as_u64)
-        .and_then(|s| u32::try_from(s).ok())
-        .expect("a served row scripts the far end's status");
+        .and_then(|s| u16::try_from(s).ok())
+        .unwrap_or(200);
     let answer_body = answer
         .get("body")
         .map(|b| sonic_rs::to_vec(b).expect("an answer serializes"))
@@ -160,7 +161,7 @@ fn drive(caller: &str, upstream: &str, case: &Case) -> Vec<String> {
     head.put_pod(
         tag::H_STATUS,
         &U32Rec {
-            value: status,
+            value: u32::from(status),
             _r: 0,
         },
     )
@@ -221,6 +222,36 @@ fn take(down: &mut Vec<String>, out: PlaneOut<'_>) {
             field(resource.as_bytes())
         )),
         _ => {}
+    }
+}
+
+#[test]
+fn goldens_default_missing_or_unreadable_status_to_200() {
+    let table = Table::load(&dir()).unwrap_or_else(|why| panic!("the table is refused:\n{why}"));
+    let dialect = "openai-decisions";
+    let case = &table.cases["openai-predicate"];
+    let explicit = drive(dialect, dialect, case);
+    for status in [
+        None,
+        Some(sonic_rs::json!("400")),
+        Some(sonic_rs::json!(65_536)),
+    ] {
+        let mut case = case.clone();
+        let spelling = case
+            .upstream
+            .get_mut(dialect)
+            .expect("the case scripts OpenAI");
+        let answer = spelling["whole"]["answer"]
+            .as_object_mut()
+            .expect("the scripted answer is an object");
+        if let Some(status) = status {
+            answer.insert("status", status);
+        } else {
+            answer
+                .remove(&"status")
+                .expect("the pinned fixture spells HTTP 200");
+        }
+        assert_eq!(drive(dialect, dialect, &case), explicit);
     }
 }
 

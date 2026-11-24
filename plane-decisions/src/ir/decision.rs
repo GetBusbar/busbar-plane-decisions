@@ -1,8 +1,8 @@
 //! The plane's decision IR: a typed-question request (its input, its media, its ordered questions,
 //! each a predicate, a choice or a score with its options) that a dialect's reader states and a
 //! dialect's writer renders. Nothing is copied out of the caller's document: the IR borrows the
-//! bytes it was read from, and its questions and options are read as they are reached by the
-//! reader that stated them. JSON syntax, escaping and spans use the plane's codec seam.
+//! bytes it was read from. The request retains bounded question descriptors; options borrow their
+//! original arrays. JSON syntax, escaping and spans use the plane's codec seam.
 
 use super::request;
 use crate::{doc, driven, spans};
@@ -61,45 +61,30 @@ pub(crate) struct Request<'a> {
     /// The caller's audio and videos, where the request has them.
     pub(crate) audio: Option<&'a [u8]>,
     pub(crate) videos: Option<&'a [u8]>,
-    /// The questions: an array judged when the request was read.
-    questions: &'a [u8],
-    /// How many questions it holds.
-    count: usize,
-    /// The reader that judged the array, stating each question as it is reached.
-    question: for<'b> fn(&'b [u8]) -> Result<Question<'b>>,
+    /// Validated questions, carrying spans into the caller's document.
+    questions: Vec<Question<'a>>,
 }
 
 impl<'a> Request<'a> {
-    /// The request a dialect's reader judged: `questions` holds `count` questions, each stated by
-    /// `question`.
-    pub(crate) const fn new(
+    pub(crate) fn new(
         input: &'a [u8],
         (audio, videos): (Option<&'a [u8]>, Option<&'a [u8]>),
-        questions: &'a [u8],
-        count: usize,
-        question: for<'b> fn(&'b [u8]) -> Result<Question<'b>>,
+        questions: Vec<Question<'a>>,
     ) -> Self {
         Self {
             input,
             audio,
             videos,
             questions,
-            count,
-            question,
         }
     }
 
-    /// How many questions the request asks.
-    pub(crate) const fn question_count(&self) -> usize {
-        self.count
+    pub(crate) fn question_count(&self) -> usize {
+        self.questions.len()
     }
 
-    /// The questions, in order, each read from the array as it is reached.
-    pub(crate) fn questions(&self) -> impl Iterator<Item = Result<Question<'a>>> {
-        doc::Elems::new(self.questions)
-            .into_iter()
-            .flatten()
-            .map(self.question)
+    pub(crate) fn questions(&self) -> impl Iterator<Item = &Question<'a>> {
+        self.questions.iter()
     }
 }
 

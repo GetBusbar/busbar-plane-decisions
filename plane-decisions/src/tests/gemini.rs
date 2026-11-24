@@ -526,6 +526,20 @@ fn media_cardinality_limits_are_enforced_at_the_boundary() {
 }
 
 #[test]
+fn a_supplied_usage_section_is_an_object() {
+    let answers = r#"{"q000":{"type":"noul","noul":0.8,"confidence":0.6}}"#;
+    let without = format!(r#"{{"answers":{answers}}}"#);
+    assert!(normalized(PREDICATE, without.as_bytes()).is_ok());
+    for invalid in ["null", r#""unknown""#, "[]", "0"] {
+        let body = format!(r#"{{"answers":{answers},"usage":{invalid}}}"#);
+        assert!(matches!(
+            normalized(PREDICATE, body.as_bytes()),
+            Err("invalid provider usage object")
+        ));
+    }
+}
+
+#[test]
 fn modality_metadata_is_validated_without_duplicating_token_billing() {
     let answer = String::from_utf8(ANSWER.to_vec()).unwrap().replace(
         r#""total_input_tokens":31"#,

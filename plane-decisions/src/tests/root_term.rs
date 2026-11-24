@@ -90,8 +90,8 @@ fn the_walk_kind_is_the_root_term() {
 }
 
 /// CF8-DECISIONS-AUTHSHAPE: every route asks core to render each of its refusals through the plane
-/// (D_REFUSAL_ENVELOPE, `RouteHeaderRec` with no tail), so an unverified caller is told core's 401
-/// in the route's dialect envelope.
+/// (D_REFUSAL_ENVELOPE, `RouteHeaderRec` with no tail). The plane declines rendering for
+/// authentication failures so core's original 401 and challenge reach the caller.
 #[test]
 fn every_route_states_its_refusal_envelope() {
     let items = described_items();

@@ -17,10 +17,10 @@ nanojev	decide	request	xdialect/busbar-decisions.schema.json	e3fe71ddc862b43ba47
 nanojev	decide	answer	xdialect/nanojev.schema.json	4911f567b2d81c5e6a16e75a2c93fa0a96d370e5e5374d7ab04584d325a1886e	schema	#/$defs/Answer
 nanojev	decide	answer	xdialect/nanojev.schema.json	4911f567b2d81c5e6a16e75a2c93fa0a96d370e5e5374d7ab04584d325a1886e	schema	#/$defs/Error
 nanojev	decide	error	xdialect/nanojev.schema.json	4911f567b2d81c5e6a16e75a2c93fa0a96d370e5e5374d7ab04584d325a1886e	schema	#/$defs/Error
-openai-decisions	decide	request	xdialect/openai-decisions.schema.json	9588f1e1416a1114897a92ade2877f17e68a26e03f33d1763c27b4f2233d8c4c	schema	#/$defs/DecisionRequest
-openai-decisions	decide	answer	xdialect/openai-decisions.schema.json	9588f1e1416a1114897a92ade2877f17e68a26e03f33d1763c27b4f2233d8c4c	schema	#/$defs/Decision
-openai-decisions	decide	answer	xdialect/openai-decisions.schema.json	9588f1e1416a1114897a92ade2877f17e68a26e03f33d1763c27b4f2233d8c4c	schema	#/$defs/ErrorResponse
-openai-decisions	decide	error	xdialect/openai-decisions.schema.json	9588f1e1416a1114897a92ade2877f17e68a26e03f33d1763c27b4f2233d8c4c	schema	#/$defs/ErrorResponse
+openai-decisions	decide	request	xdialect/openai-decisions.schema.json	375380f28fc383ac3362ebf541d6e433a33d4c6d7edaaeb485eb2aeba8da2322	schema	#/$defs/DecisionRequest
+openai-decisions	decide	answer	xdialect/openai-decisions.schema.json	375380f28fc383ac3362ebf541d6e433a33d4c6d7edaaeb485eb2aeba8da2322	schema	#/$defs/Decision
+openai-decisions	decide	answer	xdialect/openai-decisions.schema.json	375380f28fc383ac3362ebf541d6e433a33d4c6d7edaaeb485eb2aeba8da2322	schema	#/$defs/ErrorResponse
+openai-decisions	decide	error	xdialect/openai-decisions.schema.json	375380f28fc383ac3362ebf541d6e433a33d4c6d7edaaeb485eb2aeba8da2322	schema	#/$defs/ErrorResponse
 gemini-decisions	decide	request	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Request
 gemini-decisions	decide	answer	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Answer
 gemini-decisions	decide	answer	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Error
@@ -34,8 +34,8 @@ jev	classify	request	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b
 jev	classify	answer	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/SystemOneResponse
 nanojev	classify	request	xdialect/nanojev.schema.json	4911f567b2d81c5e6a16e75a2c93fa0a96d370e5e5374d7ab04584d325a1886e	schema	#/$defs/Request
 nanojev	classify	answer	xdialect/nanojev.schema.json	4911f567b2d81c5e6a16e75a2c93fa0a96d370e5e5374d7ab04584d325a1886e	schema	#/$defs/Answer
-openai-decisions	classify	request	xdialect/openai-decisions.schema.json	9588f1e1416a1114897a92ade2877f17e68a26e03f33d1763c27b4f2233d8c4c	schema	#/$defs/DecisionRequest
-openai-decisions	classify	answer	xdialect/openai-decisions.schema.json	9588f1e1416a1114897a92ade2877f17e68a26e03f33d1763c27b4f2233d8c4c	schema	#/$defs/Decision
+openai-decisions	classify	request	xdialect/openai-decisions.schema.json	375380f28fc383ac3362ebf541d6e433a33d4c6d7edaaeb485eb2aeba8da2322	schema	#/$defs/DecisionRequest
+openai-decisions	classify	answer	xdialect/openai-decisions.schema.json	375380f28fc383ac3362ebf541d6e433a33d4c6d7edaaeb485eb2aeba8da2322	schema	#/$defs/Decision
 gemini-decisions	classify	request	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Request
 gemini-decisions	classify	answer	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Answer
 gemini-decisions	classify	answer	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Error

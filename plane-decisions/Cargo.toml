@@ -27,10 +27,9 @@ base64 = { workspace = true }
 percent-encoding = { workspace = true }
 # The ONE busbar crate a plugin names (IF §15.1); default features only (the host side is core's).
 busbar-plugin-abi = { workspace = true }
-# The object notation the jev dialect speaks, on the fleet's JSON seam (SERDE-JSON-EXIT: no serde_json in
-# plugin code). Byte-identity passthrough of the body is the norm; this crate reads ONLY the handful of
-# declared members (never `state`/`answers`) to build facts. Only a hook rewrite materializes the document,
-# after its syntax and depth are checked. Opaque numbers stay exact.
+# JSON syntax and spans use the fleet's sonic-rs seam. Native relays preserve bodies;
+# hook rewrites, classification and Gemini translation read or render the fields they need.
+# Native opaque numbers retain their original spelling.
 sonic-rs = { workspace = true }
 # The classification request's typed shape.
 serde = { workspace = true }

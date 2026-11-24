@@ -10,6 +10,8 @@
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `prompt_cache_options: optional object { mode, ttl }  or null`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `safety_identifier: optional string or null`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `choices: array of object { value, description }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "Each choice must be unique."},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "Choice values are typed: a string and a boolean with the same text are distinct."},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `levels: array of object { label, description }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputText object { text, type, prompt_cache_breakpoint }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputImage object { image_url, type, detail, prompt_cache_breakpoint }`"},
@@ -57,8 +59,12 @@
         {"type": "object", "required": ["image_url", "type"], "additionalProperties": false,
          "properties": {"image_url": {"type": "string", "pattern": "^(data:|https?://)"}, "type": {"const": "input_image"},
                         "detail": {"enum": ["low", "high", "auto", "original", null]}, "prompt_cache_breakpoint": {"type": ["object", "null"]}}},
-        {"type": "object", "required": ["data", "type"], "properties": {"type": {"const": "input_json"}}}
+        {"type": "object", "required": ["data", "type"],
+         "properties": {"type": {"const": "input_json"}, "data": {"$ref": "#/$defs/InputJsonData"}}}
       ]
+    },
+    "InputJsonData": {
+      "anyOf": [{"type": "object"}, {"type": "array", "items": {"type": "object"}}]
     },
     "Instructions": {
       "anyOf": [
@@ -74,8 +80,7 @@
          "properties": {"image_url": {"type": "string", "pattern": "^(data:|https?://)", "maxLength": 1073741824},
                         "type": {"const": "input_image"}, "detail": {"enum": ["low", "high", "auto", "original", null]}}},
         {"type": "object", "required": ["data", "type"], "additionalProperties": false,
-         "properties": {"type": {"const": "input_json"},
-                        "data": {"anyOf": [{"type": "object"}, {"type": "array", "items": {"type": "object"}}]}}}
+         "properties": {"type": {"const": "input_json"}, "data": {"$ref": "#/$defs/InputJsonData"}}}
       ]
     },
     "Question": {

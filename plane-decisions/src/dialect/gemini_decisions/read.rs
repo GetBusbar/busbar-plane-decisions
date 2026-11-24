@@ -33,6 +33,9 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
 }
 
 fn validate_modality_usage(usage: &[u8]) -> Result<()> {
+    if usage.first() != Some(&b'{') {
+        return Err("invalid provider usage object");
+    }
     for modalities in [
         "input_tokens_by_modality",
         "cached_tokens_by_modality",

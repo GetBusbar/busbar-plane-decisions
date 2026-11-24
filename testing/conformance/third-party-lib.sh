@@ -135,8 +135,10 @@ tp_verdict() { # tp_verdict <pass|fail|not-run> <armed true|false> <reason, no q
   printf '{"suite":"%s","status":"%s","armed":%s,"reason":"%s"}\n' "$TP_SUITE" "$1" "$2" "$3" > "$CONFORMANCE_OUT/verdict.json"
 }
 
-tp_result() { # tp_result <leg> <passed> <failed> <total> <log>: one line per leg, to stdout and result.tsv
-  printf 'JUDGE\t%s\t%s\tpassed=%s\tfailed=%s\ttotal=%s\tlog=%s\n' "$TP_SUITE" "$1" "$2" "$3" "$4" "$5" | tee -a "$CONFORMANCE_OUT/result.tsv"
+tp_result() { # tp_result <leg> <passed> <failed> <total> <log> [note]: one line per leg, to stdout and result.tsv
+  local note=
+  if [ -n "${6:-}" ]; then note=$'\t'"note=$6"; fi
+  printf 'JUDGE\t%s\t%s\tpassed=%s\tfailed=%s\ttotal=%s\tlog=%s%s\n' "$TP_SUITE" "$1" "$2" "$3" "$4" "$5" "$note" | tee -a "$CONFORMANCE_OUT/result.tsv"
 }
 
 tp_pytest_count() { # tp_pytest_count <log>: "<passed> <failed> <skipped> <total> <errors>" of the first pytest summary line (deselected ids did not run: not in the total)

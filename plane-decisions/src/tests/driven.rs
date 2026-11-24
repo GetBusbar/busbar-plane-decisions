@@ -1918,48 +1918,84 @@ fn the_skipping_piece_reader_is_the_byte_reader() {
 /// far end is sent the routed model and every other byte as the caller sent it.
 #[test]
 fn body_walked_once() {
-    use crate::counts::{get, FIELD_JUDGEMENTS, VALIDITY_WALKS};
-    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
-    let fields: [(&[u8], &[u8]); 3] = [
-        (b"X-Trace", b"t-1"),
-        (b"Host", b"busbar.example"),
-        (b"accept-language", b"en"),
+    use crate::counts::{get, DIALECT_LOOKUPS, FIELD_JUDGEMENTS, VALIDITY_WALKS};
+    use busbar_plugin_abi::types::{Bytes, Pair, Str};
+    use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
+    use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
+
+    let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = harness.open_plane("single-walk", b"{}").unwrap();
+    let headers = [
+        Pair {
+            name: Str::new("X-Trace"),
+            value: Bytes::new(b"t-1"),
+        },
+        Pair {
+            name: Str::new("Host"),
+            value: Bytes::new(b"busbar.example"),
+        },
+        Pair {
+            name: Str::new("accept-language"),
+            value: Bytes::new(b"en"),
+        },
     ];
-    let (walks, judged) = (get(&VALIDITY_WALKS), get(&FIELD_JUDGEMENTS));
-    // What `request` does: the one read, and the caller's fields judged.
-    let (named, at) = read_model(body)
-        .expect("a readable body")
-        .expect("a named model");
-    assert_eq!(named, ModelRead::Text("m".into()));
-    let relayed = super::relayed_fields(fields.iter().copied());
-    // What `upstream` does, for each of two attempts.
-    for _ in 0..2 {
+    let req = PlaneIn {
+        route: 1,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path: "/v1/systemone",
+        query: "",
+        headers: &headers,
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
+    let (walks, judged, lookups) = (
+        get(&VALIDITY_WALKS),
+        get(&FIELD_JUDGEMENTS),
+        get(&DIALECT_LOOKUPS),
+    );
+    let mut session = port.request(&req, body, &mut |_| {}).unwrap();
+    for (attempt, model) in [(1, "up"), (2, "m")] {
+        let target = TargetIn {
+            attempt,
+            flags: 0,
+            dialect: "jev",
+            model,
+            base_path: "",
+            upstream: "https://fixture.invalid",
+            provider: "fixture",
+            params: &[],
+            admission: &[],
+        };
         let mut sent = Vec::new();
-        assert!(spliced_kept(body, Some((&named, at)), "up", &mut sent));
-        assert_eq!(
-            sent,
-            br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
-        );
-        assert_eq!(
-            relayed.iter().count(),
-            2,
-            "Host is the gateway's, not relayed"
-        );
+        let mut fields = Vec::new();
+        port.upstream(&mut session, &target, &mut |item| match item {
+            PlaneOut::UpBody(piece) => sent.extend_from_slice(piece),
+            PlaneOut::Header(name, _) => fields.push(name.to_ascii_lowercase()),
+            _ => {}
+        })
+        .unwrap();
+        if attempt == 1 {
+            assert_eq!(
+                sent,
+                br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
+            );
+        } else {
+            assert_eq!(sent, body);
+        }
+        assert!(fields.iter().any(|name| name == "x-trace"));
+        assert!(fields.iter().any(|name| name == "accept-language"));
+        assert!(!fields.iter().any(|name| name == "host"));
     }
-    // The same name passes through unchanged, still without a search.
-    let mut same = Vec::new();
-    assert!(!spliced_kept(body, Some((&named, at)), "m", &mut same));
-    assert!(same.is_empty());
-    assert_eq!(
-        get(&VALIDITY_WALKS) - walks,
-        1,
-        "the body is walked whole once, at request"
-    );
-    assert_eq!(
-        get(&FIELD_JUDGEMENTS) - judged,
-        fields.len(),
-        "each caller field is judged once"
-    );
+    port.end(session, &mut |_| {}).unwrap();
+    assert_eq!(get(&VALIDITY_WALKS) - walks, 1);
+    assert_eq!(get(&FIELD_JUDGEMENTS) - judged, headers.len());
+    assert_eq!(get(&DIALECT_LOOKUPS) - lookups, 0);
 }
 
 /// SINGLE-PATH SP-V1: a unit's entry is resolved once, from the route core matched. A request's
@@ -2038,5 +2074,31 @@ fn only_a_complete_initial_utf8_bom_precedes_measured_usage() {
                 Some(Source::Floor)
             );
         }
+    }
+}
+
+#[test]
+fn a_cut_diagnoses_only_a_measurement_already_refused() {
+    let mut reading = FarEndReading::default();
+    reading.piece(br#"{"usage":{"units":"bad","input_tokens":2},"other":"#);
+    assert_eq!(
+        reading.cut_refused(Some(200)),
+        Some(crate::codec::PTR_USAGE_UNITS)
+    );
+    assert!(reading.cut_refused(Some(503)).is_none());
+
+    let mut pending = FarEndReading::default();
+    pending.piece(br#"{"usage":{"units":"#);
+    assert!(pending.cut_refused(Some(200)).is_none());
+}
+
+#[test]
+fn legacy_negative_signed_zero_is_a_reported_zero() {
+    for number in ["-0", "-0.0", "-0e-12", "-0.000e+200"] {
+        let body = format!(r#"{{"usage":{{"units":{number}}}}}"#);
+        let mut reading = FarEndReading::default();
+        reading.piece(body.as_bytes());
+        let units = reading.counts(Some(200)).unwrap()[0].unwrap();
+        assert_eq!((units.source, units.amount), (Source::Reported, 0));
     }
 }

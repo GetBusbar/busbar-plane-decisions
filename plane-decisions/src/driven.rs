@@ -41,8 +41,8 @@ pub mod tail {
     /// durable string 1.5.x ledgers carry.
     pub const CLASS_DECISION: &str = "decision";
 
-    /// The request fee class: counted `1` on a unit whose far end answered a success, so a refused
-    /// or failed unit owes none.
+    /// The request fee class: one on a successful legacy decision. Native-token responses and
+    /// failed units do not incur this fee.
     pub const CLASS_REQUEST: &str = "request";
 
     /// The far end's input tokens, where its answer reports them (`/usage/input_tokens`).
@@ -109,7 +109,8 @@ pub fn chars_of(request: &[u8]) -> usize {
 
 /// The document a request-stage hook's rewrite names (the rewrite JSON, `{"messages": [...],
 /// "tools": [...]}`, as the kernel hands it): the last message whose `content` is a JSON object,
-/// or a string holding one, or a message with no `role` that is itself an object.
+/// or a string holding one. An object without either `content` or `role` supplies the document
+/// directly. A `content` field always identifies a wrapper, including on a roleless entry.
 fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
     if !valid(rewrite) {
         return None;

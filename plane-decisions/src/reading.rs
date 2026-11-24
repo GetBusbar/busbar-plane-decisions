@@ -540,16 +540,7 @@ impl FarEndReading {
         billed
     }
 
-    /// What an answer the far end did not finish bills (its last piece flagged `PIECE_CUT`: its
-    /// connection failed, or the send's deadline passed, after its head): only each count the far
-    /// end reported whole before the cut and did not supersede by repeating its member or its
-    /// usage parent, and nothing for a non-success.
-    #[must_use]
-    pub fn cut(&self, status: Option<u32>) -> Counts {
-        if !status.is_some_and(|s| (200..300).contains(&s)) {
-            return [None; 4];
-        }
-
+    fn cut_success(&self, status: Option<u32>) -> bool {
         // An unfinished spelling of null leaves any earlier error in effect.
         let error = match self.scalar_of {
             Some(Slot::Error) => match &self.scalar[..self.scalar_len] {
@@ -558,10 +549,25 @@ impl FarEndReading {
             },
             _ => self.error,
         };
-        if error == Some(true) {
+        status.is_some_and(|s| (200..300).contains(&s)) && error != Some(true)
+    }
+
+    /// Report only a measurement already known to be refused before transport stopped.
+    pub fn cut_refused(&self, status: Option<u32>) -> Option<&'static str> {
+        self.cut_success(status)
+            .then(|| self.refused_pointer(&self.members))
+            .flatten()
+    }
+
+    /// What an answer the far end did not finish bills (its last piece flagged `PIECE_CUT`: its
+    /// connection failed, or the send's deadline passed, after its head): only each count the far
+    /// end reported whole before the cut and did not supersede by repeating its member or its
+    /// usage parent, and nothing for a non-success.
+    #[must_use]
+    pub fn cut(&self, status: Option<u32>) -> Counts {
+        if !self.cut_success(status) {
             return [None; 4];
         }
-
         if self.usage().native {
             return integer_tokens(self.members, self.usage());
         }
@@ -629,10 +635,11 @@ pub fn count(raw: &[u8]) -> Option<Count> {
 /// past [`COUNT_MAX_MICROS`]. The lexeme is read digit by digit; nothing is converted through a float.
 fn parse_micros(raw: &[u8]) -> Option<u64> {
     let text = core::str::from_utf8(raw).ok()?;
-    if text.is_empty() || text.starts_with('-') || text.starts_with('+') {
-        return None;
-    }
-    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+    let (negative, magnitude) = match text.strip_prefix('-') {
+        Some(magnitude) => (true, magnitude),
+        None => (false, text),
+    };
+    let (mantissa, exponent) = match magnitude.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => {
             let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
             if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -640,7 +647,7 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
             }
             (mantissa, Some(exponent))
         }
-        None => (text, None),
+        None => (magnitude, None),
     };
     let (whole, fraction) = match mantissa.split_once('.') {
         Some((_, "")) => return None,
@@ -666,6 +673,9 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
     }
     if value == 0 {
         return Some(0);
+    }
+    if negative {
+        return None;
     }
     let exponent = match exponent {
         Some(exponent) => exponent.parse::<i32>().ok()?,

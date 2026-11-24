@@ -1162,7 +1162,7 @@ fn vendor_spec_nanojev_request_reaches_the_far_end_as_sent() {
         NANOJEV_REQUEST,
         &target("nanojev", "nanojev-toy"),
         200,
-        &nanojev_answer(&["a"]),
+        &nanojev_answer(&["a"], &["q"]),
         64,
     );
     assert_eq!(sent.method, "POST");
@@ -1176,19 +1176,19 @@ fn vendor_spec_nanojev_request_reaches_the_far_end_as_sent() {
 }
 
 /// An answer as `DecisionPredictor.predict` writes it for the requested state IDs.
-fn nanojev_answer(ids: &[&str]) -> Vec<u8> {
+fn nanojev_answer(ids: &[&str], labels: &[&str]) -> Vec<u8> {
     let states = ids.len();
-    let rows: Vec<String> = ids
+    let questions = states * labels.len();
+    let answers = labels.iter().map(|label| format!(
+        r#""{label}":{{"type":"boolean","probabilities":{{"false":0.25,"true":0.75}},"p_true":0.75,"value":true}}"#
+    )).collect::<Vec<_>>().join(",");
+    let rows: Vec<_> = ids
         .iter()
-        .map(|id| {
-            format!(
-                r#"{{"id":"{id}","answers":{{"q":{{"type":"boolean","probabilities":{{"false":0.25,"true":0.75}},"p_true":0.75,"value":true}}}}}}"#
-            )
-        })
+        .map(|id| format!(r#"{{"id":"{id}","answers":{{{answers}}}}}"#))
         .collect();
     format!(
-        r#"{{"schema_version":"openjev-toy-inference-v1","checkpoint":{{"directory":"/ckpt","base_model":"m","base_revision":"r","set_head":"none"}},"temperature":{{"value":1.0,"fitted_by_this_command":false,"note":"n"}},"execution":{{"device":"cuda:0","parameter_storage":"float32","precision":"bf16","forward_autocast":"bfloat16","states":{states},"questions":{states},"candidate_paths":{paths},"forward_passes":1,"batch_questions_limit":"all","autoregressive_decode_steps":0,"prefix_sharing":false,"max_length":512,"disable_native_triton":false,"network_model_calls":0,"persistent_model_load_count":1,"inference_call_index":1,"server_evaluation_seconds":0.01}},"states":[{rows}]}}"#,
-        paths = states * 2,
+        r#"{{"schema_version":"openjev-toy-inference-v1","checkpoint":{{"directory":"/ckpt","base_model":"m","base_revision":"r","set_head":"none"}},"temperature":{{"value":1.0,"fitted_by_this_command":false,"note":"n"}},"execution":{{"device":"cuda:0","parameter_storage":"float32","precision":"bf16","forward_autocast":"bfloat16","states":{states},"questions":{questions},"candidate_paths":{paths},"forward_passes":1,"batch_questions_limit":"all","autoregressive_decode_steps":0,"prefix_sharing":false,"max_length":512,"disable_native_triton":false,"network_model_calls":0,"persistent_model_load_count":1,"inference_call_index":1,"server_evaluation_seconds":0.01}},"states":[{rows}]}}"#,
+        paths = questions * 2,
         rows = rows.join(",")
     )
     .into_bytes()
@@ -1203,12 +1203,12 @@ fn vendor_spec_nanojev_answer_bills_the_states_it_evaluated() {
             .iter()
             .map(|id| {
                 format!(
-                    r#"{{"id":"{id}","state":"A","questions":{{"q":{{"type":"boolean","instructions":"Is A present?"}}}}}}"#
+                    r#"{{"id":"{id}","state":"A","questions":{{"q":{{"type":"boolean","instructions":"Is A present?"}},"q2":{{"type":"boolean","instructions":"Is B present?"}}}}}}"#
                 )
             })
             .collect();
         let caller = format!(r#"{{"states":[{}]}}"#, rows.join(","));
-        let answer = nanojev_answer(ids);
+        let answer = nanojev_answer(ids, &["q", "q2"]);
         let (_, answered) = exchange(
             &request(R_EVALUATE, EVALUATE, &[]),
             caller.as_bytes(),
@@ -2688,6 +2688,59 @@ fn vendor_spec_openai_a_429_relays_with_its_retry_after() {
     assert!(unit.answered.usage.is_empty(), "a refusal bills nothing");
 }
 
+#[test]
+fn vendor_spec_openai_cut_audits_a_completed_invalid_measurement() {
+    let harness = host();
+    let port = harness.open_plane("cut-usage", b"{}").unwrap();
+    let mut unit = OpenAiUnit::default();
+    let mut session = port
+        .request(
+            &request(R_DECISIONS, OPENAI_PATH, &[]),
+            openai_published_request(),
+            &mut |item| unit.take(item),
+        )
+        .unwrap();
+    port.upstream(
+        &mut session,
+        &openai_member(OPENAI_MODEL, ""),
+        &mut |item| unit.take(item),
+    )
+    .unwrap();
+    let mut head = Reply::new();
+    head.put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .unwrap();
+    for (flag, bytes) in [
+        (p::P_HEAD, head.as_bytes()),
+        (
+            p::P_BODY,
+            br#"{"usage":{"input_tokens":"invalid","output_tokens":3},"remaining":"#,
+        ),
+        (p::P_ERROR, &[][..]),
+    ] {
+        port.piece(
+            &mut session,
+            p::FROM_UPSTREAM,
+            0,
+            flag,
+            bytes,
+            &mut |item| unit.take(item),
+        )
+        .unwrap();
+    }
+    port.end(session, &mut |item| unit.take(item)).unwrap();
+    assert_eq!(
+        unit.audits,
+        [(
+            "usage.count_refused".to_owned(),
+            "/usage/input_tokens".to_owned()
+        )]
+    );
+    assert_eq!(
+        unit.answered.usage,
+        [("output_tokens".to_owned(), 3, p::SRC_REPORTED)]
+    );
+}
+
 /// Native 401 and 405 replies carry their status-specific fields in provider order.
 #[test]
 fn vendor_spec_openai_relays_status_specific_fields() {
@@ -2809,6 +2862,15 @@ fn vendor_spec_openai_other_wires_to_an_openai_member_are_declined_before_dialli
         )
         .expect("the refusal is rendered");
         assert_eq!(answered.status, Some(400), "{path}");
+        assert!(answered.json_typed(), "{path}");
+        if route == R_SYSTEMONE {
+            assert_eq!(
+                conforms(&spec(), "HTTPBadRequestError", &answered.body),
+                Ok(())
+            );
+        } else {
+            assert_eq!(nanojev_error_document(&answered.body), Ok(()));
+        }
         assert!(answered.usage.is_empty(), "{path}");
         port.end(session, &mut |out| answered.take(out))
             .expect("the request ends");

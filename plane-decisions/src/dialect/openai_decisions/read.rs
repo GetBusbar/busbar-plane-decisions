@@ -41,24 +41,17 @@ pub(crate) fn request(body: &[u8]) -> Result<Request<'_>> {
     string(model.ok_or(MISSING)?, true)?;
     let input = input.ok_or(MISSING)?;
     let raw = raw.ok_or(MISSING)?;
-    let mut count = 0;
+    let mut questions = Vec::new();
     for question in doc::Elems::new(raw).ok_or("questions must be an array")? {
-        if count == MAX_QUESTIONS {
+        if questions.len() == MAX_QUESTIONS {
             return Err("Gemini compatibility accepts at most 128 questions");
         }
-        parse_question(question)?;
-        count += 1;
+        questions.push(parse_question(question)?);
     }
-    if count == 0 {
+    if questions.is_empty() {
         return Err("questions must not be empty");
     }
-    Ok(Request::new(
-        input,
-        (audio, videos),
-        raw,
-        count,
-        parse_question,
-    ))
+    Ok(Request::new(input, (audio, videos), questions))
 }
 
 fn parse_question(raw: &[u8]) -> Result<Question<'_>> {

@@ -45,7 +45,6 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     input(request, &mut out)?;
     out.raw(b"],\"questions\":{");
     for (at, question) in request.questions().enumerate() {
-        let question = question?;
         if at != 0 {
             out.raw(b",");
         }
@@ -303,18 +302,6 @@ fn put_index(mut number: usize, put: doc::Put<'_>) {
     }
 }
 
-/// Read a string span from the validated request, borrowing its contents when there are no escapes.
-fn media_string(raw: &[u8]) -> Option<Cow<'_, str>> {
-    let [b'"', content @ .., b'"'] = raw else {
-        return None;
-    };
-    if content.contains(&b'\\') {
-        sonic_rs::from_slice::<String>(raw).ok().map(Cow::Owned)
-    } else {
-        core::str::from_utf8(content).ok().map(Cow::Borrowed)
-    }
-}
-
 /// Decode a bounded escaped URL header while borrowing the payload from the validated JSON span.
 fn escaped_media_url_parts(raw: &[u8]) -> Option<(String, &str)> {
     let [b'"', content @ .., b'"'] = raw else {
@@ -357,7 +344,7 @@ fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -
                 (decoded.as_ref(), data)
             }
             None => {
-                decoded = media_string(raw).ok_or("invalid media data URL")?;
+                decoded = doc::text(raw).ok_or("invalid media data URL")?;
                 decoded.split_once(',').ok_or(INLINE_MEDIA_REQUIRED)?
             }
         };
@@ -381,8 +368,8 @@ fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -
         emit_media(kind, mime, &data, media, out)
     } else {
         fields(raw, &["content_type", "base64"])?;
-        let mime = media_string(member(raw, "content_type")?).ok_or("invalid media type")?;
-        let data = media_string(member(raw, "base64")?).ok_or("invalid media base64")?;
+        let mime = doc::text(member(raw, "content_type")?).ok_or("invalid media type")?;
+        let data = doc::text(member(raw, "base64")?).ok_or("invalid media base64")?;
         emit_media(kind, &mime, &data, media, out)
     }
 }

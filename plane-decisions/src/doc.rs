@@ -5,6 +5,7 @@
 
 use crate::spans::{past_ws, scan, value_end, RawMember};
 use core::cmp::Ordering;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Where a writer sends its bytes, a piece at a time.
@@ -158,6 +159,18 @@ impl Iterator for Unescaped<'_> {
             b'u' => return self.unicode(),
             other => other,
         })
+    }
+}
+
+/// The text of a JSON string, borrowed when its spelling contains no escapes.
+pub(crate) fn text(raw: &[u8]) -> Option<Cow<'_, str>> {
+    let [b'"', content @ .., b'"'] = raw else {
+        return None;
+    };
+    if content.contains(&b'\\') {
+        sonic_rs::from_slice::<String>(raw).ok().map(Cow::Owned)
+    } else {
+        core::str::from_utf8(content).ok().map(Cow::Borrowed)
     }
 }
 

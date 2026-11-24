@@ -18,7 +18,7 @@ pub const PTR_EXECUTION_STATES: &str = "/execution/states";
 /// The envelope member naming the document type of an outbound body.
 pub(crate) const FIELD_CONTENT_TYPE: &str = "content-type";
 
-/// The response field a refusal names its wait in: whole seconds until the caller may retry.
+/// The provider's retry advice: a delay in seconds or an HTTP date.
 pub(crate) const FIELD_RETRY_AFTER: &str = "retry-after";
 
 /// The document type every body of this protocol is.

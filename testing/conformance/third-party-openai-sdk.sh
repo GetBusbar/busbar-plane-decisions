@@ -55,11 +55,12 @@ have=$(md5sum "$SPEC" | cut -d' ' -f1)
 TP_PIDS="$TP_PIDS $!"
 tp_wait_http "http://127.0.0.1:$MOCK/_x-steady/health" 120 || tp_die "the SDK's mock server did not come up (log $CONFORMANCE_OUT/steady.log)"
 
+PATH_MAP_NOTE='subject provider-side path map /v1->/ for the SDK mock'
 leg() { # leg <name> <base url>: the judge's own command, one run
   local P F S T E rc=0
   ( cd "$SDK" && TEST_API_BASE_URL="$2" ./scripts/test "$JUDGE" -rA ) > "$CONFORMANCE_OUT/$1.log" 2>&1 || rc=$?
   read -r P F S T E <<< "$(tp_pytest_count "$CONFORMANCE_OUT/$1.log")"
-  tp_result "$1" "$P" "$((F + E))" "$T" "$CONFORMANCE_OUT/$1.log"
+  tp_result "$1" "$P" "$((F + E))" "$T" "$CONFORMANCE_OUT/$1.log" "$PATH_MAP_NOTE"
   eval "$1_P=$P $1_F=$F $1_S=$S $1_T=$T $1_E=$E $1_RC=$rc"
 }
 
@@ -149,15 +150,15 @@ if grep -rqF "$KEY" "$CONFORMANCE_OUT"/*.log 2> /dev/null; then tp_die "the call
 # Published as run: control 20 of 20, negative 0 of 20, subject passed/failed/total. A red is a NEEDS row for DD-1.
 if [ "$control_RC" -ne 0 ] || [ "$control_P" -ne 20 ] || [ "$control_T" -ne 20 ] \
   || [ "$control_F" -ne 0 ] || [ "$control_S" -ne 0 ] || [ "$control_E" -ne 0 ]; then
-  tp_verdict fail true "control: $control_P of $control_T passed ($control_F failed, $control_S skipped, $control_E errors), judge exit $control_RC"
+  tp_verdict fail true "control: $control_P of $control_T passed ($control_F failed, $control_S skipped, $control_E errors), judge exit $control_RC; $PATH_MAP_NOTE"
 # Pytest exits 1 when tests ran and some failed.
 elif [ "$negative_RC" -ne 1 ] || [ "$negative_F" -ne 20 ] || [ "$negative_T" -ne 20 ] \
   || [ "$negative_P" -ne 0 ] || [ "$negative_S" -ne 0 ] || [ "$negative_E" -ne 0 ]; then
-  tp_verdict fail true "negative control: $negative_F of $negative_T failed ($negative_P passed, $negative_S skipped, $negative_E errors), judge exit $negative_RC"
+  tp_verdict fail true "negative control: $negative_F of $negative_T failed ($negative_P passed, $negative_S skipped, $negative_E errors), judge exit $negative_RC; $PATH_MAP_NOTE"
 elif [ "$subject_RC" -ne 0 ] || [ "$subject_P" -ne 20 ] || [ "$subject_T" -ne 20 ] \
   || [ "$subject_F" -ne 0 ] || [ "$subject_S" -ne 0 ] || [ "$subject_E" -ne 0 ]; then
-  tp_verdict fail true "subject: $subject_P of $subject_T passed ($subject_F failed, $subject_S skipped, $subject_E errors), judge exit $subject_RC"
+  tp_verdict fail true "subject: $subject_P of $subject_T passed ($subject_F failed, $subject_S skipped, $subject_E errors), judge exit $subject_RC; $PATH_MAP_NOTE"
 else
-  tp_verdict pass true "subject $subject_P of $subject_T passed"
+  tp_verdict pass true "subject $subject_P of $subject_T passed; $PATH_MAP_NOTE"
 fi
-echo "JUDGE-DONE $TP_SUITE subject=$subject_P/$subject_T control=$control_P/$control_T log=$CONFORMANCE_OUT/subject.log"
+echo "JUDGE-DONE $TP_SUITE subject=$subject_P/$subject_T control=$control_P/$control_T log=$CONFORMANCE_OUT/subject.log note=$PATH_MAP_NOTE"

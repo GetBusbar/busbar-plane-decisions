@@ -22,7 +22,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use syn::parse::{discouraged::Speculative, ParseStream, Parser};
+use syn::visit::{self, Visit};
 
 /// The words that name a dialect of this plane, lower case: the jev and nanojev legacy wires (and
 /// their vendor and route words), OpenAI Decisions and Gemini Decisions. A word is found inside a
@@ -60,107 +62,81 @@ fn files(root: &Path, dir: &Path, into: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// The code of a Rust source with every comment removed; string and character literals are kept
-/// (a dialect's protocol word in a literal is a dialect word too).
-fn code(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest = &bytes[i..];
-        if rest.starts_with(b"//") {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+/// Find the end of a test-only statement or item, including its stacked outer attributes.
+fn test_node_len(tokens: &[TokenTree]) -> Option<usize> {
+    let mut item = tokens;
+    let mut test_only = false;
+    while let [TokenTree::Punct(hash), TokenTree::Group(attr), rest @ ..] = item {
+        if hash.as_char() != '#' || attr.delimiter() != Delimiter::Bracket {
+            break;
+        }
+        let attr: Vec<_> = attr.stream().into_iter().collect();
+        test_only |= match attr.as_slice() {
+            [TokenTree::Ident(name)] => name == "test",
+            [TokenTree::Ident(cfg), TokenTree::Group(arg)] => {
+                cfg == "cfg"
+                    && arg.delimiter() == Delimiter::Parenthesis
+                    && arg.stream().to_string() == "test"
             }
-        } else if rest.starts_with(b"/*") {
-            let mut depth = 0usize;
-            while i < bytes.len() {
-                if bytes[i..].starts_with(b"/*") {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i..].starts_with(b"*/") {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    i += 1;
+            _ => false,
+        };
+        item = rest;
+    }
+    if !test_only {
+        return None;
+    }
+    // Use Rust statement boundaries even for macro calls, initializers, and braced expressions
+    // without semicolons. A tail expression may finish the enclosing block.
+    let consume = |input: ParseStream<'_>| {
+        let fork = input.fork();
+        if fork.parse::<syn::Stmt>().is_ok() {
+            input.advance_to(&fork);
+        } else {
+            input.parse::<syn::Expr>()?;
+        }
+        let rest: TokenStream = input.parse()?;
+        Ok(tokens.len() - rest.into_iter().count())
+    };
+    consume.parse2(item.iter().cloned().collect()).ok()
+}
+
+/// Count identifier-like runs in production identifiers and literals using their original spelling.
+fn dialect_words(source: &str) -> usize {
+    fn count(stream: TokenStream, source: &str) -> usize {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        let mut remaining = tokens.as_slice();
+        let mut found = 0;
+        while let Some((token, rest)) = remaining.split_first() {
+            if matches!(token, TokenTree::Punct(p) if p.as_char() == '#') {
+                if let Some(len) = test_node_len(remaining) {
+                    remaining = &remaining[len..];
+                    continue;
                 }
             }
-            out.push(' ');
-        } else if let Some(len) = raw_string(rest) {
-            out.push_str(&source[i..i + len]);
-            i += len;
-        } else if rest[0] == b'"' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'"' {
-                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            match token {
+                // Rust tokenization represents doc comments as synthesized #[doc] groups.
+                TokenTree::Group(g)
+                    if g.delimiter() != Delimiter::Bracket
+                        || source[g.span().byte_range()].starts_with('[') =>
+                {
+                    found += count(g.stream(), source);
+                }
+                TokenTree::Ident(_) | TokenTree::Literal(_) => {
+                    found += source[token.span().byte_range()]
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .filter(|run| {
+                            let lower = run.to_ascii_lowercase();
+                            DIALECT_WORDS.iter().any(|word| lower.contains(word))
+                        })
+                        .count();
+                }
+                _ => {}
             }
-            i = (i + 1).min(bytes.len());
-            out.push_str(&source[start..i]);
-        } else if rest[0] == b'\'' {
-            // A character literal ('x', '\n', '"'), or a lifetime, which is kept as it is.
-            let len = if rest.get(1) == Some(&b'\\') {
-                // '\x' plus the rest of a longer escape ('\u{…}'), then the closing quote.
-                rest.iter().skip(3).position(|&b| b == b'\'').map(|p| p + 4)
-            } else {
-                std::str::from_utf8(&rest[1..])
-                    .ok()
-                    .and_then(|s| s.chars().next())
-                    .map(char::len_utf8)
-                    .filter(|&n| rest.get(1 + n) == Some(&b'\''))
-                    .map(|n| n + 2)
-            };
-            let len = len.unwrap_or(1);
-            out.push_str(&source[i..i + len]);
-            i += len;
-        } else {
-            let len = source[i..].chars().next().map_or(1, char::len_utf8);
-            out.push_str(&source[i..i + len]);
-            i += len;
+            remaining = rest;
         }
+        found
     }
-    out
-}
-
-/// The length of a raw string literal (`r"…"`, `r#"…"#`, `br"…"`) at the start of `rest`.
-fn raw_string(rest: &[u8]) -> Option<usize> {
-    let after_b = usize::from(rest.first() == Some(&b'b'));
-    if rest.get(after_b) != Some(&b'r') {
-        return None;
-    }
-    let hashes = rest[after_b + 1..]
-        .iter()
-        .take_while(|&&b| b == b'#')
-        .count();
-    let open = after_b + 1 + hashes;
-    if rest.get(open) != Some(&b'"') {
-        return None;
-    }
-    let mut close = vec![b'"'];
-    close.extend(std::iter::repeat_n(b'#', hashes));
-    rest[open + 1..]
-        .windows(close.len())
-        .position(|w| w == close.as_slice())
-        .map(|p| open + 1 + p + close.len())
-}
-
-/// The identifier-like runs of `code` (`[A-Za-z0-9_]+`), in order.
-fn runs(code: &str) -> impl Iterator<Item = &str> {
-    code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|run| !run.is_empty())
-}
-
-/// How many runs of `code` spell a dialect word.
-fn dialect_words(code: &str) -> usize {
-    runs(code)
-        .filter(|run| {
-            let lower = run.to_ascii_lowercase();
-            DIALECT_WORDS.iter().any(|word| lower.contains(word))
-        })
-        .count()
+    count(source.parse().expect("valid Rust tokens"), source)
 }
 
 /// The dialect module a file under `src/dialect/` belongs to (`None`: the registry, `mod.rs`).
@@ -237,7 +213,7 @@ fn use_bindings(
 #[derive(Default, Clone)]
 struct Scope {
     aliases: BTreeSet<String>,
-    driven_glob: bool,
+    glob_readers: BTreeSet<&'static str>,
     ancestor_aliases: Vec<BTreeSet<String>>,
 }
 
@@ -362,23 +338,20 @@ fn scope_for(
         }
     }
     if matches!(rule, PathRule::Governance) {
-        scope.driven_glob |= bindings().any(|(binding, path)| {
+        if bindings().any(|(binding, path)| {
             binding == "*" && scope.refers_to_module(path, rule.module(), module_names)
-        });
-        // Explicit imports and locally declared functions take precedence over a glob.
-        if bindings().any(|(binding, _)| binding == "chars_of")
-            || tokens.windows(2).any(|pair| {
-                matches!(pair,
-                    [TokenTree::Ident(keyword), TokenTree::Ident(name)]
-                        if keyword == "fn" && (name == "chars_of" || name == "r#chars_of")
-                )
-            })
-        {
-            scope.driven_glob = false;
+        }) {
+            scope.glob_readers.extend(DRIVEN_READERS.iter().copied());
+        }
+        // Each explicit import shadows just its own glob binding.
+        for (binding, _) in bindings() {
+            scope.glob_readers.remove(binding.as_str());
         }
     }
     scope
 }
+
+const DRIVEN_READERS: &[&str] = &["chars_of", "read_model"];
 
 #[derive(Clone, Copy)]
 enum PathRule<'a> {
@@ -397,7 +370,7 @@ impl PathRule<'_> {
     fn prohibits(self, name: &str) -> bool {
         match self {
             Self::Dialect(own) => name != own && DIALECT_MODULES.contains(&name),
-            Self::Governance => matches!(name, "chars_of" | "read_model"),
+            Self::Governance => DRIVEN_READERS.contains(&name),
         }
     }
 
@@ -418,7 +391,7 @@ impl PathRule<'_> {
             .map(|i| format!("{}::{}", path[i - 1], path[i]))
     }
 
-    fn scan_file(self, root: &Path, relative: &str) -> Result<Vec<String>, LexError> {
+    fn scan_file(self, root: &Path, relative: &str) -> syn::Result<Vec<String>> {
         let read = |name: &str| {
             let path = root.join(name);
             match std::fs::read_to_string(&path) {
@@ -431,7 +404,7 @@ impl PathRule<'_> {
         self.scan_with_sources(relative, &source, read)
     }
 
-    fn scan(self, relative: &str, source: &str) -> Result<Vec<String>, LexError> {
+    fn scan(self, relative: &str, source: &str) -> syn::Result<Vec<String>> {
         self.scan_with_sources(relative, source, |_| None)
     }
 
@@ -440,7 +413,7 @@ impl PathRule<'_> {
         relative: &str,
         source: &str,
         read: impl Fn(&str) -> Option<String>,
-    ) -> Result<Vec<String>, LexError> {
+    ) -> syn::Result<Vec<String>> {
         let mut found = Vec::new();
         // foo/mod.rs and foo.rs share a parent. Seed the same scope chain as inline modules.
         let module_path = relative.strip_suffix("/mod.rs").unwrap_or(relative);
@@ -483,8 +456,200 @@ impl PathRule<'_> {
             .aliases;
             scope = scope.child(aliases);
         }
-        find_paths(source.parse()?, self, &scope, None, &mut found);
+        let stream: TokenStream = source.parse()?;
+        let mut readers = ReaderSyntax::default();
+        if matches!(self, Self::Governance) {
+            readers.visit_file(&syn::parse2(stream.clone())?);
+        }
+        find_paths(stream, self, &scope, None, &readers, &mut found);
         Ok(found)
+    }
+}
+
+/// Record actual bare path expressions and free value declarations. Associated item names do
+/// not bind a bare name in sibling methods. Parameter and local patterns bind values in the body.
+#[derive(Default)]
+struct ReaderSyntax {
+    paths: BTreeSet<usize>,
+    declarations: BTreeSet<usize>,
+    bound: BTreeSet<String>,
+}
+
+struct BindPattern<'a>(&'a mut BTreeSet<String>);
+
+impl Visit<'_> for BindPattern<'_> {
+    fn visit_pat_ident(&mut self, pat: &syn::PatIdent) {
+        let name = pat.ident.to_string();
+        let name = name.trim_start_matches("r#");
+        if DRIVEN_READERS.contains(&name) {
+            self.0.insert(name.to_owned());
+        }
+        visit::visit_pat_ident(self, pat);
+    }
+}
+
+impl ReaderSyntax {
+    fn record_path(&mut self, ident: &proc_macro2::Ident) {
+        let name = ident.to_string();
+        let name = name.trim_start_matches("r#");
+        if DRIVEN_READERS.contains(&name) && !self.bound.contains(name) {
+            self.paths.insert(ident.span().byte_range().start);
+        }
+    }
+
+    // A successful let condition binds its pattern in later parts of an && chain and in
+    // the body. The initializer is evaluated with the preceding bindings.
+    fn condition(&mut self, expr: &syn::Expr) {
+        match expr {
+            syn::Expr::Let(binding) => {
+                self.visit_expr(&binding.expr);
+                BindPattern(&mut self.bound).visit_pat(&binding.pat);
+            }
+            syn::Expr::Binary(binary) if matches!(binary.op, syn::BinOp::And(_)) => {
+                self.condition(&binary.left);
+                self.condition(&binary.right);
+            }
+            _ => self.visit_expr(expr),
+        }
+    }
+
+    // A DSL need not parse as Rust. Retain the direct-call check in its token groups.
+    fn macro_calls(&mut self, stream: TokenStream) {
+        let tokens: Vec<_> = stream.into_iter().collect();
+        for (i, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => self.macro_calls(group.stream()),
+                TokenTree::Ident(ident)
+                    if matches!(tokens.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+                        && !(i >= 2 && path_tail(&tokens[i - 2..i]).is_some())
+                        && !matches!(&tokens[..i], [.., TokenTree::Punct(p)] if matches!(p.as_char(), '.' | '$')) =>
+                {
+                    self.record_path(ident);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Visit<'_> for ReaderSyntax {
+    fn visit_item(&mut self, item: &syn::Item) {
+        let ident = match item {
+            syn::Item::Fn(f) => Some(&f.sig.ident),
+            syn::Item::Const(c) => Some(&c.ident),
+            syn::Item::Static(s) => Some(&s.ident),
+            _ => None,
+        };
+        if let Some(ident) = ident {
+            self.declarations.insert(ident.span().byte_range().start);
+        }
+        // A nested item cannot capture its enclosing function's local values.
+        let outer = std::mem::take(&mut self.bound);
+        visit::visit_item(self, item);
+        self.bound = outer;
+    }
+
+    fn visit_signature(&mut self, sig: &syn::Signature) {
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(arg) = arg {
+                BindPattern(&mut self.bound).visit_pat(&arg.pat);
+            }
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &syn::ImplItemFn) {
+        let outer = std::mem::take(&mut self.bound);
+        visit::visit_impl_item_fn(self, item);
+        self.bound = outer;
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &syn::TraitItemFn) {
+        let outer = std::mem::take(&mut self.bound);
+        visit::visit_trait_item_fn(self, item);
+        self.bound = outer;
+    }
+
+    fn visit_block(&mut self, block: &syn::Block) {
+        let outer = self.bound.clone();
+        visit::visit_block(self, block);
+        self.bound = outer;
+    }
+
+    fn visit_local(&mut self, local: &syn::Local) {
+        visit::visit_local(self, local);
+        BindPattern(&mut self.bound).visit_pat(&local.pat);
+    }
+
+    fn visit_expr_closure(&mut self, closure: &syn::ExprClosure) {
+        let outer = self.bound.clone();
+        for pat in &closure.inputs {
+            BindPattern(&mut self.bound).visit_pat(pat);
+        }
+        self.visit_expr(&closure.body);
+        self.bound = outer;
+    }
+
+    fn visit_arm(&mut self, arm: &syn::Arm) {
+        let outer = self.bound.clone();
+        BindPattern(&mut self.bound).visit_pat(&arm.pat);
+        if let Some((_, guard)) = &arm.guard {
+            self.condition(guard);
+        }
+        self.visit_expr(&arm.body);
+        self.bound = outer;
+    }
+
+    fn visit_expr_if(&mut self, branch: &syn::ExprIf) {
+        let outer = self.bound.clone();
+        self.condition(&branch.cond);
+        self.visit_block(&branch.then_branch);
+        self.bound = outer;
+        if let Some((_, other)) = &branch.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, loop_expr: &syn::ExprWhile) {
+        let outer = self.bound.clone();
+        self.condition(&loop_expr.cond);
+        self.visit_block(&loop_expr.body);
+        self.bound = outer;
+    }
+
+    fn visit_expr_for_loop(&mut self, loop_expr: &syn::ExprForLoop) {
+        self.visit_expr(&loop_expr.expr);
+        let outer = self.bound.clone();
+        BindPattern(&mut self.bound).visit_pat(&loop_expr.pat);
+        self.visit_block(&loop_expr.body);
+        self.bound = outer;
+    }
+
+    fn visit_expr_path(&mut self, expr: &syn::ExprPath) {
+        if expr.qself.is_none()
+            && expr.path.leading_colon.is_none()
+            && expr.path.segments.len() == 1
+        {
+            self.record_path(&expr.path.segments[0].ident);
+        }
+        visit::visit_expr_path(self, expr);
+    }
+
+    fn visit_macro(&mut self, mac: &syn::Macro) {
+        // Ordinary expression arguments retain their lexical scope inside a macro invocation.
+        let args = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+        if let Ok(args) = mac.parse_body_with(args) {
+            for expr in args {
+                self.visit_expr(&expr);
+            }
+        } else if let Ok(statements) = mac.parse_body_with(syn::Block::parse_within) {
+            let outer = self.bound.clone();
+            for statement in &statements {
+                self.visit_stmt(statement);
+            }
+            self.bound = outer;
+        } else {
+            self.macro_calls(mac.tokens.clone());
+        }
     }
 }
 
@@ -493,13 +658,27 @@ fn find_paths(
     rule: PathRule<'_>,
     inherited: &Scope,
     module_names: Option<&BTreeSet<String>>,
+    readers: &ReaderSyntax,
     found: &mut Vec<String>,
 ) {
     let tokens: Vec<_> = stream.into_iter().collect();
     let uses = use_items(&tokens);
-    let scope = scope_for(&tokens, rule, inherited, module_names, &uses);
+    let mut scope = scope_for(&tokens, rule, inherited, module_names, &uses);
+    if !scope.glob_readers.is_empty() {
+        for token in &tokens {
+            if let TokenTree::Ident(ident) = token {
+                if readers
+                    .declarations
+                    .contains(&ident.span().byte_range().start)
+                {
+                    scope
+                        .glob_readers
+                        .remove(ident.to_string().trim_start_matches("r#"));
+                }
+            }
+        }
+    }
     let module_names = module_names.unwrap_or(&scope.aliases);
-
     let mut next_code = 0;
     for (i, token) in tokens.iter().enumerate() {
         if i < next_code {
@@ -527,9 +706,16 @@ fn find_paths(
                 );
                 if nested_module {
                     let nested = scope.child(module_names.clone());
-                    find_paths(group.stream(), rule, &nested, None, found);
+                    find_paths(group.stream(), rule, &nested, None, readers, found);
                 } else {
-                    find_paths(group.stream(), rule, &scope, Some(module_names), found);
+                    find_paths(
+                        group.stream(),
+                        rule,
+                        &scope,
+                        Some(module_names),
+                        readers,
+                        found,
+                    );
                 }
                 continue;
             }
@@ -537,12 +723,8 @@ fn find_paths(
             _ => continue,
         };
         let qualifier = qualifier.strip_prefix("r#").unwrap_or(&qualifier);
-        // A driven glob can bring the function into scope without a path at the call site.
-        if scope.driven_glob
-            && !qualified
-            && !matches!(&tokens[..i], [.., TokenTree::Punct(dot)] if dot.as_char() == '.')
-            && qualifier == "chars_of"
-            && matches!(tokens.get(i + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+        if scope.glob_readers.contains(qualifier)
+            && readers.paths.contains(&token.span().byte_range().start)
         {
             found.push(qualifier.to_owned());
         }
@@ -604,7 +786,7 @@ fn the_core_and_the_ir_name_no_dialect_beyond_the_shrinking_list() {
             continue;
         }
         let source = std::fs::read_to_string(path).expect("a source file reads");
-        let found = dialect_words(&code(&source));
+        let found = dialect_words(&source);
         let listed = known.remove(relative.as_str()).unwrap_or(0);
         if found > listed {
             faults.push(format!(
@@ -672,7 +854,32 @@ fn the_scanner_reads_identifiers_and_literals_not_comments() {
         "// gemini in a comment\n/* openai /* nested jev */ */\nlet a = DIALECT_NANOJEV;\n\
                   let b = \"openai-decisions\"; let c = '\"'; let d = r#\"GeminiReply\"#;\n\
                   fn f<'a>(x: &'a str) {} // systemone\n";
-    assert_eq!(dialect_words(&code(sample)), 3);
+    assert_eq!(dialect_words(sample), 3);
+}
+
+#[test]
+fn dialect_words_skip_test_items_and_count_adjacent_production_code() {
+    let sample = r##"
+        //! Gemini docs
+        #[allow(dead_code)]
+        #[cfg(test)]
+        pub(crate) mod gemini_tests { const VENDOR: &str = "openai"; }
+        #[cfg(not(test))]
+        const WIRE: &str = r#"Jev/Gemini"#;
+        mod inner {
+            #[test] fn openai_examples() { assert_eq!("Gemini", "Jev"); }
+            #[cfg(test)] const OPENAI: &str = { "Gemini" };
+            #[doc = "typesafe"] fn r#gemini() {}
+            fn metrics() {
+                #[cfg(test)] crate::counts::record("Gemini");
+                #[cfg(test)] count!("OpenAI");
+                #[cfg(test)] { let _ = "Jev"; }
+                #[cfg(test)] let gemini = { "OpenAI" };
+                log("systemone");
+            }
+        }
+    "##;
+    assert_eq!(dialect_words(sample), 5);
 }
 
 #[test]
@@ -813,6 +1020,121 @@ fn governance_guard_finds_driven_readers_and_allows_ir_readers() {
     assert_eq!(
         PathRule::Governance.scan("plane.rs", sample).unwrap(),
         ["driven::chars_of", "driven::chars_of", "chars_of"]
+    );
+}
+
+#[test]
+fn governance_globs_track_each_reader_as_a_function_item() {
+    let sample = r"
+        use crate::driven::*;
+        mod read_model { pub fn local() {} }
+        fn examine() {
+            let reader = chars_of;
+            run(r#read_model);
+            read_model::local();
+            Local.read_model();
+            {
+                use crate::ir::request::read_model;
+                run(read_model, chars_of);
+            }
+            {
+                fn chars_of() {}
+                run(chars_of, read_model);
+            }
+            {
+                let chars_of = chars_of;
+                run(chars_of, read_model);
+            }
+        }
+        fn local(read_model: Reader) { run(read_model, chars_of); }
+        mod nested { fn local() { run(chars_of, read_model); } }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", sample).unwrap(),
+        [
+            "chars_of",
+            "read_model",
+            "chars_of",
+            "read_model",
+            "chars_of",
+            "read_model",
+            "chars_of"
+        ]
+    );
+}
+
+#[test]
+fn governance_globs_distinguish_method_names_and_parameter_patterns() {
+    let sample = r"
+        use crate::driven::*;
+        struct Local;
+        impl Local {
+            fn chars_of() {}
+            fn examine() { run(Self::chars_of, chars_of); }
+        }
+        fn generic<T>(chars_of: T) { run(chars_of, read_model); }
+        fn callbacks() {
+            run(|chars_of| chars_of, chars_of);
+            run(|(read_model, _): (Reader, Reader)| { read_model }, read_model);
+        }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", sample).unwrap(),
+        ["chars_of", "read_model", "chars_of", "read_model"]
+    );
+}
+
+#[test]
+fn governance_globs_find_calls_inside_macro_arguments() {
+    let sample = r"
+        use crate::driven::*;
+        fn examine(body: &[u8], count: usize) {
+            let _ = vec![chars_of(body); count];
+            wire!(field => (read_model(body), Local.chars_of(body), Local::chars_of(body)));
+            let chars_of = local;
+            wire!(field => chars_of(body));
+        }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", sample).unwrap(),
+        ["chars_of", "read_model"]
+    );
+}
+
+#[test]
+fn governance_globs_respect_pattern_binding_scopes() {
+    let sample = r"
+        use crate::driven::*;
+        fn examine(body: &[u8]) {
+            match maybe() {
+                Some(chars_of) if check(chars_of) => call(chars_of),
+                _ => call(chars_of),
+            }
+            if let Some(read_model) = lookup(read_model) {
+                call(read_model);
+            } else {
+                call(read_model);
+            }
+            while let Some(chars_of) = next(chars_of) {
+                call(chars_of);
+            }
+            for read_model in lookup(read_model) {
+                call(read_model);
+            }
+            call(chars_of, read_model);
+        }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", sample).unwrap(),
+        [
+            "chars_of",
+            "read_model",
+            "read_model",
+            "chars_of",
+            "read_model",
+            "chars_of",
+            "read_model"
+        ]
     );
 }
 

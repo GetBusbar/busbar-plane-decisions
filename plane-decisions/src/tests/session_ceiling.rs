@@ -1,7 +1,7 @@
 //! SESSION CEILING (OPEN-3 row 4): a plane states the longest a session of its protocol can live
 //! (`D_SESSION_CEILING_S`, 0x019C) only when its vendor specification says so. The decisions
 //! plane's vendors (TypeSafe's OpenAPI document, the NanoJev server and request contract, Gemini's
-//! decisions endpoint) publish one request and one answer per call: no session, no maximum
+//! and OpenAI's decisions endpoints) publish one request and one answer per call: no session, no maximum
 //! duration. The specification is silent, so the plane states none (absent = none, no borrowed
 //! number) and the engine's own request deadline governs.
 
@@ -12,7 +12,7 @@ use busbar_plugin_test::suites::harness::Harness;
 const D_SESSION_CEILING_S: u16 = 0x019C;
 
 /// The pinned vendor documents, byte for byte as the vendor-spec suite reads them.
-const VENDOR_DOCUMENTS: [(&str, &[u8]); 3] = [
+const VENDOR_DOCUMENTS: [(&str, &[u8]); 5] = [
     (
         "typesafe-openapi.json",
         include_bytes!("../../../plane-decisions-plugin/tests/vendor_spec/typesafe-openapi.json"),
@@ -27,6 +27,18 @@ const VENDOR_DOCUMENTS: [(&str, &[u8]); 3] = [
         "nanojev-predict_toy_decisions.txt",
         include_bytes!(
             "../../../plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt"
+        ),
+    ),
+    (
+        "google-create-decision.md",
+        include_bytes!(
+            "../../../plane-decisions-plugin/tests/vendor_spec/google-create-decision.md"
+        ),
+    ),
+    (
+        "openai-create-decision.md",
+        include_bytes!(
+            "../../../plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md"
         ),
     ),
 ];

@@ -134,6 +134,7 @@ fn boundary_of(content_type: &[u8]) -> Result<Range<usize>, &'static str> {
     params(
         content_type,
         start,
+        token,
         |_| NO_BOUNDARY,
         |name, value| {
             if content_type[name].eq_ignore_ascii_case(b"boundary")
@@ -263,6 +264,7 @@ fn part_name(body: &[u8], value: Range<usize>) -> Result<Range<usize>, &'static 
     params(
         line,
         at,
+        |b| token(b) || matches!(b, b'{' | b'}'),
         |name| {
             if name.eq_ignore_ascii_case(b"name") || name.eq_ignore_ascii_case(b"name*") {
                 PART_NAMES
@@ -291,6 +293,7 @@ fn part_name(body: &[u8], value: Range<usize>) -> Result<Range<usize>, &'static 
 fn params(
     bytes: &[u8],
     mut at: usize,
+    is_token: impl Fn(u8) -> bool,
     reason: impl Fn(&[u8]) -> &'static str,
     mut each: impl FnMut(Range<usize>, Range<usize>) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
@@ -301,7 +304,7 @@ fn params(
         at
     };
     let word = |bytes: &[u8], mut at: usize| {
-        while bytes.get(at).is_some_and(|b| token(*b)) {
+        while bytes.get(at).is_some_and(|b| is_token(*b)) {
             at += 1;
         }
         at
@@ -387,6 +390,14 @@ mod tests {
 
     fn form(body: &[u8]) -> Result<Option<(Form, bool)>, &'static str> {
         read([TYPE].into_iter(), body)
+    }
+
+    #[test]
+    fn mime_disposition_allows_braces_in_unquoted_parameter_values() {
+        let line = b"form-data; name=image; filename=image{1}.png";
+        let name = part_name(line, 0..line.len()).unwrap();
+        assert_eq!(&line[name], b"image");
+        assert!(boundary_of(b"multipart/form-data; boundary=b; x={v}").is_err());
     }
 
     #[test]
