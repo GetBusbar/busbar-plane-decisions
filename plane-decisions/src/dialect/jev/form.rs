@@ -8,7 +8,7 @@
 //!
 //! The plane relays the form under the caller's document type, with model splices and hook
 //! rewrites limited to the request part. It rejects a preamble, boundaries without a leading
-//! CRLF after the first boundary, repeated `Content-Type` or `Content-Disposition` within a
+//! CRLF after the first boundary, folded part headers, repeated `Content-Type` or `Content-Disposition` within a
 //! part, repeated `name` parameters or the RFC 2231 `name*` spelling, backslashes in quoted
 //! parameters, and epilogues after the closing delimiter.
 

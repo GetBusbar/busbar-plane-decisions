@@ -121,11 +121,12 @@ pub struct Session {
     reading: FarEndReading,
     /// The far end's status, read off its head; the request fee is judged on it.
     status: Option<u32>,
-    /// A classification's far-end answer, kept to normalize it at the end.
+    /// Far-end reply buffered for classifier normalization or translation at the end.
     classified: Vec<u8>,
-    /// The classification answer outgrew [`classify::MAX_BYTES`].
+    /// The reply exceeded [`classify::MAX_BYTES`] for a classifier or [`decision::REPLY_LIMIT`]
+    /// for another translated reply.
     overflow: bool,
-    /// Bounded serialized body for the current translated attempt.
+    /// Reusable encoding buffer for projections, translations, and the native replacement model.
     encoded: Vec<u8>,
     /// The latest known local decline, until one upstream request is prepared.
     candidate_preparation: CandidatePreparation,
@@ -523,21 +524,18 @@ impl Plane for Decisions {
                 out.put_pair(rtag::PAIR, name, value)?;
             }
         }
-        let sent: &[u8] = match upstream {
-            _ if translated.is_some() => &s.encoded,
-            Some(upstream)
-                if request::spliced_kept(
-                    &s.body,
-                    s.named.as_ref().zip(s.model_at),
-                    upstream,
-                    &mut s.encoded,
-                ) =>
-            {
-                &s.encoded
-            }
-            _ => &s.body,
-        };
-        out.put(tag::UP_BODY, sent)?;
+        if translated.is_some() {
+            out.put(tag::UP_BODY, &s.encoded)?;
+        } else if let Some(parts) = request::splice_parts(
+            &s.body,
+            s.named.as_ref().zip(s.model_at),
+            upstream,
+            &mut s.encoded,
+        ) {
+            out.put_parts(tag::UP_BODY, &parts)?;
+        } else {
+            out.put(tag::UP_BODY, &s.body)?;
+        }
         s.candidate_preparation = CandidatePreparation::Prepared;
         Ok(())
     }

@@ -177,12 +177,28 @@ fn every_caller_has_a_row_for_every_declared_dialect() {
     }
 }
 
+fn caller_route<'a>(caller: &str, op: &str, whole: &'a Value) -> Result<(u32, &'a str), String> {
+    let &(_, route, expected, _) = CALLERS
+        .iter()
+        .find(|(c, _, _, operation)| *c == caller && *operation == op)
+        .ok_or_else(|| format!("{caller} {op} is no caller route"))?;
+    let path = whole
+        .get("path")
+        .and_then(JsonValueTrait::as_str)
+        .ok_or_else(|| "the caller spells no whole request path".to_owned())?;
+    if path != expected {
+        return Err(format!("expected caller path {expected:?}, got {path:?}"));
+    }
+    Ok((route, path))
+}
+
 fn check_caller_request(
     table: &Table,
     caller: &str,
     op: &str,
     whole: &Value,
 ) -> Result<(), String> {
+    caller_route(caller, op, whole)?;
     let body = whole
         .get("body")
         .ok_or_else(|| "the caller spells no whole body".to_owned())?;
@@ -225,6 +241,14 @@ fn check_caller_request(
         }
     }
     if caller == "classify" {
+        let last = body["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .expect("the classify request schema requires a nonempty message array");
+        if last["role"].as_str() != Some("user") || last["text"].as_str().is_none_or(str::is_empty)
+        {
+            return Err("the classify window must end in a nonempty user message".to_owned());
+        }
         let mut labels = BTreeSet::new();
         for tier in body["tiers"]
             .as_array()
@@ -284,6 +308,41 @@ fn jev_image_requests_require_the_documented_opt_in() {
     let error = check_caller_request(&table, "jev", "decide", &missing_header)
         .expect_err("the image request requires the opt-in");
     assert!(error.contains("TypeSafe-Danger-Zone-Images"), "{error}");
+}
+
+#[test]
+fn caller_path_must_match_the_declared_route() {
+    let table = table();
+    let mut whole = table.cases["classify-jev"].caller["classify"]["whole"].clone();
+    whole["path"] = sonic_rs::json!("/busbar/decisions/v1/classiffy");
+    let error = check_caller_request(&table, "classify", "classify", &whole)
+        .expect_err("a misspelled caller path must fail the guard");
+    assert!(error.contains("expected caller path"), "{error}");
+}
+
+#[test]
+fn classify_windows_end_in_a_nonempty_user_message() {
+    let table = table();
+    let mut whole = table.cases["classify-jev"].caller["classify"]["whole"].clone();
+    whole["body"]["messages"] = sonic_rs::json!([
+        {"role": "assistant", "text": ""},
+        {"role": "user", "text": "Continue"}
+    ]);
+    check_caller_request(&table, "classify", "classify", &whole)
+        .expect("an empty assistant turn can precede a nonempty user turn");
+
+    for last in [
+        sonic_rs::json!({"role": "assistant", "text": "See above"}),
+        sonic_rs::json!({"role": "user", "text": ""}),
+    ] {
+        whole["body"]["messages"][1] = last;
+        let error = check_caller_request(&table, "classify", "classify", &whole)
+            .expect_err("an invalid final turn must fail the guard");
+        assert!(
+            error.contains("must end in a nonempty user message"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -366,6 +425,39 @@ fn openai_message_json_parts_require_objects() {
         assert!(
             check_caller_request(&table, "openai-decisions", "decide", &whole).is_err(),
             "the message accepted invalid JSON data: {whole:?}"
+        );
+    }
+}
+
+#[test]
+fn openai_message_parts_match_their_role() {
+    let table = table();
+    let mut whole = table.cases["openai-image"].caller["openai-decisions"]["whole"].clone();
+    let input_text = sonic_rs::json!({"type": "input_text", "text": "Read this"});
+    let input_json = sonic_rs::json!({"type": "input_json", "data": {"nested": true}});
+    let output_text = sonic_rs::json!({"type": "output_text", "text": "I read it"});
+    whole["body"]["input"] = sonic_rs::json!([
+        {"role": "developer", "content": [input_text.clone()]},
+        {"role": "system", "type": "message", "content": [input_text.clone()]},
+        {"role": "user", "content": [input_json.clone()]},
+        {"role": "assistant", "type": "message", "content": [
+            output_text.clone(), {"type": "refusal", "refusal": "I cannot share it"}
+        ]}
+    ]);
+    check_caller_request(&table, "openai-decisions", "decide", &whole)
+        .expect("each message uses content parts documented for its role");
+
+    for (role, part) in [
+        ("developer", input_json.clone()),
+        ("system", input_json.clone()),
+        ("assistant", input_json),
+        ("assistant", input_text),
+        ("user", output_text),
+    ] {
+        whole["body"]["input"] = sonic_rs::json!([{"role": role, "content": [part]}]);
+        assert!(
+            check_caller_request(&table, "openai-decisions", "decide", &whole).is_err(),
+            "{role} accepted a part for another role: {whole:?}"
         );
     }
 }
@@ -892,7 +984,7 @@ fn every_transcription_is_read_and_rests_on_pinned_lines() {
 }
 
 /// A caller's request on its route, as core hands it to the plane.
-fn plane_in<'a>(route: u32, path: &'static str, headers: &'a [Pair<'a>]) -> PlaneIn<'a> {
+fn plane_in<'a>(route: u32, path: &'a str, headers: &'a [Pair<'a>]) -> PlaneIn<'a> {
     PlaneIn {
         route,
         flags: 0,
@@ -922,12 +1014,15 @@ fn the_plane_declines_exactly_the_refused_rows() {
     let mut faults = Vec::new();
     for cell in &table.cells {
         let case = &table.cases[&cell.case];
-        let (_, route, path, _) = CALLERS
-            .iter()
-            .find(|(c, _, _, op)| *c == cell.caller && *op == cell.op)
-            .expect("every row's caller is a route (checked above)");
         let caller = expanded(&case.caller[&cell.caller], &cell.caller, &cell.upstream);
         let whole = &caller["whole"];
+        let (route, path) = match caller_route(&cell.caller, &cell.op, whole) {
+            Ok(route) => route,
+            Err(why) => {
+                faults.push(format!("cells.tsv:{} ({}): {why}", cell.line, cell.label()));
+                continue;
+            }
+        };
         let body = whole
             .get("body")
             .map(|b| sonic_rs::to_vec(b).expect("a body serializes"))
@@ -950,15 +1045,12 @@ fn the_plane_declines_exactly_the_refused_rows() {
         }
         let mut answered = false;
         let mut billed = false;
-        let mut session = match port.request(
-            &plane_in(*route, *path, &headers),
-            &body,
-            &mut |out| match out {
-                PlaneOut::Respond { .. } => answered = true,
-                PlaneOut::Usage { .. } => billed = true,
-                _ => {}
-            },
-        ) {
+        let request = plane_in(route, path, &headers);
+        let mut session = match port.request(&request, &body, &mut |out| match out {
+            PlaneOut::Respond { .. } => answered = true,
+            PlaneOut::Usage { .. } => billed = true,
+            _ => {}
+        }) {
             Ok(session) => session,
             Err(error) => {
                 faults.push(format!(
@@ -1098,10 +1190,15 @@ fn the_plane_declines_exactly_the_refused_rows() {
                 ));
             }
         }
-        port.end(session, &mut |out| {
+        if let Err(error) = port.end(session, &mut |out| {
             billed |= matches!(out, PlaneOut::Usage { .. });
-        })
-        .ok();
+        }) {
+            faults.push(format!(
+                "cells.tsv:{} ({}): ending the request failed: {error:?}",
+                cell.line,
+                cell.label()
+            ));
+        }
         if refused && billed {
             faults.push(format!(
                 "cells.tsv:{} ({}): the plane billed a refused request",

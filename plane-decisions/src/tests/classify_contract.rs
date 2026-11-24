@@ -441,7 +441,7 @@ fn openai_each_unsupported_answer_is_refused() {
             openai(
                 r#""t00""#,
                 "0.75",
-                r#"[{"value":"t00","probability":0.75},{"value":"t01","probability":0.125},{"value":"zzz","probability":0.125}]"#,
+                r#"[{"value":"t00","probability":0.75},{"value":"zzz","probability":0.25}]"#,
             ),
         ),
         (

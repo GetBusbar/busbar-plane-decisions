@@ -319,8 +319,8 @@ struct Answered {
     status: Option<u16>,
     headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
-    /// `(class, amount, source)`.
-    usage: Vec<(String, u64, u32)>,
+    /// `(class, amount, scale, source)`.
+    usage: Vec<(String, u64, u32, u32)>,
 }
 
 impl Answered {
@@ -332,9 +332,9 @@ impl Answered {
             PlaneOut::Usage {
                 class,
                 amount,
+                scale,
                 source,
-                ..
-            } => self.usage.push((class.to_owned(), amount, source)),
+            } => self.usage.push((class.to_owned(), amount, scale, source)),
             _ => {}
         }
     }
@@ -428,6 +428,11 @@ fn exchange(
     );
     let mut sent = Sent::default();
     port.upstream(&mut session, target, &mut |out| match out {
+        PlaneOut::Attempt { verdict, .. } => assert_ne!(
+            verdict,
+            p::ATT_DECLINE,
+            "a declined attempt cannot receive a provider response"
+        ),
         PlaneOut::UpMethod(value) => sent.method.push_str(value),
         PlaneOut::UpPath(value) => sent.path.push_str(value),
         PlaneOut::UpBody(value) => sent.body.extend_from_slice(value),
@@ -666,23 +671,46 @@ fn vendor_spec_jev_answers_relay_whole_and_bill_their_usage() {
             assert_eq!(
                 answered.usage,
                 [
-                    ("decision".to_owned(), 1, p::SRC_FLOOR),
+                    ("decision".to_owned(), 1, 0, p::SRC_FLOOR),
                     (
                         "input_tokens".to_owned(),
                         tokens("input_tokens"),
+                        0,
                         p::SRC_REPORTED
                     ),
                     (
                         "output_tokens".to_owned(),
                         tokens("output_tokens"),
+                        0,
                         p::SRC_REPORTED
                     ),
-                    ("request".to_owned(), 1, p::SRC_REPORTED),
+                    ("request".to_owned(), 1, 0, p::SRC_REPORTED),
                 ],
                 "{name}"
             );
         }
     }
+}
+
+/// A legacy fractional count reaches the host as exact millionths.
+#[test]
+fn jev_fractional_decisions_emit_their_decimal_scale() {
+    let (_, question) = request_examples(&spec()).swap_remove(0);
+    let (_, answered) = exchange(
+        &request(R_SYSTEMONE, SYSTEMONE, &[]),
+        &question,
+        &target("jev", "jev-latest"),
+        200,
+        br#"{"usage":{"units":2.5}}"#,
+        1,
+    );
+    assert_eq!(
+        answered.usage,
+        [
+            ("decision".to_owned(), 2_500_000, 6, p::SRC_REPORTED),
+            ("request".to_owned(), 1, 0, p::SRC_REPORTED),
+        ]
+    );
 }
 
 /// The far end's own 400 and 422 documents (the spec's error schemas) are relayed whole and bill
@@ -969,18 +997,20 @@ fn vendor_spec_jev_multipart_request_reaches_the_far_end_byte_for_byte() {
     assert_eq!(
         answered.usage,
         [
-            ("decision".to_owned(), 1, p::SRC_FLOOR),
+            ("decision".to_owned(), 1, 0, p::SRC_FLOOR),
             (
                 "input_tokens".to_owned(),
                 tokens("input_tokens"),
+                0,
                 p::SRC_REPORTED
             ),
             (
                 "output_tokens".to_owned(),
                 tokens("output_tokens"),
+                0,
                 p::SRC_REPORTED
             ),
-            ("request".to_owned(), 1, p::SRC_REPORTED),
+            ("request".to_owned(), 1, 0, p::SRC_REPORTED),
         ]
     );
 }
@@ -1222,8 +1252,8 @@ fn vendor_spec_nanojev_answer_bills_the_states_it_evaluated() {
         assert_eq!(
             answered.usage,
             [
-                ("decision".to_owned(), ids.len() as u64, p::SRC_REPORTED),
-                ("request".to_owned(), 1, p::SRC_REPORTED),
+                ("decision".to_owned(), ids.len() as u64, 0, p::SRC_REPORTED),
+                ("request".to_owned(), 1, 0, p::SRC_REPORTED),
             ]
         );
     }
@@ -1935,11 +1965,13 @@ fn vendor_spec_gemini_published_answers_relay_and_bill_the_stated_usage() {
                             (
                                 "input_tokens".to_owned(),
                                 tokens("total_input_tokens"),
+                                0,
                                 p::SRC_REPORTED
                             ),
                             (
                                 "output_tokens".to_owned(),
                                 tokens("total_output_tokens"),
+                                0,
                                 p::SRC_REPORTED
                             ),
                         ]
@@ -2228,10 +2260,10 @@ fn openai_member<'a>(model: &'a str, base: &'a str) -> TargetIn<'a> {
 }
 
 /// The input and output tokens a unit bills, as reported, and nothing else.
-fn openai_tokens(input: u64, output: u64) -> Vec<(String, u64, u32)> {
+fn openai_tokens(input: u64, output: u64) -> Vec<(String, u64, u32, u32)> {
     vec![
-        ("input_tokens".to_owned(), input, p::SRC_REPORTED),
-        ("output_tokens".to_owned(), output, p::SRC_REPORTED),
+        ("input_tokens".to_owned(), input, 0, p::SRC_REPORTED),
+        ("output_tokens".to_owned(), output, 0, p::SRC_REPORTED),
     ]
 }
 
@@ -2584,7 +2616,7 @@ fn vendor_spec_openai_an_unreadable_input_count_bills_nothing_and_is_audited() {
     assert!(text(OPENAI_REFERENCE)
         .contains("`format: int64`, `minimum: -2147483648`, `maximum: 2147483647`"));
     let pointer = "/usage/input_tokens";
-    let output_only = vec![("output_tokens".to_owned(), 0, p::SRC_REPORTED)];
+    let output_only = vec![("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED)];
     for value in ["-1", "42.5", "null", "\"42\""] {
         let answer = openai_answer_with(
             r#""input_tokens": 42,"#,
@@ -2737,7 +2769,7 @@ fn vendor_spec_openai_cut_audits_a_completed_invalid_measurement() {
     );
     assert_eq!(
         unit.answered.usage,
-        [("output_tokens".to_owned(), 3, p::SRC_REPORTED)]
+        [("output_tokens".to_owned(), 3, 0, p::SRC_REPORTED)]
     );
 }
 

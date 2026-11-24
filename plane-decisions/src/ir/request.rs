@@ -1,8 +1,6 @@
-//! The caller's request as the IR states it: the one read of its JSON document (valid, bounded,
-//! and what its top-level `model` is and where), the refusal of a body that names no routable
-//! model, and the `upstream_model` splice at the place the read kept. It names no dialect: what an
-//! ingress dialect asks beyond the read ([`Rules`]) is stated by that dialect's request reader and
-//! reached through the registry ([`crate::dialect::request`]).
+//! The request syntax walk locates the caller's top-level `model`. Native attempts reuse the
+//! cached name and byte span to substitute an upstream model.
+//! Each ingress dialect supplies its additional [`Rules`] through [`crate::dialect::request`].
 
 use crate::doc::{self, Unescaped};
 
@@ -113,8 +111,8 @@ pub struct At {
 
 /// Validate the bounded UTF-8 JSON document and read only its top-level `model` (its last
 /// spelling) and where its value sits in `body`. Decision content has uniform syntax rules,
-/// regardless of field names; numeric values remain opaque. This is the one walk of the whole
-/// document a request makes; the session keeps the place for its splice ([`spliced_at`]).
+/// regardless of field names. Numeric values remain opaque. The session keeps the model and
+/// its location so native attempts can call [`splice_parts`] without searching for it again.
 pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
@@ -412,39 +410,26 @@ impl<'b> Skip<'b> {
     }
 }
 
-/// The `upstream_model` splice from what the one read of the body kept (`kept`: the model it
-/// named and where): `body` with that value replaced by `upstream` when the body names a model
-/// and it differs from `upstream`, appended to `out`; whether it was. Nothing of `body` is
-/// walked or searched: an attempt costs no second read of the request.
-#[must_use]
-pub fn spliced_kept(
-    body: &[u8],
+/// Borrow the bytes around the cached model value and encode only its replacement.
+/// An absent target, unchanged model, or invalid span leaves the body and scratch untouched.
+pub(crate) fn splice_parts<'a>(
+    body: &'a [u8],
     kept: Option<(&ModelRead, At)>,
-    upstream: &str,
-    out: &mut Vec<u8>,
-) -> bool {
+    upstream: Option<&str>,
+    scratch: &'a mut Vec<u8>,
+) -> Option<[&'a [u8]; 3]> {
+    let upstream = upstream?;
     let Some((ModelRead::Text(named), at)) = kept else {
-        return false;
+        return None;
     };
-    if named == upstream {
-        return false;
+    if named == upstream || at.start >= at.end {
+        return None;
     }
-    spliced_at(body, at, upstream, out)
-}
-
-/// The `upstream_model` splice: `body` with the value at `at` (its top-level `model`'s, as
-/// [`read_model`] found it) replaced by `upstream`, appended to `out`; whether it was (`false`
-/// when `at` is not in `body`, and `out` is then as it was). Nothing of `body` is searched.
-#[must_use]
-pub fn spliced_at(body: &[u8], at: At, upstream: &str, out: &mut Vec<u8>) -> bool {
-    let (Some(head), Some(tail)) = (body.get(..at.start), body.get(at.end..)) else {
-        return false;
-    };
-    out.reserve(head.len() + upstream.len() + 2 + tail.len());
-    out.extend_from_slice(head);
-    doc::push_string(out, upstream.bytes());
-    out.extend_from_slice(tail);
-    true
+    let prefix = body.get(..at.start)?;
+    let suffix = body.get(at.end..)?;
+    scratch.clear();
+    doc::push_string(scratch, upstream.bytes());
+    Some([prefix, scratch.as_slice(), suffix])
 }
 
 /// Whether the whole body is bounded UTF-8 JSON. Numeric syntax is validated without

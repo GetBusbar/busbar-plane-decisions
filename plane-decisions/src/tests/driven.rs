@@ -1,7 +1,7 @@
 use super::*;
 use crate::codec::tests::read_raw;
 use crate::dialect::{self, jev};
-use crate::ir::request::{named_in, read_model, spliced_at, spliced_kept, Unrouted};
+use crate::ir::request::{named_in, read_model, splice_parts, At, Unrouted};
 use crate::ops;
 use crate::reading::reported;
 
@@ -48,11 +48,9 @@ fn readable(body: &[u8]) -> Result<Option<ModelRead>, Unrouted> {
 /// The splice as an attempt makes it: at the place the body's one read found its `model`, where
 /// that names another model than `upstream`.
 fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
-    let Ok(Some((ModelRead::Text(named), at))) = read_model(body) else {
-        return None;
-    };
-    let mut out = Vec::new();
-    (named != upstream && spliced_at(body, at, upstream, &mut out)).then_some(out)
+    let (named, at) = read_model(body).ok().flatten()?;
+    let mut scratch = Vec::new();
+    splice_parts(body, Some((&named, at)), Some(upstream), &mut scratch).map(|parts| parts.concat())
 }
 
 /// `text` as `serde_json` spells it, where it is a document.
@@ -411,6 +409,23 @@ fn the_splice_rewrites_the_top_level_model_value_alone() {
         Some(&br#"{"model":"q\"x"}"#[..]),
         "the value is written as a JSON string"
     );
+}
+
+#[test]
+fn invalid_cached_model_spans_leave_the_splice_scratch_untouched() {
+    let body = br#"{"model":"m"}"#;
+    let named = ModelRead::Text("m".to_owned());
+    let mut scratch = b"previous".to_vec();
+    for (start, end) in [(11, 9), (9, 9), (9, body.len() + 1), (usize::MAX, 12)] {
+        assert!(splice_parts(
+            body,
+            Some((&named, At { start, end })),
+            Some("up"),
+            &mut scratch
+        )
+        .is_none());
+        assert_eq!(scratch, b"previous");
+    }
 }
 
 /// BILLABLE SUCCESS ONLY: the request fee is counted once for a far end's 2xx answer with no
@@ -1358,6 +1373,7 @@ fn exact_decimal_counts_survive_every_fragment_boundary() {
         ("0.000001", 1, Source::ReportedMicros),
         ("0.000000", 0, Source::Reported),
         ("0e+2147483648", 0, Source::Reported),
+        ("-0e2147483648", 0, Source::Reported),
         ("0.000E-2147483649", 0, Source::Reported),
         ("0e99999999999999999999999999999", 0, Source::Reported),
         (
@@ -1547,7 +1563,6 @@ fn refused_decision_counts_never_become_a_floor() {
         "0e２",
         "00e2147483648",
         "0.e2147483648",
-        "-0e2147483648",
         "+0e2147483648",
         "1e2147483648",
         "1e-2147483649",
@@ -1960,7 +1975,7 @@ fn body_walked_once() {
         get(&DIALECT_LOOKUPS),
     );
     let mut session = port.request(&req, body, &mut |_| {}).unwrap();
-    for (attempt, model) in [(1, "up"), (2, "m")] {
+    for (attempt, model) in [(1, "up\"\\\n"), (2, "m"), (3, "")] {
         let target = TargetIn {
             attempt,
             flags: 0,
@@ -1972,22 +1987,20 @@ fn body_walked_once() {
             params: &[],
             admission: &[],
         };
-        let mut sent = Vec::new();
+        let mut sent = None;
         let mut fields = Vec::new();
         port.upstream(&mut session, &target, &mut |item| match item {
-            PlaneOut::UpBody(piece) => sent.extend_from_slice(piece),
+            PlaneOut::UpBody(piece) => assert!(sent.replace(piece.to_vec()).is_none()),
             PlaneOut::Header(name, _) => fields.push(name.to_ascii_lowercase()),
             _ => {}
         })
         .unwrap();
-        if attempt == 1 {
-            assert_eq!(
-                sent,
-                br#"{ "state":{"model":"inner","n":1e400}, "model" : "up" }"#
-            );
+        let expected = if attempt == 1 {
+            br#"{ "state":{"model":"inner","n":1e400}, "model" : "up\"\\\n" }"#.as_slice()
         } else {
-            assert_eq!(sent, body);
-        }
+            body.as_slice()
+        };
+        assert_eq!(sent.as_deref(), Some(expected));
         assert!(fields.iter().any(|name| name == "x-trace"));
         assert!(fields.iter().any(|name| name == "accept-language"));
         assert!(!fields.iter().any(|name| name == "host"));
@@ -2020,7 +2033,8 @@ fn the_plane_never_searches_a_body_it_already_read() {
     use crate::counts::{get, VALIDITY_WALKS};
 
     let plane = include_str!("../plane.rs");
-    assert!(plane.contains("request::spliced_kept("));
+    assert!(plane.contains("request::splice_parts("));
+    assert!(plane.contains("out.put_parts(tag::UP_BODY, &parts)"));
     assert_eq!(
         plane.matches("crate::dialect::read_facts(").count(),
         2,
@@ -2041,10 +2055,14 @@ fn the_plane_never_searches_a_body_it_already_read() {
     for body in [br#"{"model":"before"}"#.as_slice(), br#"{"model":"after"}"#] {
         let facts = crate::dialect::read_facts(crate::dialect::DIALECT_OPENAI, body);
         let (named, at) = facts.model.expect("readable body").expect("named model");
+        let mut scratch = Vec::new();
         for _ in 0..2 {
-            let mut sent = Vec::new();
-            assert!(spliced_kept(body, Some((&named, at)), "up", &mut sent));
-            assert_eq!(sent, br#"{"model":"up"}"#);
+            let [prefix, model, suffix] =
+                splice_parts(body, Some((&named, at)), Some("up"), &mut scratch).unwrap();
+            assert!(core::ptr::eq(prefix, &body[..at.start]));
+            assert!(core::ptr::eq(suffix, &body[at.end..]));
+            assert_eq!(model, br#""up""#);
+            assert_eq!(scratch, br#""up""#);
         }
     }
     assert_eq!(get(&VALIDITY_WALKS) - walks, 2);

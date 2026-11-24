@@ -16,12 +16,9 @@ pub(crate) fn facts(body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
 /// The members a request may have, in the order [`request`] holds them.
 const TOP: [&str; 6] = ["model", "input", "questions", "images", "audio", "videos"];
 
-/// The request `body` states. The body is a decision document already: the session's body is
-/// checked when it arrives and again when a hook's rewrite replaces it, so an attempt and the
-/// answer's normalization read it without walking it whole again.
-///
-/// The body's own members are found in one walk of it. A body carrying media is megabytes long,
-/// and each lookup by name is a walk of all of it.
+/// Reads a request whose JSON syntax was checked at ingress or when a hook replaced it.
+/// Each call scans the top-level object once to locate all six member spans. Translation
+/// calls this during request rendering and again during answer normalization.
 pub(crate) fn request(body: &[u8]) -> Result<Request<'_>> {
     let mut top: [Option<&[u8]>; 6] = [None; 6];
     let mut known = true;

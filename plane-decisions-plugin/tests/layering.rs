@@ -163,13 +163,22 @@ fn use_branches(tokens: &[TokenTree]) -> impl Iterator<Item = &[TokenTree]> {
     tokens.split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
 }
 
+#[derive(PartialEq, Eq)]
+enum UseKind {
+    Name,
+    Glob,
+    GroupedSelf,
+}
+
+struct UseBinding {
+    name: String,
+    path: Vec<String>,
+    kind: UseKind,
+}
+
 /// Collect each binding in a use tree together with its source path. A grouped `self`
 /// binds the last path component, as in `use crate::dialect::{self as registry}`.
-fn use_bindings(
-    tokens: &[TokenTree],
-    path: &mut Vec<String>,
-    bindings: &mut Vec<(String, Vec<String>)>,
-) {
+fn use_bindings(tokens: &[TokenTree], path: &mut Vec<String>, bindings: &mut Vec<UseBinding>) {
     match tokens {
         [TokenTree::Group(group)] if group.delimiter() == Delimiter::Brace => {
             let branches: Vec<_> = group.stream().into_iter().collect();
@@ -178,7 +187,11 @@ fn use_bindings(
             }
         }
         [TokenTree::Punct(star)] if star.as_char() == '*' => {
-            bindings.push(("*".to_owned(), path.clone()));
+            bindings.push(UseBinding {
+                name: "*".to_owned(),
+                path: path.clone(),
+                kind: UseKind::Glob,
+            });
         }
         [TokenTree::Ident(ident), tail @ ..] => {
             let ident = ident.to_string();
@@ -199,7 +212,15 @@ fn use_bindings(
                     _ => None,
                 };
                 if let Some(binding) = binding {
-                    bindings.push((binding, path.clone()));
+                    bindings.push(UseBinding {
+                        name: binding,
+                        path: path.clone(),
+                        kind: if grouped_self {
+                            UseKind::GroupedSelf
+                        } else {
+                            UseKind::Name
+                        },
+                    });
                 }
             }
             if !grouped_self {
@@ -211,37 +232,75 @@ fn use_bindings(
 }
 
 #[derive(Default, Clone)]
-struct Scope {
+struct Names {
     aliases: BTreeSet<String>,
     glob_readers: BTreeSet<&'static str>,
-    ancestor_aliases: Vec<BTreeSet<String>>,
+}
+
+#[derive(Default, Clone)]
+struct Scope {
+    names: Names,
+    // Each parent and the name of the child entered from it. A block-local module
+    // is reachable through self/super but has no name in its parent module.
+    ancestors: Vec<(Option<String>, Names)>,
 }
 
 impl Scope {
-    fn child(&self, module_names: BTreeSet<String>) -> Self {
-        let mut ancestors = self.ancestor_aliases.clone();
-        ancestors.push(module_names);
+    fn child(&self, child_name: Option<String>, module_names: Names) -> Self {
+        let mut ancestors = self.ancestors.clone();
+        ancestors.push((child_name, module_names));
         Self {
-            ancestor_aliases: ancestors,
+            ancestors,
             ..Self::default()
         }
     }
 
     fn ancestor_alias(&self, parents: usize, name: &str) -> bool {
-        self.ancestor_aliases
+        self.ancestors
             .iter()
             .rev()
             .nth(parents - 1)
-            .is_some_and(|aliases| aliases.contains(name))
+            .is_some_and(|(_, names)| names.aliases.contains(name))
+    }
+
+    fn qualified_glob_reader(&self, path: &[String], module: &Names) -> Option<String> {
+        let (name, prefix) = path.split_last()?;
+        let depth = self.ancestors.len();
+        let (start, suffix) = match prefix {
+            [root, rest @ ..] if root == "crate" => (0, rest),
+            [root, rest @ ..] if root == "self" => (depth, rest),
+            [root, ..] if root == "super" => {
+                let levels = prefix.iter().take_while(|part| *part == "super").count();
+                (depth.checked_sub(levels)?, &prefix[levels..])
+            }
+            _ => return None,
+        };
+        let target = start + suffix.len();
+        let steps = self.ancestors.get(start..target)?;
+        if !steps
+            .iter()
+            .zip(suffix)
+            .all(|((child, _), part)| child.as_ref() == Some(part))
+        {
+            return None;
+        }
+        let names = self
+            .ancestors
+            .get(target)
+            .map_or(module, |(_, names)| names);
+        names
+            .glob_readers
+            .contains(name.as_str())
+            .then(|| path.join("::"))
     }
 
     fn refers_to_module(
         &self,
         path: &[String],
         module: &str,
-        module_names: Option<&BTreeSet<String>>,
+        module_names: Option<&Names>,
     ) -> bool {
-        let depth = self.ancestor_aliases.len();
+        let depth = self.ancestors.len();
         let parents = path.iter().take_while(|name| *name == "super").count();
         if parents > 0 {
             return match &path[parents..] {
@@ -256,16 +315,17 @@ impl Scope {
             [root, name] if root == "crate" => {
                 name == module
                     || self
-                        .ancestor_aliases
+                        .ancestors
                         .first()
-                        .unwrap_or(module_names.unwrap_or(&self.aliases))
+                        .map_or(module_names.unwrap_or(&self.names), |(_, names)| names)
+                        .aliases
                         .contains(name)
             }
             [root, name] if root == "self" => {
                 (depth == 0 && name == module)
-                    || module_names.unwrap_or(&self.aliases).contains(name)
+                    || module_names.unwrap_or(&self.names).aliases.contains(name)
             }
-            [name] => (depth == 0 && name == module) || self.aliases.contains(name),
+            [name] => (depth == 0 && name == module) || self.names.aliases.contains(name),
             _ => false,
         }
     }
@@ -273,7 +333,7 @@ impl Scope {
 
 struct UseItem {
     end: usize,
-    bindings: Vec<(String, Vec<String>)>,
+    bindings: Vec<UseBinding>,
 }
 
 fn use_items(tokens: &[TokenTree]) -> BTreeMap<usize, UseItem> {
@@ -308,7 +368,7 @@ fn scope_for(
     tokens: &[TokenTree],
     rule: PathRule<'_>,
     inherited: &Scope,
-    module_names: Option<&BTreeSet<String>>,
+    module_names: Option<&Names>,
     uses: &BTreeMap<usize, UseItem>,
 ) -> Scope {
     let bindings = || uses.values().flat_map(|item| &item.bindings);
@@ -318,34 +378,41 @@ fn scope_for(
             if keyword == "mod" {
                 let name = name.to_string();
                 scope
+                    .names
                     .aliases
                     .remove(name.strip_prefix("r#").unwrap_or(&name));
             }
         }
     }
-    for (binding, _) in bindings() {
-        scope.aliases.remove(binding);
+    for binding in bindings() {
+        scope.names.aliases.remove(&binding.name);
     }
     loop {
-        let previous = scope.aliases.len();
-        for (binding, path) in bindings() {
-            if binding != "*" && scope.refers_to_module(path, rule.module(), module_names) {
-                scope.aliases.insert(binding.clone());
+        let previous = scope.names.aliases.len();
+        for binding in bindings() {
+            if binding.kind != UseKind::Glob
+                && scope.refers_to_module(&binding.path, rule.module(), module_names)
+            {
+                scope.names.aliases.insert(binding.name.clone());
             }
         }
-        if scope.aliases.len() == previous {
+        if scope.names.aliases.len() == previous {
             break;
         }
     }
     if matches!(rule, PathRule::Governance) {
-        if bindings().any(|(binding, path)| {
-            binding == "*" && scope.refers_to_module(path, rule.module(), module_names)
+        if bindings().any(|binding| {
+            binding.kind == UseKind::Glob
+                && scope.refers_to_module(&binding.path, rule.module(), module_names)
         }) {
-            scope.glob_readers.extend(DRIVEN_READERS.iter().copied());
+            scope
+                .names
+                .glob_readers
+                .extend(DRIVEN_READERS.iter().copied());
         }
-        // Each explicit import shadows just its own glob binding.
-        for (binding, _) in bindings() {
-            scope.glob_readers.remove(binding.as_str());
+        // A grouped self import binds only the type namespace.
+        for binding in bindings().filter(|binding| binding.kind == UseKind::Name) {
+            scope.names.glob_readers.remove(binding.name.as_str());
         }
     }
     scope
@@ -379,7 +446,7 @@ impl PathRule<'_> {
         path: &[String],
         glob: bool,
         scope: &Scope,
-        module_names: &BTreeSet<String>,
+        module_names: &Names,
     ) -> Option<String> {
         let refers =
             |prefix: &[String]| scope.refers_to_module(prefix, self.module(), Some(module_names));
@@ -416,11 +483,14 @@ impl PathRule<'_> {
     ) -> syn::Result<Vec<String>> {
         let mut found = Vec::new();
         // foo/mod.rs and foo.rs share a parent. Seed the same scope chain as inline modules.
-        let module_path = relative.strip_suffix("/mod.rs").unwrap_or(relative);
+        let module_path = relative
+            .strip_suffix("/mod.rs")
+            .or_else(|| relative.strip_suffix(".rs"))
+            .unwrap_or(relative);
         let mut scope = Scope::default();
         let mut parent_tokens = Vec::new();
-        for end in std::iter::once(0).chain(module_path.match_indices('/').map(|(i, _)| i)) {
-            let parent = &module_path[..end];
+        let mut parent = String::new();
+        for child in module_path.split('/').filter(|_| relative != "lib.rs") {
             let name = parent.rsplit('/').next().unwrap_or_default();
             let inline = parent_tokens.windows(3).find_map(|window| match window {
                 [TokenTree::Ident(keyword), TokenTree::Ident(ident), TokenTree::Group(body)]
@@ -446,15 +516,27 @@ impl PathRule<'_> {
                     .unwrap_or_default()
             };
             parent_tokens = stream.into_iter().collect();
-            let aliases = scope_for(
+            let mut names = scope_for(
                 &parent_tokens,
                 self,
                 &scope,
                 None,
                 &use_items(&parent_tokens),
             )
-            .aliases;
-            scope = scope.child(aliases);
+            .names;
+            if !names.glob_readers.is_empty() {
+                let parent = syn::parse2::<syn::File>(parent_tokens.iter().cloned().collect())?;
+                for ident in parent.items.iter().filter_map(value_declaration) {
+                    names
+                        .glob_readers
+                        .remove(ident.to_string().trim_start_matches("r#"));
+                }
+            }
+            scope = scope.child(Some(child.to_owned()), names);
+            if !parent.is_empty() {
+                parent.push('/');
+            }
+            parent.push_str(child);
         }
         let stream: TokenStream = source.parse()?;
         let mut readers = ReaderSyntax::default();
@@ -466,7 +548,17 @@ impl PathRule<'_> {
     }
 }
 
-/// Record actual bare path expressions and free value declarations. Associated item names do
+fn value_declaration(item: &syn::Item) -> Option<&proc_macro2::Ident> {
+    match item {
+        syn::Item::Fn(f) => Some(&f.sig.ident),
+        syn::Item::Const(c) => Some(&c.ident),
+        syn::Item::Static(s) => Some(&s.ident),
+        syn::Item::Struct(s) if !matches!(s.fields, syn::Fields::Named(_)) => Some(&s.ident),
+        _ => None,
+    }
+}
+
+/// Record reader path expressions and free value declarations. Associated item names do
 /// not bind a bare name in sibling methods. Parameter and local patterns bind values in the body.
 #[derive(Default)]
 struct ReaderSyntax {
@@ -489,10 +581,10 @@ impl Visit<'_> for BindPattern<'_> {
 }
 
 impl ReaderSyntax {
-    fn record_path(&mut self, ident: &proc_macro2::Ident) {
+    fn record_path(&mut self, ident: &proc_macro2::Ident, qualified: bool) {
         let name = ident.to_string();
         let name = name.trim_start_matches("r#");
-        if DRIVEN_READERS.contains(&name) && !self.bound.contains(name) {
+        if DRIVEN_READERS.contains(&name) && (qualified || !self.bound.contains(name)) {
             self.paths.insert(ident.span().byte_range().start);
         }
     }
@@ -521,10 +613,9 @@ impl ReaderSyntax {
                 TokenTree::Group(group) => self.macro_calls(group.stream()),
                 TokenTree::Ident(ident)
                     if matches!(tokens.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
-                        && !(i >= 2 && path_tail(&tokens[i - 2..i]).is_some())
                         && !matches!(&tokens[..i], [.., TokenTree::Punct(p)] if matches!(p.as_char(), '.' | '$')) =>
                 {
-                    self.record_path(ident);
+                    self.record_path(ident, i >= 2 && path_tail(&tokens[i - 2..i]).is_some());
                 }
                 _ => {}
             }
@@ -534,13 +625,7 @@ impl ReaderSyntax {
 
 impl Visit<'_> for ReaderSyntax {
     fn visit_item(&mut self, item: &syn::Item) {
-        let ident = match item {
-            syn::Item::Fn(f) => Some(&f.sig.ident),
-            syn::Item::Const(c) => Some(&c.ident),
-            syn::Item::Static(s) => Some(&s.ident),
-            _ => None,
-        };
-        if let Some(ident) = ident {
+        if let Some(ident) = value_declaration(item) {
             self.declarations.insert(ident.span().byte_range().start);
         }
         // A nested item cannot capture its enclosing function's local values.
@@ -625,11 +710,10 @@ impl Visit<'_> for ReaderSyntax {
     }
 
     fn visit_expr_path(&mut self, expr: &syn::ExprPath) {
-        if expr.qself.is_none()
-            && expr.path.leading_colon.is_none()
-            && expr.path.segments.len() == 1
-        {
-            self.record_path(&expr.path.segments[0].ident);
+        if expr.qself.is_none() && expr.path.leading_colon.is_none() {
+            if let Some(last) = expr.path.segments.last() {
+                self.record_path(&last.ident, expr.path.segments.len() > 1);
+            }
         }
         visit::visit_expr_path(self, expr);
     }
@@ -657,14 +741,14 @@ fn find_paths(
     stream: TokenStream,
     rule: PathRule<'_>,
     inherited: &Scope,
-    module_names: Option<&BTreeSet<String>>,
+    module_names: Option<&Names>,
     readers: &ReaderSyntax,
     found: &mut Vec<String>,
 ) {
     let tokens: Vec<_> = stream.into_iter().collect();
     let uses = use_items(&tokens);
     let mut scope = scope_for(&tokens, rule, inherited, module_names, &uses);
-    if !scope.glob_readers.is_empty() {
+    if !scope.names.glob_readers.is_empty() {
         for token in &tokens {
             if let TokenTree::Ident(ident) = token {
                 if readers
@@ -672,13 +756,15 @@ fn find_paths(
                     .contains(&ident.span().byte_range().start)
                 {
                     scope
+                        .names
                         .glob_readers
                         .remove(ident.to_string().trim_start_matches("r#"));
                 }
             }
         }
     }
-    let module_names = module_names.unwrap_or(&scope.aliases);
+    let at_module_level = module_names.is_none();
+    let module_names = module_names.unwrap_or(&scope.names);
     let mut next_code = 0;
     for (i, token) in tokens.iter().enumerate() {
         if i < next_code {
@@ -686,9 +772,16 @@ fn find_paths(
         }
         if let Some(item) = uses.get(&i) {
             let mut reported = BTreeSet::new();
-            for (binding, path) in &item.bindings {
-                if let Some(hit) = rule.prohibited_path(path, binding == "*", &scope, module_names)
-                {
+            for binding in &item.bindings {
+                let path = &binding.path;
+                let direct =
+                    rule.prohibited_path(path, binding.kind == UseKind::Glob, &scope, module_names);
+                let hit = if direct.is_none() && binding.kind == UseKind::Name {
+                    scope.qualified_glob_reader(path, module_names)
+                } else {
+                    direct
+                };
+                if let Some(hit) = hit {
                     if reported.insert(hit.clone()) {
                         found.push(hit);
                     }
@@ -700,12 +793,16 @@ fn find_paths(
         let qualified = i >= 2 && path_tail(&tokens[i - 2..i]).is_some();
         let qualifier = match token {
             TokenTree::Group(group) => {
-                let nested_module = matches!(
-                    &tokens[..i],
-                    [.., TokenTree::Ident(keyword), TokenTree::Ident(_)] if keyword == "mod"
-                );
-                if nested_module {
-                    let nested = scope.child(module_names.clone());
+                let nested_module = match &tokens[..i] {
+                    [.., TokenTree::Ident(keyword), TokenTree::Ident(name)] if keyword == "mod" => {
+                        Some(name)
+                    }
+                    _ => None,
+                };
+                if let Some(name) = nested_module {
+                    let name = at_module_level
+                        .then(|| name.to_string().trim_start_matches("r#").to_owned());
+                    let nested = scope.child(name, module_names.clone());
                     find_paths(group.stream(), rule, &nested, None, readers, found);
                 } else {
                     find_paths(
@@ -723,7 +820,8 @@ fn find_paths(
             _ => continue,
         };
         let qualifier = qualifier.strip_prefix("r#").unwrap_or(&qualifier);
-        if scope.glob_readers.contains(qualifier)
+        if !qualified
+            && scope.names.glob_readers.contains(qualifier)
             && readers.paths.contains(&token.span().byte_range().start)
         {
             found.push(qualifier.to_owned());
@@ -731,13 +829,19 @@ fn find_paths(
         if !qualified && path_tail(&tokens[i + 1..]).is_some() {
             let mut path = vec![qualifier.to_owned()];
             let mut tail = &tokens[i + 1..];
+            let mut end = token.span();
             while let Some([TokenTree::Ident(name), rest @ ..]) = path_tail(tail) {
+                end = name.span();
                 let name = name.to_string();
                 path.push(name.strip_prefix("r#").unwrap_or(&name).to_owned());
                 tail = rest;
             }
             if let Some(hit) = rule.prohibited_path(&path, false, &scope, module_names) {
                 found.push(hit);
+            } else if readers.paths.contains(&end.byte_range().start) {
+                if let Some(hit) = scope.qualified_glob_reader(&path, module_names) {
+                    found.push(hit);
+                }
             }
         }
     }
@@ -1060,6 +1164,118 @@ fn governance_globs_track_each_reader_as_a_function_item() {
             "read_model",
             "chars_of"
         ]
+    );
+}
+
+#[test]
+fn governance_globs_resolve_qualified_readers_in_the_named_module() {
+    let sample = r"
+        use crate::driven::*;
+        use crate::ir::request::read_model;
+        fn examine(chars_of: Reader) {
+            run(chars_of, self::chars_of, self::read_model);
+            { fn chars_of() {} run(chars_of, self::r#chars_of); }
+        }
+        mod child {
+            use crate::driven::*;
+            fn chars_of() {}
+            fn examine(read_model: Reader) {
+                run(self::chars_of, super::chars_of, read_model, self::read_model);
+                run(super::read_model, other::read_model);
+            }
+            mod leaf {
+                fn examine() { run(super::chars_of, super::super::chars_of, super::read_model); }
+            }
+        }
+        mod local {
+            fn examine() {
+                use crate::driven::*;
+                run(chars_of, self::chars_of, super::read_model);
+                mod inner { fn examine() { run(super::chars_of); } }
+            }
+        }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", sample).unwrap(),
+        [
+            "self::chars_of",
+            "self::chars_of",
+            "super::chars_of",
+            "self::read_model",
+            "super::super::chars_of",
+            "super::read_model",
+            "chars_of",
+        ]
+    );
+}
+
+#[test]
+fn governance_resolves_crate_paths_to_known_glob_bindings() {
+    let sample = r"
+        use crate::driven::*;
+        fn examine() { run(crate::plane::chars_of, crate::other::chars_of); }
+        mod child {
+            use crate::driven::*;
+            fn read_model() {}
+            fn examine() {
+                run(crate::plane::read_model, crate::plane::child::read_model);
+                run(crate::plane::child::chars_of, super::child::chars_of);
+            }
+        }
+        fn local() {
+            mod child {
+                use crate::driven::*;
+                fn examine() { run(crate::plane::child::read_model, self::read_model); }
+            }
+        }
+    ";
+    for file in ["plane.rs", "plane/mod.rs"] {
+        assert_eq!(
+            PathRule::Governance.scan(file, sample).unwrap(),
+            [
+                "crate::plane::chars_of",
+                "crate::plane::read_model",
+                "crate::plane::child::chars_of",
+                "super::child::chars_of",
+                "self::read_model",
+            ]
+        );
+    }
+}
+
+#[test]
+fn governance_distinguishes_value_imports_from_type_only_imports() {
+    let sample = r"
+        use crate::driven::*;
+        mod chars_of { pub struct Marker; }
+        mod other { pub mod marker {} }
+        use self::chars_of::*;
+        use crate::plane::chars_of::{self as local};
+        use self::other::marker::{self as read_model};
+        use self::chars_of as both;
+        fn examine() { run(chars_of, self::chars_of, read_model); }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", sample).unwrap(),
+        ["self::chars_of", "chars_of", "self::chars_of", "read_model"]
+    );
+}
+
+#[test]
+fn governance_globs_resolve_file_backed_ancestor_readers() {
+    let read = |path: &str| match path {
+        "plane.rs" => Some("use crate::driven::*; fn chars_of() {} mod child;".to_owned()),
+        _ => None,
+    };
+    let sample = r"
+        use super::read_model as read;
+        fn examine() { run(self::read_model, super::read_model, super::chars_of); }
+    ";
+    assert_eq!(
+        PathRule::Governance
+            .scan_with_sources("plane/child.rs", sample, read)
+            .unwrap(),
+        ["super::read_model", "super::read_model"]
     );
 }
 

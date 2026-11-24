@@ -64,12 +64,17 @@ fn field(bytes: &[u8]) -> String {
 
 /// One served row, driven whole: the lines of its golden.
 fn drive(caller: &str, upstream: &str, case: &Case) -> Vec<String> {
-    let (_, route, path, _) = CALLERS
+    let &(_, route, expected_path, _) = CALLERS
         .iter()
         .find(|(c, ..)| *c == caller)
         .expect("every row's caller is a route (xdialect_table.rs)");
     let spelling = expanded(&case.caller[caller], caller, upstream);
     let whole = &spelling["whole"];
+    let path = whole
+        .get("path")
+        .and_then(JsonValueTrait::as_str)
+        .expect("the fixture spells a caller path");
+    assert_eq!(path, expected_path, "{}: {caller} caller path", case.id);
     let body = whole
         .get("body")
         .map(|b| sonic_rs::to_vec(b).expect("a body serializes"))
@@ -115,7 +120,7 @@ fn drive(caller: &str, upstream: &str, case: &Case) -> Vec<String> {
         .open_plane("xdialect-goldens", b"{}")
         .expect("the plane opens");
     let request = PlaneIn {
-        route: *route,
+        route,
         flags: 0,
         auth: 1,
         method: "POST",

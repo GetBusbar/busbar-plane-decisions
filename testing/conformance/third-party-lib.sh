@@ -9,14 +9,15 @@
 #                      BUSBAR_BIN       the engine release binary under test (an absolute path)
 #                      TP_HOME          staged judges (default /srv/eb/conformance/judges)
 #                      TP_PORT_BASE     first of the loopback ports one launcher uses (default 18480)
-# The binary needs a newer libc than the machine's: it runs in the ubuntu image, on the host network.
+# The mounted release binary runs on its release glibc base, on the host network.
 # Secrets (admin token, signing key, caller key) are made here, kept in mode-600 files, never printed.
 set -euo pipefail
 
 TP_HOME="${TP_HOME:-/srv/eb/conformance/judges}"
 TP_PORT_BASE="${TP_PORT_BASE:-18480}"
-TP_ENGINE_IMAGE="${TP_ENGINE_IMAGE:-ubuntu:24.04}"
-TP_NGINX_IMAGE="${TP_NGINX_IMAGE:-nginx:stable}"
+# The release Dockerfile pins this multi-architecture glibc base; the TLS suite pins nginx.
+TP_ENGINE_IMAGE="${TP_ENGINE_IMAGE:-gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f}"
+TP_NGINX_IMAGE="${TP_NGINX_IMAGE:-nginx@sha256:47928bf67eb62a1863cb08d9ecb52d3e704304ba614eaee17884204677702951}"
 
 tp_die() { echo "third-party: $*" >&2; exit 1; }
 
@@ -75,8 +76,8 @@ tp_engine() { # tp_engine <name> <data port> <admin port> <providers.yaml text> 
     # mktemp requests mode 0600 even with a default ACL. The CI artifact scrub matches *.key.
     signing_key_tmp=$(mktemp --suffix=.key -- "$w/.signing-key.XXXXXX") || tp_die "could not create a private signing key file"
     trap 'rm -f -- "$signing_key_tmp"' EXIT
-    docker run --rm -u "$(id -u):$(id -g)" -v "$BUSBAR_BIN:/busbar:ro" "$TP_ENGINE_IMAGE" \
-      /busbar --generate-signing-key > "$signing_key_tmp" 2> /dev/null || tp_die "could not generate a signing key"
+    docker run --rm --entrypoint /busbar -u "$(id -u):$(id -g)" -v "$BUSBAR_BIN:/busbar:ro" "$TP_ENGINE_IMAGE" \
+      --generate-signing-key > "$signing_key_tmp" 2> /dev/null || tp_die "could not generate a signing key"
     [ -s "$signing_key_tmp" ] || tp_die "the binary generated no signing key"
     mv -fT -- "$signing_key_tmp" "$w/signing.key" || tp_die "could not install the signing key"
   ) || return 1
@@ -104,11 +105,11 @@ groups:
     limits: [{ requests: 100000, per: day }]
 $blocks
 EOF
-  local run=(docker run -u "$(id -u):$(id -g)" --network host -v "$BUSBAR_BIN:/busbar:ro" -v "$w:/work" -w /work
+  local run=(docker run --entrypoint /busbar -u "$(id -u):$(id -g)" --network host -v "$BUSBAR_BIN:/busbar:ro" -v "$w:/work" -w /work
     -e BUSBAR_CONFIG=/work/config.yaml "${envs[@]}")
-  "${run[@]}" --rm "$TP_ENGINE_IMAGE" /busbar --version > "$w/version.txt" 2>&1 || true
+  "${run[@]}" --rm "$TP_ENGINE_IMAGE" --version > "$w/version.txt" 2>&1 || true
   # no --validate: it does not open the secret instances a provider key needs; a refused config shows at boot
-  "${run[@]}" -d --name "$cn" "$TP_ENGINE_IMAGE" /busbar > /dev/null
+  "${run[@]}" -d --name "$cn" "$TP_ENGINE_IMAGE" > /dev/null
   TP_CONTAINERS="$TP_CONTAINERS $cn"
   tp_wait_http "http://127.0.0.1:$data/livez" 60 || { docker logs "$cn" 2>&1 | tail -30 >&2; tp_die "the binary did not come up"; }
 }

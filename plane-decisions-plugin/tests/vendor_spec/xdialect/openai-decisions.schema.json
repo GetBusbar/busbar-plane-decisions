@@ -15,6 +15,10 @@
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `levels: array of object { label, description }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputText object { text, type, prompt_cache_breakpoint }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputImage object { image_url, type, detail, prompt_cache_breakpoint }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "A user message containing input text, images, or JSON."},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "A developer message containing input text."},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "A system message containing input text."},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "A text string or an ordered list of output text and refusal parts."},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `instructions: string or array of DecisionQuestionInputPart`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionQuestionInputText object { text, type }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionQuestionInputImage object { image_url, type, detail }`"},
@@ -46,21 +50,44 @@
     "InputMessage": {
       "type": "object",
       "required": ["content", "role"],
-      "properties": {
-        "content": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#/$defs/InputPart"}}]},
-        "role": {"type": "string"},
-        "type": {"const": "message"}
-      }
+      "properties": {"type": {"const": "message"}},
+      "oneOf": [
+        {"properties": {
+          "role": {"const": "user"},
+          "content": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#/$defs/InputPart"}}]}
+        }},
+        {"properties": {
+          "role": {"enum": ["developer", "system"]},
+          "content": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#/$defs/InputText"}}]}
+        }},
+        {"properties": {
+          "role": {"const": "assistant"},
+          "content": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#/$defs/AssistantPart"}}]}
+        }}
+      ]
+    },
+    "InputText": {
+      "type": "object",
+      "required": ["text", "type"],
+      "additionalProperties": false,
+      "properties": {"text": {"type": "string"}, "type": {"const": "input_text"}, "prompt_cache_breakpoint": {"type": ["object", "null"]}}
     },
     "InputPart": {
       "oneOf": [
-        {"type": "object", "required": ["text", "type"], "additionalProperties": false,
-         "properties": {"text": {"type": "string"}, "type": {"const": "input_text"}, "prompt_cache_breakpoint": {"type": ["object", "null"]}}},
+        {"$ref": "#/$defs/InputText"},
         {"type": "object", "required": ["image_url", "type"], "additionalProperties": false,
          "properties": {"image_url": {"type": "string", "pattern": "^(data:|https?://)"}, "type": {"const": "input_image"},
                         "detail": {"enum": ["low", "high", "auto", "original", null]}, "prompt_cache_breakpoint": {"type": ["object", "null"]}}},
         {"type": "object", "required": ["data", "type"],
          "properties": {"type": {"const": "input_json"}, "data": {"$ref": "#/$defs/InputJsonData"}}}
+      ]
+    },
+    "AssistantPart": {
+      "oneOf": [
+        {"type": "object", "required": ["text", "type"], "additionalProperties": false,
+         "properties": {"text": {"type": "string"}, "type": {"const": "output_text"}}},
+        {"type": "object", "required": ["refusal", "type"], "additionalProperties": false,
+         "properties": {"refusal": {"type": "string"}, "type": {"const": "refusal"}}}
       ]
     },
     "InputJsonData": {
