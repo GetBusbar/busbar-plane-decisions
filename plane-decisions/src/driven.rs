@@ -61,6 +61,15 @@ pub mod tail {
 
     /// The index of `CLASS_OUTPUT_TOKENS` in [`BILLABLE_CLASSES`].
     pub const CLASS_OUTPUT_TOKENS_INDEX: u32 = 3;
+
+    /// The token classes (each `UNIT_TOKENS` in [`BILLABLE_CLASSES`]), in index order: the members
+    /// of the one unit sum this plane declares.
+    pub const TOKEN_CLASSES: [&str; 2] = [CLASS_INPUT_TOKENS, CLASS_OUTPUT_TOKENS];
+
+    /// The one unit sum this plane declares (D_UNIT_SUM): the count of its two token classes
+    /// together, a unit in the same list as the classes, priced, limited and budgeted under this
+    /// name. `decision` and `request` are units already, as classes.
+    pub const TOKENS_SUM: &str = "tokens";
 }
 
 /// A protocol's index in [`crate::dialect::DIALECTS`], where this plane speaks it.

@@ -210,6 +210,7 @@ impl Open for Decisions {
         for (class, unit, expected) in tail::BILLABLE_CLASSES {
             class_item(d, class, *unit, *expected);
         }
+        d.item(tag::D_UNIT_SUM, &tokens_sum_item());
     }
 }
 
@@ -304,6 +305,12 @@ fn class_item(d: &mut Describe<'_>, class: &str, unit: u32, expected: f64) {
         tag::D_USAGE_CLASS,
         &[&class_record(unit, expected), class.as_bytes()],
     );
+}
+
+/// The body of the `D_UNIT_SUM` item: [`tail::TOKENS_SUM`] over exactly [`tail::TOKEN_CLASSES`].
+fn tokens_sum_item() -> Vec<u8> {
+    busbar_plugin_abi::unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
+        .expect("each text fits one length byte")
 }
 
 /// A D_USAGE_CLASS item's `UsageClassRec`: the unit, a reserved zero and the expected units.
@@ -1037,6 +1044,35 @@ mod tests {
         assert_eq!(&body[16..], b"decision");
         let tokens = class_record(plane::UNIT_TOKENS, f64::NAN);
         assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
+    }
+
+    /// THE PLANE DECLARES ONE UNIT SUM (D_UNIT_SUM 0x01C8): `tokens` over exactly its token classes
+    /// (every class it declares in `UNIT_TOKENS`, each once), read back by the engine's own loader
+    /// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
+    #[test]
+    fn the_tokens_sum_is_the_token_classes() {
+        use busbar_plugin_abi::unit_sum;
+        assert_eq!(tag::D_UNIT_SUM, 0x01C8);
+        let declared = |class: &str| tail::BILLABLE_CLASSES.iter().any(|(c, ..)| *c == class);
+        let body = tokens_sum_item();
+        let sum = unit_sum::read(&body, &declared).expect("a loadable sum");
+        assert_eq!(sum.name, "tokens");
+        let members = sum
+            .classes
+            .collect::<Result<Vec<_>, _>>()
+            .expect("judged members");
+        assert_eq!(members, ["input_tokens", "output_tokens"]);
+        let token_classes: Vec<&str> = tail::BILLABLE_CLASSES
+            .iter()
+            .filter(|(_, unit, _)| *unit == plane::UNIT_TOKENS)
+            .map(|(class, ..)| *class)
+            .collect();
+        assert_eq!(
+            members, token_classes,
+            "the sum is every token class, no other"
+        );
+        assert!(!members.contains(&tail::CLASS_DECISION));
+        assert!(!members.contains(&tail::CLASS_REQUEST));
     }
 
     #[test]
