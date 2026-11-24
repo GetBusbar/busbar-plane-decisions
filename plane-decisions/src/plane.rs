@@ -211,8 +211,25 @@ impl Open for Decisions {
             class_item(d, class, *unit, *expected);
         }
         d.item(tag::D_UNIT_SUM, &tokens_sum_item());
+        for name in HEAD_READ {
+            plane::head_read(d, name);
+        }
     }
 }
+
+/// The client head fields this plane reads (D_HEAD_READ; a trailing `*` is a prefix). Core lends a plane no
+/// client head field it did not state, and never a credential carrier. The plane reads `content-type` (a
+/// decision call's form), and a same-protocol relay hands the far end the caller's own head (`accept`,
+/// `user-agent` and the vendor SDK families `openai-*`, `x-stainless-*`, `x-goog-*`; a carrier inside a prefix,
+/// `x-goog-api-key`, is withheld by core whatever is stated here).
+pub const HEAD_READ: &[&str] = &[
+    "accept",
+    "content-type",
+    "user-agent",
+    "openai-*",
+    "x-stainless-*",
+    "x-goog-*",
+];
 
 /// Every route of this plane is one decision call: a principal's, judged in core's walk against
 /// the key's `allowed_decisions` grant, with a unit (a decision is billed to someone). The plane keeps no
