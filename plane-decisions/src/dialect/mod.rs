@@ -1,6 +1,6 @@
 //! The one registry of the plane's dialects. The core reaches a dialect only through these
 //! functions and tables, each keyed by a dialect's index in [`DIALECTS`] (the word a member's
-//! `Target.dialect` carries); nothing is built at boot. Each dialect module reads into or renders
+//! `Target.protocol` carries); nothing is built at boot. Each dialect module reads into or renders
 //! from the IR ([`crate::ir`]) and never reaches another dialect: a translation is one dialect's
 //! reader and another's writer, joined here.
 
@@ -19,7 +19,7 @@ use crate::ops;
 
 /// The dialects this plane speaks, in index order: `jev` ([`DIALECT_JEV`]), `nanojev`
 /// ([`DIALECT_NANOJEV`]), `gemini-decisions` ([`DIALECT_GEMINI`]) and `openai-decisions`
-/// ([`DIALECT_OPENAI`]). They are the words a member's `Target.dialect` carries.
+/// ([`DIALECT_OPENAI`]). They are the words a member's `Target.protocol` carries.
 pub(crate) const DIALECTS: &[&str] = &["jev", "nanojev", "gemini-decisions", "openai-decisions"];
 
 /// The index of `jev` in [`DIALECTS`].

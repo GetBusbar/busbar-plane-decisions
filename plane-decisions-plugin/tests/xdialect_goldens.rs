@@ -39,7 +39,7 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vendor_spec/xdialect")
 }
 
-/// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.model`).
+/// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.member`).
 fn member_model(dialect: &str) -> String {
     if dialect == "gemini-decisions" {
         "gemini-decision-1".to_owned()
@@ -135,8 +135,8 @@ fn drive(caller: &str, upstream: &str, case: &Case) -> Vec<String> {
     let target = TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: upstream,
-        model: &model,
+        protocol: upstream,
+        member: &model,
         base_path: "",
         upstream: "http://127.0.0.1:9",
         provider: "xdialect-goldens",

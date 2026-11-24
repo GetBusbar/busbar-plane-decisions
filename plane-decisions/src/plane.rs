@@ -210,6 +210,7 @@ impl Open for Decisions {
         for (class, unit, expected) in tail::BILLABLE_CLASSES {
             class_item(d, class, *unit, *expected);
         }
+        d.item(tag::D_UNIT_SUM, &tokens_sum_item());
     }
 }
 
@@ -256,7 +257,7 @@ const METRIC_WORDS: &[(&str, &str)] = &[
 ];
 
 /// The provider keys this plane owns in a `providers:` entry (D_PROVIDER_SCHEMA): none. An attempt
-/// reads only core's projection (`Target.dialect`, `.model`, `.base_path`), so the closed empty
+/// reads only core's projection (`Target.protocol`, `.member`, `.base_path`), so the closed empty
 /// object admits an entry of core's keys alone. Stating it is what makes core build this image a
 /// provider catalog, linked or dropped in alike.
 const PROVIDER_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{}}"#;
@@ -304,6 +305,12 @@ fn class_item(d: &mut Describe<'_>, class: &str, unit: u32, expected: f64) {
         tag::D_USAGE_CLASS,
         &[&class_record(unit, expected), class.as_bytes()],
     );
+}
+
+/// The body of the `D_UNIT_SUM` item: [`tail::TOKENS_SUM`] over exactly [`tail::TOKEN_CLASSES`].
+fn tokens_sum_item() -> Vec<u8> {
+    busbar_plugin_abi::unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
+        .expect("each text fits one length byte")
 }
 
 /// A D_USAGE_CLASS item's `UsageClassRec`: the unit, a reserved zero and the expected units.
@@ -410,7 +417,7 @@ impl Plane for Decisions {
         }
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
         if let Some(model) = model {
-            out.put_fact_text(plane::W_MODEL, model)?;
+            out.put_fact_text(plane::W_MEMBER, model)?;
         }
         // A dialect that keeps the preselection estimates states them; one that does not (the
         // Gemini ingress) overrides the declared decision/request defaults to zero.
@@ -452,7 +459,7 @@ impl Plane for Decisions {
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
         // A dialect no claim of this plane names is declined, never dialled at another dialect's path.
-        let Some((dialect, request)) = driven::dialect_of(target.dialect.get())
+        let Some((dialect, request)) = driven::dialect_of(target.protocol.get())
             .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
         else {
             return decline(out);
@@ -471,7 +478,7 @@ impl Plane for Decisions {
             return decline(out);
         }
         s.encoded.clear();
-        let upstream = target.model.get();
+        let upstream = target.member.get();
         let upstream = (!upstream.is_empty()).then_some(upstream);
         // A classification is rendered by the member's dialect writer; any other request, for a
         // member of another dialect, is read into the IR and rendered by that dialect's writer;
@@ -484,7 +491,7 @@ impl Plane for Decisions {
                 &mut s.encoded,
             )),
             None => {
-                crate::dialect::write_request(dialect, &s.body, target.model.get(), &mut s.encoded)
+                crate::dialect::write_request(dialect, &s.body, target.member.get(), &mut s.encoded)
             }
         };
         if let Some(Err(why)) = translated {
@@ -986,11 +993,10 @@ fn project(
     turn: &[u8],
 ) -> Result<(), Fail> {
     if let Some(model) = model {
-        out.put_fact_text(fact::PJ_MODEL, model)?;
+        out.put_fact_text(fact::PJ_MEMBER, model)?;
     }
     out.put_fact(fact::PJ_TOTAL_CHARS, facts.chars() as u64)?;
     out.put_fact(fact::PJ_MESSAGE_COUNT, 1)?;
-    out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
     out.put_fact(fact::PJ_TEXT_COMPLETE, 1)?;
     out.put(rtag::CONVERSATION, turn)?;
@@ -1035,8 +1041,37 @@ mod tests {
         assert_eq!(word(&body, 0), plane::UNIT_COUNT);
         assert_eq!(f64::from_le_bytes(body[8..16].try_into().unwrap()), 1.0);
         assert_eq!(&body[16..], b"decision");
-        let tokens = class_record(plane::UNIT_TOKENS, f64::NAN);
+        let tokens = class_record(plane::UNIT_COUNT, f64::NAN);
         assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
+    }
+
+    /// THE PLANE DECLARES ONE UNIT SUM (D_UNIT_SUM 0x01C8): `tokens` over exactly its token classes
+    /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
+    /// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
+    #[test]
+    fn the_tokens_sum_is_the_token_classes() {
+        use busbar_plugin_abi::unit_sum;
+        assert_eq!(tag::D_UNIT_SUM, 0x01C8);
+        let declared = |class: &str| tail::BILLABLE_CLASSES.iter().any(|(c, ..)| *c == class);
+        let body = tokens_sum_item();
+        let sum = unit_sum::read(&body, &declared).expect("a loadable sum");
+        assert_eq!(sum.name, "tokens");
+        let members = sum
+            .classes
+            .collect::<Result<Vec<_>, _>>()
+            .expect("judged members");
+        assert_eq!(members, ["input_tokens", "output_tokens"]);
+        let token_classes: Vec<&str> = tail::BILLABLE_CLASSES
+            .iter()
+            .filter(|(class, ..)| *class != tail::CLASS_DECISION && *class != tail::CLASS_REQUEST)
+            .map(|(class, ..)| *class)
+            .collect();
+        assert_eq!(
+            members, token_classes,
+            "the sum is every token class, no other"
+        );
+        assert!(!members.contains(&tail::CLASS_DECISION));
+        assert!(!members.contains(&tail::CLASS_REQUEST));
     }
 
     #[test]
