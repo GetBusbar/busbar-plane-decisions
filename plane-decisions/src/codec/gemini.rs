@@ -409,6 +409,7 @@ pub(crate) fn normalize(
                 }
                 out.raw(b"\"type\":");
                 out.string(expected);
+                let mut selected = None;
                 if score {
                     let value = member(answer, "score")?;
                     let number = sonic_rs::from_slice::<f64>(value).map_err(|_| "invalid score")?;
@@ -429,22 +430,33 @@ pub(crate) fn normalize(
                     out.raw(value);
                 } else {
                     let chosen = member(answer, "choice")?;
-                    let picked = wire_index(chosen, prefix)
-                        .and_then(|index| options.iter().nth(index))
+                    let index = wire_index(chosen, prefix).ok_or("unknown provider choice")?;
+                    let picked = options
+                        .iter()
+                        .nth(index)
                         .ok_or("unknown provider choice")??;
+                    selected = Some(index);
                     out.raw(b",\"choice\":");
                     out.raw(picked.value);
                 }
                 out.raw(b",\"confidence\":");
                 out.raw(confidence);
                 out.raw(b",\"probabilities\":[");
+                let mut selected_probability = 0.0_f64;
+                let mut highest_probability = 0.0_f64;
                 for (index, option) in options.iter().enumerate() {
                     let option = option?;
                     if index != 0 {
                         out.raw(b",");
                     }
                     let value = probabilities[index].ok_or(MISSING)?;
-                    probability(value)?;
+                    let number = probability(value)?;
+                    if selected.is_some() {
+                        highest_probability = highest_probability.max(number);
+                        if selected == Some(index) {
+                            selected_probability = number;
+                        }
+                    }
                     out.raw(b"{\"value\":");
                     if score {
                         out.raw(&[b'0' + index as u8]);
@@ -454,6 +466,9 @@ pub(crate) fn normalize(
                     out.raw(b",\"probability\":");
                     out.raw(value);
                     out.raw(b"}");
+                }
+                if selected.is_some() && selected_probability < highest_probability {
+                    return Err("provider choice contradicts probabilities");
                 }
                 out.raw(b"]");
             }

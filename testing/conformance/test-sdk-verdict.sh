@@ -11,6 +11,7 @@ check() {
   [ "$got" = "$want" ] || { printf 'expected %s, got %s: status=%s %s\n' "$want" "$got" "$status" "$summary" >&2; exit 1; }
 }
 check pass 0 0 '==================== 20 passed in 1.00s ===================='
+check pass 0 0 '==================== 20 passed in 62.50s (0:01:02) ===================='
 check pass 1 20 '==================== 20 failed in 1.00s ===================='
 check pass 1 20 '==================== 20 failed, 2 warnings in 62.50s (0:01:02) ===================='
 check fail 0 20 '==================== 20 failed in 1.00s ===================='

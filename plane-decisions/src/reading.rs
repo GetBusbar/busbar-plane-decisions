@@ -639,11 +639,14 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
         Some((m, e)) => (m, e.parse::<i32>().ok()?),
         None => (text, 0),
     };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if whole.is_empty() {
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+        Some(_) => return None,
+        None => (mantissa, ""),
+    };
+    if whole.is_empty() || (whole.len() > 1 && whole.starts_with('0')) {
         return None;
     }
-    let whole = whole.trim_start_matches('0');
     if whole.len() + fraction.len() > MAX_MANTISSA_DIGITS {
         return None;
     }

@@ -58,10 +58,9 @@ fn canon(text: &str) -> Option<String> {
     if !valid(text.as_bytes()) {
         return None;
     }
-    let mut scratch = Scratch::default();
-    let (out, entries) = scratch.parts();
-    crate::doc::respell(crate::doc::trimmed(text.as_bytes())?, out, entries)
-        .then(|| String::from_utf8_lossy(&scratch.out).into_owned())
+    let mut out = Vec::new();
+    crate::doc::respell(crate::doc::trimmed(text.as_bytes())?, &mut out)
+        .then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 impl RelayedFields {

@@ -80,8 +80,6 @@ pub(crate) fn value_end(b: &[u8], start: usize) -> Option<usize> {
 pub(crate) struct RawMember<'a> {
     /// The key as written, quotes included.
     pub(crate) raw_key: &'a [u8],
-    /// The key's opening quote.
-    pub(crate) key_start: usize,
     /// The value's first byte.
     pub(crate) value_start: usize,
     /// One past the value's last byte.
@@ -143,7 +141,6 @@ pub(crate) fn scan<'a>(
         };
         each(RawMember {
             raw_key: b.get(key_start..key_end)?,
-            key_start,
             value_start,
             value_end,
         });

@@ -67,8 +67,11 @@ tp_engine() { # tp_engine <name> <data port> <admin port> <providers.yaml text> 
   local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data"
   mkdir -p "$w"
   while [ $# -gt 0 ]; do envs+=(-e "$2"); shift 2; done
-  docker run --rm -u "$(id -u):$(id -g)" -v "$BUSBAR_BIN:/busbar:ro" "$TP_ENGINE_IMAGE" /busbar --generate-signing-key > "$w/signing.key" 2> /dev/null
-  chmod 600 "$w/signing.key"
+  ( umask 077
+    : > "$w/signing.key"
+    chmod 600 "$w/signing.key"
+    docker run --rm -u "$(id -u):$(id -g)" -v "$BUSBAR_BIN:/busbar:ro" "$TP_ENGINE_IMAGE" /busbar --generate-signing-key > "$w/signing.key" 2> /dev/null
+  )
   [ -s "$w/signing.key" ] || tp_die "the binary generated no signing key"
   TP_ADMIN_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
   ( umask 077; printf '%s' "$TP_ADMIN_TOKEN" > "$w/operator-token" )
@@ -141,3 +144,23 @@ tp_pytest_count() { # tp_pytest_count <log>: "<passed> <failed+errors> <skipped>
   echo "$p $f $s $(( p + f + s + ${x:-0} ))"
 }
 
+# This pinned SDK judge has exactly 20 cases. Accept only its complete expected
+# outcome and pytest's corresponding normal exit status; collection errors are
+# not negative-control test failures. Warnings do not change a test outcome.
+tp_pytest_expect() { # tp_pytest_expect <log> <exit status> <expected failures: 0|20>
+  local outcome expected_status
+  case "$3" in
+    0) outcome=passed; expected_status=0 ;;
+    20) outcome=failed; expected_status=1 ;;
+    *) return 1 ;;
+  esac
+  [ "$2" -eq "$expected_status" ] || return 1
+  awk -v outcome="$outcome" '
+    { gsub(/\033\[[0-9;]*m/, "") }
+    /^=+ .* in [0-9.]+s/ {
+      summaries++
+      if ($0 ~ ("^=+ 20 " outcome "(, [0-9]+ warnings?)? in [0-9.]+s( [(][0-9]+:[0-9]+:[0-9]+[)])? =+$")) good++
+    }
+    END { exit !(summaries == 1 && good == 1) }
+  ' "$1"
+}

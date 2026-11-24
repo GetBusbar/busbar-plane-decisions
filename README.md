@@ -45,9 +45,9 @@ bag that is one JSON object and writes nothing back: it holds no data, so there 
 The plane declares no error number of its own. A success whose usage count cannot be read is logged by the
 plane (benign-recurring: each instance warns once per dialect and member, and logs later occurrences at
 debug). A count that is present but unreadable (not an exact non-negative decimal within the store's range,
-e.g. a string, `null`, a negative number, one finer than a micro-unit, or one spelled in more than 31
+e.g. a string, a negative number, one finer than a micro-unit, or one spelled in more than 31
 bytes) is refused, never replaced by the floor: the plane states an audit row `usage.count_refused` and
-bills only the readable counts. A missing count bills the floor of one decision.
+bills only the readable counts. Jev and NanoJev treat an explicit `null` count as missing. A missing decision count bills the floor of one decision.
 That legacy floor applies only to Jev/NanoJev. Gemini missing usage remains unknown and raises a
 measurement diagnostic; valid sibling token counts still settle.
 
@@ -111,7 +111,7 @@ qualification remain separate work; an existing Jev-shaped endpoint is not provi
 ## Build
 
 ```bash
-cargo build --release -p busbar-plane-decisions-plugin
+cargo build --release -p busbar-plane-decisions-plugin --features dropped-in
 ```
 
 ## Tests
@@ -132,7 +132,7 @@ Apache-2.0. See [LICENSE](LICENSE).
 {"version":1,"model":"classifier","messages":[{"role":"user","text":"Summarize this sentence"}],"tiers":[{"label":"easy","description":"Simple requests","examples":[]},{"label":"hard","description":"Requests requiring several reasoning steps","examples":[]}]}
 ```
 
-The bounded window must end in a nonempty user message, contain only user/assistant roles and at most 33 messages, and name 2–32 distinct tiers. Jev routes to its native `questions.complexity` Choice; NanoJev routes one `states` item to `/api/evaluate`. NanoJev's strict batch envelope contains only `states`; routing model selection stays in host custody. The plane buffers at most 64 KiB of provider response and returns only `version`, `label`, optional `confidence`/`probabilities`, `source` and `schema`. The result schema is `jev-choice-v1` or `nanojev-choice-v1`. Unknown labels, invalid probabilities, unsupported response shapes and overflow produce a bounded generic 502 response. Reported upstream usage still bills even if normalization fails. Ordinary `/v1/systemone` and `/api/evaluate` requests retain byte-faithful relay behavior.
+The bounded window must end in a nonempty user message, contain only user/assistant roles and at most 33 messages, and name 2–32 distinct tiers. Jev routes to its native `questions.complexity` Choice; NanoJev routes one `states` item to `/api/evaluate`. NanoJev's strict batch envelope contains only `states`; routing model selection stays in host custody. The plane buffers at most 64 KiB of provider response and returns only `version`, `label`, optional `confidence`/`probabilities`, `source` and `schema`. An OpenAI member receives the message window and one choice question. The response schema identifies the member protocol with `jev-choice-v1`, `nanojev-choice-v1` or `openai-choice-v1`. Unknown labels, invalid probabilities, unsupported response shapes and overflow produce a bounded generic 502 response. Reported upstream usage still bills even if normalization fails. Ordinary `/v1/systemone` and `/api/evaluate` requests retain byte-faithful relay behavior.
 
 Jev confidence uses its documented explicit field when supplied; absent confidence stays absent. Native NanoJev has no recognized confidence field, so its normalized confidence remains absent. No formula is inferred from arbitrary scores, and NanoJev probabilities are not claimed to be calibrated. Consumers should default to abstention on missing confidence.
 

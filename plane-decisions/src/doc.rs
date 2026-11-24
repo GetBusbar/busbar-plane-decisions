@@ -4,6 +4,7 @@
 //! as `e`, a sign and digits). No document tree is built.
 
 use crate::spans::{past_ws, scan, value_end};
+use std::collections::BTreeMap;
 
 /// Where a writer sends its bytes, a piece at a time.
 pub(crate) type Put<'p> = &'p mut dyn FnMut(&[u8]);
@@ -164,11 +165,6 @@ pub(crate) fn names(raw: Option<&[u8]>, want: &str) -> bool {
     raw.is_some_and(|raw| raw.first() == Some(&b'"') && Unescaped::of(raw).eq(want.bytes()))
 }
 
-/// Whether two member names, as written, are one name.
-fn key_is(a: &[u8], b: &[u8]) -> bool {
-    a == b || Unescaped::of(a).eq(Unescaped::of(b))
-}
-
 /// The value `b` holds, from its first byte to its last.
 pub(crate) fn trimmed(b: &[u8]) -> Option<&[u8]> {
     let start = past_ws(b, 0);
@@ -212,33 +208,130 @@ pub(crate) fn fields<'a, const N: usize>(
     Some((found, known))
 }
 
-/// Where the last member of `object` named as `raw_key` (as written) has its value.
-pub(crate) fn last_value(object: &[u8], raw_key: &[u8]) -> Option<(usize, usize)> {
-    let mut found = None;
-    scan(object, 0, |m| {
-        if key_is(m.raw_key, raw_key) {
-            found = Some((m.value_start, m.value_end));
+/// A member name where it is written, ordered by the name it spells (its escapes decoded): the
+/// set of an object's names holds these, so no name is copied to be compared.
+#[derive(Clone, Copy)]
+pub(crate) struct Spelled<'a>(pub(crate) &'a [u8]);
+
+impl Ord for Spelled<'_> {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        Unescaped::of(self.0).cmp(Unescaped::of(other.0))
+    }
+}
+
+impl PartialOrd for Spelled<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Spelled<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Spelled<'_> {}
+
+/// An object's decoded names mapped to the last value span, borrowing the document.
+pub(crate) struct ObjectIndex<'a> {
+    object: &'a [u8],
+    names: IndexedNames<'a>,
+}
+
+type NamedSpan<'a> = (Spelled<'a>, (usize, usize));
+enum IndexedNames<'a> {
+    Inline([Option<NamedSpan<'a>>; 4]),
+    Many(BTreeMap<Spelled<'a>, (usize, usize)>),
+}
+
+impl<'a> ObjectIndex<'a> {
+    pub(crate) fn new(object: &'a [u8]) -> Option<Self> {
+        let mut names = IndexedNames::Inline([None; 4]);
+        scan(object, 0, |m| {
+            let key = Spelled(m.raw_key);
+            let value = (m.value_start, m.value_end);
+            match &mut names {
+                IndexedNames::Many(map) => {
+                    map.insert(key, value);
+                }
+                IndexedNames::Inline(slots) => {
+                    for slot in slots.iter_mut() {
+                        match slot {
+                            Some((old, span)) if *old == key => {
+                                *span = value;
+                                return;
+                            }
+                            None => {
+                                *slot = Some((key, value));
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut map = BTreeMap::new();
+                    map.extend(slots.iter().flatten().copied());
+                    map.insert(key, value);
+                    names = IndexedNames::Many(map);
+                }
+            }
+        })?;
+        Some(Self { object, names })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match &self.names {
+            IndexedNames::Inline(slots) => slots.iter().flatten().count(),
+            IndexedNames::Many(map) => map.len(),
         }
-    })?;
-    found
+    }
+
+    pub(crate) fn last(&self, key: &[u8]) -> Option<(usize, usize)> {
+        match &self.names {
+            IndexedNames::Inline(slots) => slots
+                .iter()
+                .flatten()
+                .find(|(name, _)| *name == Spelled(key))
+                .map(|(_, span)| *span),
+            IndexedNames::Many(map) => map.get(&Spelled(key)).copied(),
+        }
+    }
+
+    pub(crate) fn get(&self, key: &[u8]) -> Option<&'a [u8]> {
+        let (start, end) = self.last(key)?;
+        Some(&self.object[start..end])
+    }
+
+    /// Visit decoded names in order, without copying keys or values.
+    pub(crate) fn each(&self, mut each: impl FnMut(&'a [u8], &'a [u8]) -> bool) -> bool {
+        let mut visit = |key: Spelled<'a>, (start, end)| each(key.0, &self.object[start..end]);
+        match &self.names {
+            IndexedNames::Many(map) => map.iter().all(|(&key, &span)| visit(key, span)),
+            IndexedNames::Inline(slots) => {
+                // At most four names: selection keeps the common case allocation-free.
+                let mut previous = None;
+                for _ in 0..self.len() {
+                    let next = slots
+                        .iter()
+                        .flatten()
+                        .filter(|(key, _)| previous.is_none_or(|old| *key > old))
+                        .min_by_key(|(key, _)| *key);
+                    if let Some(&(key, span)) = next {
+                        if !visit(key, span) {
+                            return false;
+                        }
+                        previous = Some(key);
+                    }
+                }
+                true
+            }
+        }
+    }
 }
 
-/// The value of the last member of `object` named as `raw_key` (as written).
-pub(crate) fn member_raw<'a>(object: &'a [u8], raw_key: &[u8]) -> Option<&'a [u8]> {
-    let (start, end) = last_value(object, raw_key)?;
-    object.get(start..end)
-}
-
-/// How many names `object` holds, a repeated one counted once.
+/// Count distinct decoded names, treating duplicate spellings as one member.
 pub(crate) fn distinct_keys(object: &[u8]) -> Option<usize> {
-    let mut count = 0;
-    let mut sound = true;
-    scan(object, 0, |m| match last_value(object, m.raw_key) {
-        Some((at, _)) if at == m.value_start => count += 1,
-        Some(_) => {}
-        None => sound = false,
-    })?;
-    sound.then_some(count)
+    Some(ObjectIndex::new(object)?.len())
 }
 
 /// The elements of the array `b`, in order.
@@ -338,25 +431,13 @@ fn same_arrays(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn same_objects(a: &[u8], b: &[u8]) -> bool {
-    let mut equal = true;
-    let mut names = 0;
-    let walked = scan(a, 0, |m| {
-        if !equal {
-            return;
-        }
-        match last_value(a, m.raw_key) {
-            Some((at, end)) if at == m.value_start => {
-                names += 1;
-                match last_value(b, m.raw_key) {
-                    Some((other, other_end)) => equal = same(&a[at..end], &b[other..other_end]),
-                    None => equal = false,
-                }
-            }
-            Some(_) => {}
-            None => equal = false,
-        }
-    });
-    walked.is_some() && equal && distinct_keys(b) == Some(names)
+    let (Some(left), Some(right)) = (ObjectIndex::new(a), ObjectIndex::new(b)) else {
+        return false;
+    };
+    if left.len() != right.len() {
+        return false;
+    }
+    left.each(|key, value| right.get(key).is_some_and(|other| same(value, other)))
 }
 
 /// A number as `serde_json` keeps it: the mantissa as written, then `e`, a sign and the digits of an
@@ -371,46 +452,10 @@ pub(crate) fn push_number(out: &mut Vec<u8>, number: &[u8]) {
     }
 }
 
-/// One member of an object being re-spelled: where its name and its value lie.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Entry {
-    key: (usize, usize),
-    value: (usize, usize),
-}
-
-fn key_bytes<'o>(object: &'o [u8], entry: &Entry) -> &'o [u8] {
-    &object[entry.key.0..entry.key.1]
-}
-
-/// The members of `object` pushed on `entries` in name order, a repeated name's members in the
-/// order written; where they lie in `entries`.
-fn sort_run(object: &[u8], entries: &mut Vec<Entry>) -> Option<(usize, usize)> {
-    let base = entries.len();
-    let walked = scan(object, 0, |m| {
-        let new = Entry {
-            key: (m.key_start, m.key_start + m.raw_key.len()),
-            value: (m.value_start, m.value_end),
-        };
-        // Ordered at insert by unescaped name; a repeated name goes after its earlier members,
-        // so those stay in the order written.
-        let at = base
-            + entries[base..].partition_point(|e| {
-                Unescaped::of(key_bytes(object, e)).cmp(Unescaped::of(key_bytes(object, &new)))
-                    != std::cmp::Ordering::Greater
-            });
-        entries.insert(at, new);
-    });
-    if walked.is_none() {
-        entries.truncate(base);
-        return None;
-    }
-    Some((base, entries.len()))
-}
-
 /// Append `value` spelled the way `serde_json::Value` spells it; whether it could be read.
-pub(crate) fn respell(value: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>) -> bool {
+pub(crate) fn respell(value: &[u8], out: &mut Vec<u8>) -> bool {
     match value.first() {
-        Some(b'{') => respell_object(value, out, entries),
+        Some(b'{') => respell_object(value, out),
         Some(b'[') => {
             let Some(elems) = Elems::new(value) else {
                 return false;
@@ -422,7 +467,7 @@ pub(crate) fn respell(value: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>)
                     out.push(b',');
                 }
                 first = false;
-                if !respell(elem, out, entries) {
+                if !respell(elem, out) {
                     return false;
                 }
             }
@@ -445,83 +490,27 @@ pub(crate) fn respell(value: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>)
     }
 }
 
-fn respell_object(object: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>) -> bool {
-    let Some((base, end)) = sort_run(object, entries) else {
+fn respell_object(object: &[u8], out: &mut Vec<u8>) -> bool {
+    let Some(index) = ObjectIndex::new(object) else {
         return false;
     };
     out.push(b'{');
     let mut first = true;
-    let mut at = base;
-    while at < end {
-        let entry = entries[at];
-        at += 1;
-        if at < end && key_is(key_bytes(object, &entry), key_bytes(object, &entries[at])) {
-            continue;
-        }
+    let sound = index.each(|key, value| {
         if !first {
             out.push(b',');
         }
         first = false;
-        push_string(out, Unescaped::of(key_bytes(object, &entry)));
+        push_string(out, Unescaped::of(key));
         out.push(b':');
-        if !respell(&object[entry.value.0..entry.value.1], out, entries) {
-            entries.truncate(base);
-            return false;
-        }
-    }
+        respell(value, out)
+    });
     out.push(b'}');
-    entries.truncate(base);
-    true
-}
-
-/// Each member of the object `document` that `serde_json` would hold (the last of a name), in name
-/// order, as `(name as written, value)`, to `each`, which says whether to go on. The members the
-/// walk sorts live in `entries`.
-pub(crate) fn each_sorted<'o>(
-    document: &'o [u8],
-    entries: &mut Vec<Entry>,
-    mut each: impl FnMut(&'o [u8], &'o [u8], &mut Vec<Entry>) -> bool,
-) -> bool {
-    let Some((base, end)) = sort_run(document, entries) else {
-        return false;
-    };
-    let mut at = base;
-    let mut sound = true;
-    while at < end {
-        let entry = entries[at];
-        at += 1;
-        if at < end
-            && key_is(
-                key_bytes(document, &entry),
-                key_bytes(document, &entries[at]),
-            )
-        {
-            continue;
-        }
-        let (key, value) = (
-            key_bytes(document, &entry),
-            &document[entry.value.0..entry.value.1],
-        );
-        if !each(key, value, entries) {
-            sound = false;
-            break;
-        }
-    }
-    entries.truncate(base);
     sound
 }
 
-/// The buffers one rewrite is re-spelled in: made for it and released with it.
+/// The output buffer of one rewrite, released with it.
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
-    /// What the last write built.
     pub(crate) out: Vec<u8>,
-    entries: Vec<Entry>,
-}
-
-impl Scratch {
-    /// `out` and the entries it is built with, apart.
-    pub(crate) fn parts(&mut self) -> (&mut Vec<u8>, &mut Vec<Entry>) {
-        (&mut self.out, &mut self.entries)
-    }
 }

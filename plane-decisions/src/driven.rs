@@ -6,7 +6,7 @@
 //! fields and the refusal envelopes. The far end's answer is read in [`crate::reading`].
 
 use crate::codec::{self, CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
-use crate::doc::{self, Scratch, Unescaped};
+use crate::doc::{self, Scratch, Spelled, Unescaped};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -761,11 +761,20 @@ pub fn rewritten_read(
     // The caller's own bytes go on only where no member name repeats, at any depth: the document
     // holds the last value of each name, so an earlier duplicate it never saw would otherwise
     // reach the far end.
-    if unchanged(current, document) && unique_names(body) {
+    if current == document && unique_names(body) {
+        return Ok(Some(Rewrite::Unchanged));
+    }
+    let (Some(held), Some(named)) = (
+        doc::ObjectIndex::new(current),
+        doc::ObjectIndex::new(document),
+    ) else {
+        return Err(NotApplied::Fault);
+    };
+    if unchanged(current, document, &held, &named) && unique_names(body) {
         return Ok(Some(Rewrite::Unchanged));
     }
     scratch.out.clear();
-    if replaced(current, document, scratch) {
+    if replaced(current, &held, &named, scratch) {
         Ok(Some(Rewrite::Replaced))
     } else {
         Err(NotApplied::Fault)
@@ -774,55 +783,20 @@ pub fn rewritten_read(
 
 /// Whether the rewrite's `document` leaves the request object `current` as it is: the same names
 /// (the `model` the document drops aside) over the same values.
-fn unchanged(current: &[u8], document: &[u8]) -> bool {
-    let (Some(held), Some(named)) = (doc::distinct_keys(current), doc::distinct_keys(document))
-    else {
-        return false;
-    };
+fn unchanged(
+    current: &[u8],
+    document: &[u8],
+    held: &doc::ObjectIndex<'_>,
+    named: &doc::ObjectIndex<'_>,
+) -> bool {
     let model = |object: &[u8]| usize::from(doc::member(object, MODEL).is_some());
-    if held != named - model(document) + model(current) {
+    if held.len() != named.len() - model(document) + model(current) {
         return false;
     }
-    let mut all = true;
-    let walked = crate::spans::scan(document, 0, |m| {
-        if !all || doc::names(Some(m.raw_key), MODEL) {
-            return;
-        }
-        all = match (
-            doc::member_raw(current, m.raw_key),
-            doc::member_raw(document, m.raw_key),
-        ) {
-            (Some(have), Some(wanted)) => doc::same(have, wanted),
-            _ => false,
-        };
-    });
-    walked.is_some() && all
+    named.each(|key, wanted| {
+        doc::names(Some(key), MODEL) || held.get(key).is_some_and(|have| doc::same(have, wanted))
+    })
 }
-
-/// A member name where it is written, ordered by the name it spells (its escapes decoded): the
-/// set of an object's names holds these, so no name is copied to be compared.
-#[derive(Clone, Copy)]
-struct Spelled<'a>(&'a [u8]);
-
-impl Ord for Spelled<'_> {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        Unescaped::of(self.0).cmp(Unescaped::of(other.0))
-    }
-}
-
-impl PartialOrd for Spelled<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Spelled<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for Spelled<'_> {}
 
 /// Duplicate checking for objects still open in the syntax walk.
 #[derive(Default)]
@@ -927,7 +901,12 @@ pub(crate) fn unique_names(bytes: &[u8]) -> bool {
 /// [`rewritten_read`]'s request, built in `scratch`: the caller's members `document` keeps (the
 /// `model` always), in the caller's order, each the caller's own bytes where its value is unchanged,
 /// then the members the caller did not send, in name order. Whether it could be built.
-fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
+fn replaced(
+    current: &[u8],
+    held: &doc::ObjectIndex<'_>,
+    named: &doc::ObjectIndex<'_>,
+    scratch: &mut Scratch,
+) -> bool {
     /// What a member of the caller's request becomes.
     enum Take<'d> {
         /// The caller's own bytes.
@@ -937,7 +916,7 @@ fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
         /// Nothing: the document drops the member.
         Drop,
     }
-    let (out, entries) = scratch.parts();
+    let out = &mut scratch.out;
     out.push(b'{');
     let mut first = true;
     let mut sound = true;
@@ -946,7 +925,7 @@ fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
             return;
         }
         // Where a name repeats, the last member is the one the document holds.
-        let Some((at, end)) = doc::last_value(current, m.raw_key) else {
+        let Some((at, end)) = held.last(m.raw_key) else {
             sound = false;
             return;
         };
@@ -959,7 +938,7 @@ fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
         let take = if doc::names(Some(m.raw_key), MODEL) {
             Take::Own
         } else {
-            match doc::member_raw(document, m.raw_key) {
+            match named.get(m.raw_key) {
                 Some(wanted) if doc::same(own, wanted) && unique_names(own) => Take::Own,
                 Some(wanted) => Take::Wanted(wanted),
                 None => Take::Drop,
@@ -976,15 +955,15 @@ fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
         out.push(b':');
         match take {
             Take::Own => out.extend_from_slice(own),
-            Take::Wanted(wanted) => sound = doc::respell(wanted, out, entries),
+            Take::Wanted(wanted) => sound = doc::respell(wanted, out),
             Take::Drop => {}
         }
     });
     if walked.is_none() || !sound {
         return false;
     }
-    let done = doc::each_sorted(document, entries, |key, value, entries| {
-        if doc::names(Some(key), MODEL) || doc::last_value(current, key).is_some() {
+    let done = named.each(|key, value| {
+        if doc::names(Some(key), MODEL) || held.last(key).is_some() {
             return true;
         }
         if !first {
@@ -993,7 +972,7 @@ fn replaced(current: &[u8], document: &[u8], scratch: &mut Scratch) -> bool {
         first = false;
         doc::push_string(out, Unescaped::of(key));
         out.push(b':');
-        doc::respell(value, out, entries)
+        doc::respell(value, out)
     });
     out.push(b'}');
     done

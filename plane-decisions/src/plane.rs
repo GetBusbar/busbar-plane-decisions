@@ -522,6 +522,16 @@ impl Plane for Decisions {
             &mut scratch,
         ) {
             Ok(Some(driven::Rewrite::Replaced)) => {
+                // Validate before changing any session fields: a rejected replacement leaves the
+                // accepted body and its parsed classification together.
+                let classification = if matches!(s.adapter, AdapterRequest::Classification(_)) {
+                    Some(
+                        classification::Request::parse(&scratch.out)
+                            .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?,
+                    )
+                } else {
+                    None
+                };
                 if s.dialect == tail::DIALECT_GEMINI {
                     decisions::document(&scratch.out, decisions::REQUEST_LIMIT)
                         .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
@@ -546,7 +556,9 @@ impl Plane for Decisions {
                     .ok()
                     .flatten()
                     .map(|(_, at)| shifted(at, offset));
-                if matches!(s.adapter, AdapterRequest::Gemini(_)) {
+                if let Some(request) = classification {
+                    s.adapter = AdapterRequest::Classification(request);
+                } else if matches!(s.adapter, AdapterRequest::Gemini(_)) {
                     s.adapter = AdapterRequest::None;
                 }
                 Ok(())

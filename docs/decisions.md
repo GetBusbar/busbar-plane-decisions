@@ -67,7 +67,7 @@ decisions:
 
 This is a section fragment: the `decision-service` entry carries the service's credentials in the complete configuration. A model that names a `provider:` states no protocol: the provider entry states the protocol, and a model that restates it is refused. A model that writes its connection inline states its protocol there. Unknown keys and unsupported decision dialects are refused.
 
-Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, the request can select the sole model for that dialect; several matching models require an explicit name.
+Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. For Jev and NanoJev ingress, a request that omits `model` can select the sole model for its dialect. Multiple matching models require an explicit name. Both `/v1/decisions` and the versioned classification route require an explicit model.
 
 ## Controls
 
