@@ -67,54 +67,6 @@ down	usage	decision	1	0	3
 down	usage	output_tokens	12	0	1
 down	usage	request	1	0	1
 down	audit	2	usage.count_refused	/usage/input_tokens
-cell	nanojev	nanojev	nanojev-predicate
-up	method	POST
-up	path	/api/evaluate
-up	header	content-type	application/json
-up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
-down	status	200
-down	header	content-type	application/json
-down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"billing\":{\"p_true\":0.9,\"probabilities\":{\"false\":0.1,\"true\":0.9},\"type\":\"boolean\",\"value\":true}},\"id\":\"s1\"}]}
-down	usage	decision	1	0	1
-down	usage	request	1	0	1
-cell	nanojev	nanojev	nanojev-choice
-up	method	POST
-up	path	/api/evaluate
-up	header	content-type	application/json
-up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"tone\":{\"criteria\":{\"angry\":\"An upset or hostile message\",\"calm\":\"A neutral or polite message\"},\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
-down	status	200
-down	header	content-type	application/json
-down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"tone\":{\"choice\":\"calm\",\"probabilities\":{\"angry\":0.2,\"calm\":0.8},\"type\":\"choice\",\"value\":\"calm\"}},\"id\":\"s1\"}]}
-down	usage	decision	1	0	1
-down	usage	request	1	0	1
-cell	nanojev	nanojev	nanojev-score
-up	method	POST
-up	path	/api/evaluate
-up	header	content-type	application/json
-up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"urgency\":{\"criteria\":[\"Can wait\",\"Needs attention today\"],\"instructions\":\"How urgent is this message?\",\"type\":\"score\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
-down	status	200
-down	header	content-type	application/json
-down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"urgency\":{\"level\":1,\"probabilities\":{\"0\":0.3,\"1\":0.7},\"score\":0.7,\"type\":\"score\",\"value\":0.7}},\"id\":\"s1\"}]}
-down	usage	decision	1	0	1
-down	usage	request	1	0	1
-cell	nanojev	nanojev	nanojev-error
-up	method	POST
-up	path	/api/evaluate
-up	header	content-type	application/json
-up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice.\"}]}
-down	status	400
-down	header	content-type	application/json
-down	body	{\"error\":\"Local demo limit:32 states,96 questions,256 candidate paths per request\"}
-cell	nanojev	nanojev	nanojev-unreadable
-up	method	POST
-up	path	/api/evaluate
-up	header	content-type	application/json
-up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
-down	status	200
-down	header	content-type	application/json
-down	body	{\"execution\":{\"questions\":1,\"states\":10000000000000},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"billing\":{\"p_true\":0.9,\"probabilities\":{\"false\":0.1,\"true\":0.9},\"type\":\"boolean\",\"value\":true}},\"id\":\"s1\"}]}
-down	usage	request	1	0	1
-down	audit	2	usage.count_refused	/execution/states
 cell	openai-decisions	gemini-decisions	openai-predicate
 up	method	POST
 up	path	/v1beta/decisions
@@ -284,16 +236,6 @@ down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\"
 down	usage	decision	1	0	3
 down	usage	input_tokens	120	0	1
 down	usage	output_tokens	12	0	1
-down	usage	request	1	0	1
-cell	nanojev	nanojev	billing
-up	method	POST
-up	path	/api/evaluate
-up	header	content-type	application/json
-up	body	{\"states\":[{\"id\":\"s1\",\"questions\":{\"billing\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}},\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}]}
-down	status	200
-down	header	content-type	application/json
-down	body	{\"execution\":{\"questions\":1,\"states\":1},\"schema_version\":\"openjev-toy-inference-v1\",\"states\":[{\"answers\":{\"billing\":{\"p_true\":0.9,\"probabilities\":{\"false\":0.1,\"true\":0.9},\"type\":\"boolean\",\"value\":true}},\"id\":\"s1\"}]}
-down	usage	decision	1	0	1
 down	usage	request	1	0	1
 cell	openai-decisions	gemini-decisions	billing
 up	method	POST

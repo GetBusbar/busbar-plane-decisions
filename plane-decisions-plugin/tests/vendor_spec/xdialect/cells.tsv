@@ -7,6 +7,10 @@
 # column of every caller and, where it has a route, one more caller: xdialect_table.rs fails until
 # each new pair is a row.
 # The billing row (case billing) asserts each upstream's exact billed classes (owner ruling D330, closing design flag 5, PS-9).
+# The nanojev rows are refused 404 no_destination before any far end is dialled (owner RULING
+# NO-DEFAULT-ROUTE-403-OR-404, engine d1d5583e62; D447): a NanoJev request names no model and deploy.yaml
+# configures no registration default, so the verified caller has asked for nothing that exists. The words
+# are core's (admission_table TEXT_NO_ROUTE), rendered in NanoJev's `{"error": <words>}` (no kind).
 caller	upstream	op	mode	case	expect	refusal	audit
 jev	jev	decide	whole	jev-predicate	served	-	-
 jev	jev	decide	whole	jev-choice	served	-	-
@@ -17,11 +21,11 @@ jev	jev	decide	whole	jev-unreadable	served	-	-
 jev	nanojev	decide	whole	jev-predicate	refused	400 api_usage_error jev and nanojev have no published mapping between them	-
 jev	gemini-decisions	decide	whole	jev-predicate	refused	400 api_usage_error a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
 jev	openai-decisions	decide	whole	jev-predicate	refused	400 api_usage_error a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
-nanojev	nanojev	decide	whole	nanojev-predicate	served	-	-
-nanojev	nanojev	decide	whole	nanojev-choice	served	-	-
-nanojev	nanojev	decide	whole	nanojev-score	served	-	-
-nanojev	nanojev	decide	whole	nanojev-error	served	-	-
-nanojev	nanojev	decide	whole	nanojev-unreadable	served	-	-
+nanojev	nanojev	decide	whole	nanojev-predicate	refused	404 - the requested resource was not found	-
+nanojev	nanojev	decide	whole	nanojev-choice	refused	404 - the requested resource was not found	-
+nanojev	nanojev	decide	whole	nanojev-score	refused	404 - the requested resource was not found	-
+nanojev	nanojev	decide	whole	nanojev-error	refused	404 - the requested resource was not found	-
+nanojev	nanojev	decide	whole	nanojev-unreadable	refused	404 - the requested resource was not found	-
 nanojev	jev	decide	whole	nanojev-routed	refused	400 - jev and nanojev have no published mapping between them	-
 nanojev	gemini-decisions	decide	whole	nanojev-routed	refused	400 - a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
 nanojev	openai-decisions	decide	whole	nanojev-routed	refused	400 - a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile	-
@@ -44,5 +48,5 @@ classify	nanojev	classify	whole	classify-nanojev	served	-	-
 classify	openai-decisions	classify	whole	classify-openai	served	-	-
 classify	gemini-decisions	classify	whole	classify-gemini	served	-	-
 jev	jev	decide	whole	billing	served	-	-
-nanojev	nanojev	decide	whole	billing	served	-	-
+nanojev	nanojev	decide	whole	billing	refused	404 - the requested resource was not found	-
 openai-decisions	gemini-decisions	decide	whole	billing	served	-	-

@@ -15,17 +15,21 @@
 //! 4. every transcribed document (`xdialect/*.schema.json`) is a shape the table reads, and every
 //!    line it says it rests on is in the pinned source it names;
 //! 5. the plane agrees with the table: each row driven through the safe test host is declined at
-//!    the attempt exactly when the row says refused (a refused pair dials nothing).
+//!    the attempt exactly when the row says refused (a refused pair dials nothing); a row core
+//!    refuses 404 before any attempt (no destination) is core's refusal rendered in the caller's
+//!    error document.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use busbar_plugin_abi::{
+    fail::refused::R_NOT_FOUND,
     plane as p,
+    records::{Reply, Writer},
     types::{Bytes, Pair, Str},
 };
-use busbar_plugin_test::spec::{self, Expect, MessageKind, Mode, Table};
+use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Refusal, Table};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
 use sonic_rs::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value};
@@ -1043,9 +1047,57 @@ fn the_plane_declines_exactly_the_refused_rows() {
                 });
             }
         }
+        let request = plane_in(route, path, &headers);
+        // A row core refuses before any member is chosen (404 no_destination: the request names
+        // no model and the node configures no default; RULING NO-DEFAULT-ROUTE-403-OR-404) reaches
+        // no attempt of the plane: the plane's part is core's refusal, rendered in the caller's
+        // own error document, billing nothing.
+        if let Expect::Refused(refusal) = &cell.expect {
+            if refusal.status == NO_DESTINATION_STATUS {
+                let mut record = Reply::new();
+                record
+                    .put_pod_tail(
+                        p::tag::REFUSAL,
+                        &p::RefusalRec {
+                            status: u32::from(NO_DESTINATION_STATUS),
+                            code: R_NOT_FOUND,
+                        },
+                        NO_DESTINATION_WORDS.as_bytes(),
+                    )
+                    .expect("a refusal record");
+                let (mut status, mut answer, mut billed) = (None, Vec::new(), false);
+                if let Err(error) = port.render(
+                    &request,
+                    p::RENDER_REFUSAL,
+                    record.as_bytes(),
+                    &mut |out| match out {
+                        PlaneOut::Respond { status: s } => status = Some(s),
+                        PlaneOut::Body(bytes) => answer.extend_from_slice(bytes),
+                        PlaneOut::Usage { .. } => billed = true,
+                        _ => {}
+                    },
+                ) {
+                    faults.push(format!(
+                        "cells.tsv:{}: core's refusal is not rendered: {error:?}",
+                        cell.line
+                    ));
+                    continue;
+                }
+                faults.extend(refusal_faults(
+                    &table, cell, &caller, refusal, status, &answer,
+                ));
+                if billed {
+                    faults.push(format!(
+                        "cells.tsv:{} ({}): the plane billed core's refusal",
+                        cell.line,
+                        cell.label()
+                    ));
+                }
+                continue;
+            }
+        }
         let mut answered = false;
         let mut billed = false;
-        let request = plane_in(route, path, &headers);
         let mut session = match port.request(&request, &body, &mut |out| match out {
             PlaneOut::Respond { .. } => answered = true,
             PlaneOut::Usage { .. } => billed = true,
@@ -1144,51 +1196,9 @@ fn the_plane_declines_exactly_the_refused_rows() {
                     cell.line
                 ));
             }
-            let said: Result<Value, _> = sonic_rs::from_slice(&answer);
-            let shape = said
-                .as_ref()
-                .map_err(|error| format!("invalid JSON: {error}"))
-                .and_then(|body| {
-                    table
-                        .shapes
-                        .check(&cell.caller, &cell.op, MessageKind::Error, body)
-                });
-            if let Err(why) = shape {
-                faults.push(format!(
-                    "cells.tsv:{} ({}): the caller's refusal body: {why}",
-                    cell.line,
-                    cell.label()
-                ));
-            }
-
-            let error = caller.get("error");
-            let field = |name| {
-                error
-                    .and_then(|e| e.get(name))
-                    .and_then(|w| w.as_str())
-                    .and_then(|pointer| said.as_ref().ok().and_then(|said| at(said, pointer)))
-            };
-            let kind = field("kind");
-            let kind_matches = if refusal.kind == "-" {
-                kind.is_none()
-            } else {
-                kind.and_then(|value| value.as_str()) == Some(refusal.kind.as_str())
-            };
-            let words = field("words").and_then(|value| value.as_str());
-            if status != Some(refusal.status)
-                || !kind_matches
-                || words != Some(refusal.words.as_str())
-            {
-                faults.push(format!(
-                    "cells.tsv:{} ({}): the table says {} {} {:?}, the plane answered {status:?} {}",
-                    cell.line,
-                    cell.label(),
-                    refusal.status,
-                    refusal.kind,
-                    refusal.words,
-                    String::from_utf8_lossy(&answer)
-                ));
-            }
+            faults.extend(refusal_faults(
+                &table, cell, &caller, refusal, status, &answer,
+            ));
         }
         if let Err(error) = port.end(session, &mut |out| {
             billed |= matches!(out, PlaneOut::Usage { .. });
@@ -1208,4 +1218,65 @@ fn the_plane_declines_exactly_the_refused_rows() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Core's refusal of a request that names no destination this node serves (RULING
+/// NO-DEFAULT-ROUTE-403-OR-404, engine d1d5583e62 `port_admission::no_destination_refusal`): 404,
+/// code `R_NOT_FOUND`, core's words (`admission_table::TEXT_NO_ROUTE`).
+const NO_DESTINATION_STATUS: u16 = 404;
+const NO_DESTINATION_WORDS: &str = "the requested resource was not found";
+
+/// What a refused row's answer, `status` and `answer`, gets wrong against the row: the caller's
+/// documented error shape, the row's status, its kind (none for `-`) and its words.
+fn refusal_faults(
+    table: &Table,
+    cell: &Cell,
+    caller: &Value,
+    refusal: &Refusal,
+    status: Option<u16>,
+    answer: &[u8],
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    let said: Result<Value, _> = sonic_rs::from_slice(answer);
+    let shape = said
+        .as_ref()
+        .map_err(|error| format!("invalid JSON: {error}"))
+        .and_then(|body| {
+            table
+                .shapes
+                .check(&cell.caller, &cell.op, MessageKind::Error, body)
+        });
+    if let Err(why) = shape {
+        faults.push(format!(
+            "cells.tsv:{} ({}): the caller's refusal body: {why}",
+            cell.line,
+            cell.label()
+        ));
+    }
+    let error = caller.get("error");
+    let field = |name| {
+        error
+            .and_then(|e| e.get(name))
+            .and_then(|w| w.as_str())
+            .and_then(|pointer| said.as_ref().ok().and_then(|said| at(said, pointer)))
+    };
+    let kind = field("kind");
+    let kind_matches = if refusal.kind == "-" {
+        kind.is_none()
+    } else {
+        kind.and_then(|value| value.as_str()) == Some(refusal.kind.as_str())
+    };
+    let words = field("words").and_then(|value| value.as_str());
+    if status != Some(refusal.status) || !kind_matches || words != Some(refusal.words.as_str()) {
+        faults.push(format!(
+            "cells.tsv:{} ({}): the table says {} {} {:?}, the plane answered {status:?} {}",
+            cell.line,
+            cell.label(),
+            refusal.status,
+            refusal.kind,
+            refusal.words,
+            String::from_utf8_lossy(answer)
+        ));
+    }
+    faults
 }
