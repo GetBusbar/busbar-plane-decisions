@@ -63,18 +63,52 @@ have=$(md5sum "$SPEC" | cut -d' ' -f1)
 TP_PIDS="$TP_PIDS $!"
 tp_wait_http "http://127.0.0.1:$MOCK/_x-steady/health" 120 || tp_die "the SDK's mock server did not come up (log $CONFORMANCE_OUT/steady.log)"
 
+# Each failed pytest case must carry the marker emitted only by our 404 peer.
+NEGATIVE_MARKER=decisions-sdk-negative-404
+NEGATIVE_REPORT="$(cd "$TP_W" && pwd)/negative.xml"
 PATH_MAP_NOTE='subject provider-side path map /v1->/ for the SDK mock'
 leg() { # leg <name> <base url>: the judge's own command, one run
-  local P F S T E rc=0
-  ( cd "$SDK" && TEST_API_BASE_URL="$2" ./scripts/test "$JUDGE" -rA ) > "$CONFORMANCE_OUT/$1.log" 2>&1 || rc=$?
+  local P F S T E rc=0 report_args=()
+  if [ "$1" = negative ]; then
+    rm -f -- "$NEGATIVE_REPORT"
+    report_args=(--junitxml="$NEGATIVE_REPORT")
+  fi
+  ( cd "$SDK" && TEST_API_BASE_URL="$2" ./scripts/test "$JUDGE" -rA "${report_args[@]}" ) > "$CONFORMANCE_OUT/$1.log" 2>&1 || rc=$?
   read -r P F S T E <<< "$(tp_pytest_count "$CONFORMANCE_OUT/$1.log")"
   tp_result "$1" "$P" "$((F + E))" "$T" "$CONFORMANCE_OUT/$1.log" "$PATH_MAP_NOTE"
   eval "$1_P=$P $1_F=$F $1_S=$S $1_T=$T $1_E=$E $1_RC=$rc"
 }
 
 leg control "http://127.0.0.1:$MOCK"
-tp_nginx_404 "$PEER"
+tp_nginx_404 "$PEER" "$NEGATIVE_MARKER"
 leg negative "http://127.0.0.1:$PEER/v1"
+
+negative_404=0
+if python3 -I - "$NEGATIVE_REPORT" "$NEGATIVE_MARKER" <<'PY_NEGATIVE'
+import sys
+import xml.etree.ElementTree as ET
+
+try:
+    cases = list(ET.parse(sys.argv[1]).iter("testcase"))
+except (OSError, ET.ParseError) as error:
+    print(f"negative control: could not read the judge report: {error}", file=sys.stderr)
+    sys.exit(1)
+# Async modes may put a wrapping exception in the summary and the SDK error in the traceback.
+marker = sys.argv[2]
+observed = 0
+for case in cases:
+    failures = case.findall("failure")
+    if len(failures) == 1:
+        failure = failures[0]
+        if marker in failure.get("message", "") or marker in (failure.text or ""):
+            observed += 1
+if len(cases) != 20 or observed != 20:
+    print(f"negative control: {observed} of {len(cases)} cases reported the 404 peer", file=sys.stderr)
+    sys.exit(1)
+PY_NEGATIVE
+then
+  negative_404=1
+fi
 
 # The model the tests send (the model= literal of the judge file, read from the pinned source: `model`).
 MODELS=$(cd "$SDK" && grep -ohE 'model="[^"]+"' "$JUDGE" | sed -E 's/^model="([^"]+)"$/\1/' | sort -u)
@@ -161,8 +195,8 @@ if [ "$control_RC" -ne 0 ] || [ "$control_P" -ne 20 ] || [ "$control_T" -ne 20 ]
   tp_verdict fail true "control: $control_P of $control_T passed ($control_F failed, $control_S skipped, $control_E errors), judge exit $control_RC; $PATH_MAP_NOTE"
 # Pytest exits 1 when tests ran and some failed.
 elif [ "$negative_RC" -ne 1 ] || [ "$negative_F" -ne 20 ] || [ "$negative_T" -ne 20 ] \
-  || [ "$negative_P" -ne 0 ] || [ "$negative_S" -ne 0 ] || [ "$negative_E" -ne 0 ]; then
-  tp_verdict fail true "negative control: $negative_F of $negative_T failed ($negative_P passed, $negative_S skipped, $negative_E errors), judge exit $negative_RC; $PATH_MAP_NOTE"
+  || [ "$negative_P" -ne 0 ] || [ "$negative_S" -ne 0 ] || [ "$negative_E" -ne 0 ] || [ "$negative_404" -ne 1 ]; then
+  tp_verdict fail true "negative control: $negative_F of $negative_T failed ($negative_P passed, $negative_S skipped, $negative_E errors), all cases saw the 404 peer=$negative_404, judge exit $negative_RC; $PATH_MAP_NOTE"
 elif [ "$subject_RC" -ne 0 ] || [ "$subject_P" -ne 20 ] || [ "$subject_T" -ne 20 ] \
   || [ "$subject_F" -ne 0 ] || [ "$subject_S" -ne 0 ] || [ "$subject_E" -ne 0 ]; then
   tp_verdict fail true "subject: $subject_P of $subject_T passed ($subject_F failed, $subject_S skipped, $subject_E errors), judge exit $subject_RC; $PATH_MAP_NOTE"

@@ -158,9 +158,23 @@ tp_nginx() { # tp_nginx <name> <conf file>: the harness proxy (the pinned image,
   TP_CONTAINERS="$TP_CONTAINERS $cn"
 }
 
-tp_nginx_404() { # tp_nginx_404 <port>: the negative-control peer, which answers 404 to every call
+tp_nginx_404() { # tp_nginx_404 <port> <marker>: the negative-control peer returns the marker in each 404
   local f="$TP_W/nginx-404-$1.conf"
-  printf 'worker_processes 1;\npid /tmp/nginx-404-%s.pid;\nevents { worker_connections 64; }\nhttp { access_log off; server { listen 127.0.0.1:%s; location / { return 404; } } }\n' "$1" "$1" > "$f"
+  cat > "$f" <<EOF
+worker_processes 1;
+pid /tmp/nginx-404-$1.pid;
+events { worker_connections 64; }
+http {
+  access_log off;
+  server {
+    listen 127.0.0.1:$1;
+    location / {
+      default_type application/json;
+      return 404 '{"error":{"message":"$2"}}';
+    }
+  }
+}
+EOF
   tp_nginx "404-$1" "$f"
   tp_wait_http "http://127.0.0.1:$1/" 30 || tp_die "the 404 peer did not come up"
 }
