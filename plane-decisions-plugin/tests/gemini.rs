@@ -576,3 +576,77 @@ fn cut_attempt_usage_is_emitted_before_the_next_attempt_resets_buffers() {
     port.end(session, &mut |_| panic!("no third debit"))
         .unwrap();
 }
+
+/// The OpenAI Decisions error document (`#/$defs/ErrorResponse`: `type`, `message`, `param` and
+/// `code` all required) the table's openai-decisions caller reads.
+const OPENAI_SCHEMA: &[u8] = include_bytes!("vendor_spec/xdialect/openai-decisions.schema.json");
+
+/// A Gemini far end's own error (`{"error":{"code":"safety","message":...}}`) is never the OpenAI
+/// caller's answer: the caller reads OpenAI's error object, the far end's status and words
+/// unchanged (engine loop 40269, e2e_xdialect_decisions openai-decisions->gemini-decisions
+/// openai-error: "/error: \"type\" is a required property").
+#[test]
+fn an_openai_caller_reads_a_gemini_error_as_an_openai_error_object() {
+    let words = "Request blocked due to safety violations (harmful content). Please modify your input and retry.";
+    let far_error = format!(r#"{{"error":{{"code":"safety","message":"{words}"}}}}"#);
+    let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = host.open_plane("gemini-error-envelope", b"{}").unwrap();
+    let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
+    port.upstream(&mut session, &target(), &mut |_| {}).unwrap();
+    let mut head = Reply::new();
+    head.put_pod(tag::H_STATUS, &U32Rec { value: 400, _r: 0 })
+        .unwrap();
+    port.piece(
+        &mut session,
+        p::FROM_UPSTREAM,
+        0,
+        p::P_HEAD,
+        head.as_bytes(),
+        &mut |_| {},
+    )
+    .unwrap();
+    port.piece(
+        &mut session,
+        p::FROM_UPSTREAM,
+        0,
+        p::P_BODY,
+        far_error.as_bytes(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let (mut status, mut body) = (None, Vec::new());
+    port.piece(
+        &mut session,
+        p::FROM_UPSTREAM,
+        0,
+        p::P_END,
+        &[],
+        &mut |out| match out {
+            PlaneOut::Respond { status: value } => status = Some(value),
+            PlaneOut::Body(value) => body.extend_from_slice(value),
+            _ => {}
+        },
+    )
+    .unwrap();
+    port.end(session, &mut |_| {}).unwrap();
+    assert_eq!(status, Some(400));
+    let error: Value = sonic_rs::from_slice(&body).unwrap();
+    busbar_plugin_test::spec::schema(
+        "openai-decisions.schema.json",
+        OPENAI_SCHEMA,
+        "#/$defs/ErrorResponse",
+    )
+    .expect("the OpenAI error schema compiles")
+    .check(&error)
+    .unwrap_or_else(|why| {
+        panic!(
+            "not an OpenAI error object: {why}; read {}",
+            String::from_utf8_lossy(&body)
+        )
+    });
+    assert_eq!(
+        error["error"]["type"].as_str(),
+        Some("invalid_request_error")
+    );
+    assert_eq!(error["error"]["message"].as_str(), Some(words));
+}
