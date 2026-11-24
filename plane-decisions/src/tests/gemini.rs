@@ -64,6 +64,20 @@ fn typed_choices_repeated_names_and_order_survive_a_reordered_provider_map() {
 }
 
 #[test]
+fn tied_highest_choice_preserves_the_supplied_selection_and_wire_numbers() {
+    let body = br#"{"model":"alias","input":"Evidence","questions":[{"type":"choice","instructions":"Select","choices":[{"value":"first"},{"value":"second"},{"value":"third"}]}]}"#;
+    let answer = br#"{"answers":{"q000":{"type":"choice","choice":"c001","confidence":0.2,"probabilities":{"c002":0.1,"c001":0.450,"c000":4.5e-1}}}}"#;
+    assert_eq!(normalized(body, answer).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"choice","choice":"second","confidence":0.2,"probabilities":[{"value":"first","probability":4.5e-1},{"value":"second","probability":0.450},{"value":"third","probability":0.1}]}]}"#);
+}
+
+#[test]
+fn choice_below_another_probability_is_rejected() {
+    let body = br#"{"model":"alias","input":"Evidence","questions":[{"type":"choice","instructions":"Select","choices":[{"value":"first"},{"value":"second"}]}]}"#;
+    let answer = br#"{"answers":{"q000":{"type":"choice","choice":"c000","confidence":0.9,"probabilities":{"c001":0.8,"c000":0.2}}}}"#;
+    assert!(normalized(body, answer).is_err());
+}
+
+#[test]
 fn score_labels_and_fractional_score_are_restored_without_confidence_inference() {
     let body = br#"{"model":"alias","input":"Evidence","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"low","description":"small"},{"label":"high"}]}]}"#;
     let answer = br#"{"answers":{"q000":{"type":"score","score":0.75,"confidence":0.2,"probabilities":{"1":0.75,"0":0.25},"legend":{"0":"native low","1":"native high"}}}}"#;
