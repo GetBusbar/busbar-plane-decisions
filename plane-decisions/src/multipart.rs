@@ -18,11 +18,10 @@ use std::collections::BTreeSet;
 
 use memchr::memmem;
 
+use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
+
 /// The media type a form is.
 const FORM_DATA: &[u8] = b"multipart/form-data";
-
-/// The media type the request part is (the spec's `encoding.request.contentType`).
-const JSON: &[u8] = b"application/json";
 
 /// The name the request part has, first.
 const REQUEST_PART: &[u8] = b"request";
@@ -73,7 +72,7 @@ impl Form {
         let boundary = &self.content_type[self.boundary.clone()];
         // The content follows the CRLF that ends its part's header lines: it may neither hold a
         // delimiter nor open with the boundary's dashes.
-        if delimiter(content, 0, boundary).is_some()
+        if delimiter(content, 0, &memmem::Finder::new(boundary)).is_some()
             || past_dash_boundary(content, 0, boundary).is_some()
             || body.get(self.request.clone()).is_none()
         {
@@ -152,6 +151,7 @@ fn boundary_of(content_type: &[u8]) -> Result<Range<usize>, &'static str> {
 fn request_part(body: &[u8], boundary: &[u8]) -> Result<Range<usize>, &'static str> {
     // No preamble: the body opens with the first boundary.
     let mut at = past_dash_boundary(body, 0, boundary).ok_or(MALFORMED)?;
+    let finder = memmem::Finder::new(boundary);
     let mut names = BTreeSet::new();
     let mut request = None;
     loop {
@@ -171,7 +171,7 @@ fn request_part(body: &[u8], boundary: &[u8]) -> Result<Range<usize>, &'static s
         // The next delimiter, sought from the CRLF that opened the part: one inside the part's
         // header lines, or made of the CRLF that ends them and content opening with the
         // boundary, is a delimiter to a reader that splits the body first, so it is refused.
-        let content_end = delimiter(body, at - 2, boundary)
+        let content_end = delimiter(body, at - 2, &finder)
             .filter(|end| *end >= content_start)
             .ok_or(MALFORMED)?;
         at = content_end + 4 + boundary.len();
@@ -183,7 +183,7 @@ fn request_part(body: &[u8], boundary: &[u8]) -> Result<Range<usize>, &'static s
         if request.is_none() {
             let json = headers
                 .content_type
-                .is_none_or(|t| media_type(&body[t]).eq_ignore_ascii_case(JSON));
+                .is_none_or(|t| media_type(&body[t]).eq_ignore_ascii_case(CONTENT_TYPE_JSON));
             if name != REQUEST_PART || !json {
                 return Err(REQUEST_FIRST);
             }
@@ -221,7 +221,7 @@ fn part_headers(body: &[u8], mut at: usize) -> Result<(PartHeaders, usize), &'st
         let value = at + colon + 1..end;
         let slot = if name.eq_ignore_ascii_case(b"content-disposition") {
             Some(&mut headers.disposition)
-        } else if name.eq_ignore_ascii_case(b"content-type") {
+        } else if name.eq_ignore_ascii_case(FIELD_CONTENT_TYPE.as_bytes()) {
             Some(&mut headers.content_type)
         } else {
             None
@@ -335,8 +335,7 @@ fn past_crlf(body: &[u8], at: usize) -> Option<usize> {
 
 /// Where the first delimiter (CRLF, `--`, the boundary) at or after `from` starts: the end of the
 /// content before it. Each place the boundary occurs is judged, overlapping ones too.
-fn delimiter(body: &[u8], from: usize, boundary: &[u8]) -> Option<usize> {
-    let finder = memmem::Finder::new(boundary);
+fn delimiter(body: &[u8], from: usize, finder: &memmem::Finder<'_>) -> Option<usize> {
     let mut search = from + 4;
     loop {
         let hit = search + finder.find(body.get(search..)?)?;

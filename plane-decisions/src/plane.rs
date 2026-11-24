@@ -21,7 +21,9 @@ use busbar_plugin_abi::Plane;
 
 use crate::classification;
 use crate::codec::{decisions, gemini};
-use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
+use crate::codec::{
+    CLASSIFICATION_UNAVAILABLE, CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE, FIELD_RETRY_AFTER,
+};
 use crate::cold::{self, respond_local};
 use crate::doc;
 use crate::driven::{
@@ -601,7 +603,7 @@ impl Decisions {
                 // OpenAI's wait reaches the caller with OpenAI's answer.
                 if s.far_dialect == tail::DIALECT_OPENAI {
                     if let Some(wait) = head.retry_after {
-                        out.put_pair(rtag::PAIR, crate::codec::FIELD_RETRY_AFTER, wait)?;
+                        out.put_pair(rtag::PAIR, FIELD_RETRY_AFTER, wait)?;
                     }
                 }
             }
@@ -654,22 +656,20 @@ impl Decisions {
             }
             if let Some(request) = &s.classification {
                 s.encoded.clear();
-                let normalized = if !s.overflow && s.reading.success(s.status) {
-                    request.normalize(&s.classified, s.far_dialect, &mut s.encoded)
-                } else {
-                    Err("classifier unavailable")
-                };
-                let status = if normalized.is_ok() {
-                    200
+                let normalized = !s.overflow
+                    && s.reading.success(s.status)
+                    && request
+                        .normalize(&s.classified, s.far_dialect, &mut s.encoded)
+                        .is_ok();
+                let (status, body) = if normalized {
+                    (200, s.encoded.as_slice())
                 } else {
                     s.encoded.clear();
-                    s.encoded
-                        .extend_from_slice(crate::codec::CLASSIFICATION_UNAVAILABLE);
-                    502
+                    (502, CLASSIFICATION_UNAVAILABLE)
                 };
                 out.put_pod(tag::RESPOND, &Respond { status, flags: 0 })?;
                 out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-                out.put(tag::BODY, &s.encoded)?;
+                out.put(tag::BODY, body)?;
             }
             out.put(tag::END, &[])?;
         }
@@ -754,7 +754,7 @@ impl Decisions {
             out.put_pod(tag::RESPOND, &Respond { status, flags: 0 })?;
             out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
             if !s.retry_after.is_empty() {
-                out.put_pair(rtag::PAIR, "retry-after", &s.retry_after)?;
+                out.put_pair(rtag::PAIR, FIELD_RETRY_AFTER, &s.retry_after)?;
             }
             out.put(
                 tag::BODY,
@@ -829,8 +829,9 @@ impl<'a> Head<'a> {
                     let (name, value) = record.pair()?;
                     if name.eq_ignore_ascii_case(FIELD_CONTENT_TYPE) {
                         head.content_type = Some(value);
-                    } else if name.eq_ignore_ascii_case(crate::codec::FIELD_RETRY_AFTER) {
-                        head.retry_after = (value.len() <= 128).then_some(value);
+                    } else if name.eq_ignore_ascii_case(FIELD_RETRY_AFTER) {
+                        const MAX_RETRY_AFTER_BYTES: usize = 128;
+                        head.retry_after = (value.len() <= MAX_RETRY_AFTER_BYTES).then_some(value);
                         head.retry_after_s = core::str::from_utf8(value)
                             .ok()
                             .and_then(|v| v.trim().parse().ok())

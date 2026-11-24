@@ -13,6 +13,8 @@ type Answer<'a> = (usize, Option<f64>, Option<[Option<&'a [u8]>; MAX_TIERS]>);
 pub(crate) const MAX_BYTES: usize = 65_536;
 pub(crate) const PATH: &str = "/busbar/decisions/v1/classify";
 const MAX_TIERS: usize = 32;
+const MAX_LABEL_BYTES: usize = 128;
+const MAX_MESSAGES: usize = 33;
 
 /// What the provider is asked to judge the latest request by.
 const INSTRUCTIONS: &str = "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.";
@@ -82,12 +84,11 @@ impl Request {
                 .tiers
                 .windows(2)
                 .any(|pair| pair[0].label == pair[1].label)
-            || request
-                .tiers
-                .iter()
-                .any(|t| t.label.is_empty() || t.label.len() > 128 || t.description.is_empty())
+            || request.tiers.iter().any(|t| {
+                t.label.is_empty() || t.label.len() > MAX_LABEL_BYTES || t.description.is_empty()
+            })
             || request.messages.is_empty()
-            || request.messages.len() > 33
+            || request.messages.len() > MAX_MESSAGES
             || request
                 .messages
                 .last()

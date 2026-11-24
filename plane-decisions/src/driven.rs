@@ -581,7 +581,7 @@ fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
     if !valid(rewrite) {
         return None;
     }
-    let messages = doc::member(doc::trimmed(rewrite)?, "messages")?;
+    let messages = doc::member(rewrite, "messages")?;
     let mut document = None;
     for message in doc::Elems::new(messages)? {
         let candidate = match message.first() {
@@ -612,7 +612,7 @@ fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
     } else {
         Cow::Borrowed(inner)
     };
-    (valid(&text) && doc::trimmed(&text)?.first() == Some(&b'{')).then_some(text)
+    (text.get(crate::spans::past_ws(&text, 0)) == Some(&b'{') && valid(&text)).then_some(text)
 }
 
 /// A rewrite the plane will not apply: its document names a top-level `model` other than the model

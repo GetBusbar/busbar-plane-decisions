@@ -1613,18 +1613,14 @@ fn the_skipping_piece_reader_is_the_byte_reader() {
 /// far end is sent the routed model and every other byte as the caller sent it.
 #[test]
 fn body_walked_once() {
-    use crate::counts::{get, FIELD_JUDGEMENTS, MODEL_FINDS, VALIDITY_WALKS};
+    use crate::counts::{get, FIELD_JUDGEMENTS, VALIDITY_WALKS};
     let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
     let fields: [(&[u8], &[u8]); 3] = [
         (b"X-Trace", b"t-1"),
         (b"Host", b"busbar.example"),
         (b"accept-language", b"en"),
     ];
-    let (walks, finds, judged) = (
-        get(&VALIDITY_WALKS),
-        get(&MODEL_FINDS),
-        get(&FIELD_JUDGEMENTS),
-    );
+    let (walks, judged) = (get(&VALIDITY_WALKS), get(&FIELD_JUDGEMENTS));
     // What `request` does: the one read, and the caller's fields judged.
     let (named, at) = super::read_model(body)
         .expect("a readable body")
@@ -1663,11 +1659,6 @@ fn body_walked_once() {
         get(&VALIDITY_WALKS) - walks,
         1,
         "the body is walked whole once, at request"
-    );
-    assert_eq!(
-        get(&MODEL_FINDS) - finds,
-        0,
-        "the splice reads where the one read found the model"
     );
     assert_eq!(
         get(&FIELD_JUDGEMENTS) - judged,

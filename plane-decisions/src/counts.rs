@@ -9,12 +9,9 @@ use std::cell::Cell;
 thread_local! {
     /// [`crate::driven::dialect_at`] calls: a claim's dialect looked up from a target.
     pub(crate) static DIALECT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
-    /// Whole-document validity walks of a request body: [`crate::driven::read_model`] (which
-    /// [`crate::driven::readable`] is) and [`crate::driven::valid`].
+    /// Whole-document validity walks of a request body: [`crate::driven::read_model`] and
+    /// [`crate::driven::valid`].
     pub(crate) static VALIDITY_WALKS: Cell<usize> = const { Cell::new(0) };
-    /// Searches of a request body for its top-level `model` ([`crate::driven::spliced`]); a splice
-    /// at the place `arrive` found it ([`crate::driven::spliced_at`]) searches nothing.
-    pub(crate) static MODEL_FINDS: Cell<usize> = const { Cell::new(0) };
     /// Judgements of one caller field against the fields the far end never receives.
     pub(crate) static FIELD_JUDGEMENTS: Cell<usize> = const { Cell::new(0) };
 }

@@ -187,22 +187,29 @@ pub(crate) fn member<'a>(object: &'a [u8], key: &str) -> Option<&'a [u8]> {
     found
 }
 
-/// The last value of each requested name, found in one walk of the object.
+/// The last value of each distinct requested name, found in one walk of the object.
 pub(crate) fn members<'a, const N: usize>(
     object: &'a [u8],
     keys: [&str; N],
 ) -> [Option<&'a [u8]>; N] {
+    fields(object, keys).map_or([None; N], |(found, _)| found)
+}
+
+/// The last value of each requested name and whether every key was requested.
+pub(crate) fn fields<'a, const N: usize>(
+    object: &'a [u8],
+    keys: [&str; N],
+) -> Option<([Option<&'a [u8]>; N], bool)> {
     let mut found = [None; N];
-    if scan(object, 0, |m| {
-        if let Some(index) = keys.iter().position(|key| m.is(key)) {
+    let mut known = true;
+    scan(object, 0, |m| {
+        if let Some(index) = m.key_index(&keys) {
             found[index] = object.get(m.value_start..m.value_end);
+        } else {
+            known = false;
         }
-    })
-    .is_none()
-    {
-        return [None; N];
-    }
-    found
+    })?;
+    Some((found, known))
 }
 
 /// Where the last member of `object` named as `raw_key` (as written) has its value.

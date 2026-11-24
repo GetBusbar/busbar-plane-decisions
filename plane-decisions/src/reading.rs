@@ -5,6 +5,7 @@
 //! reports, the request fee) and whether it is a success. One streaming pass over the pieces, in any
 //! split, keeping nothing of the document ([`FarEndReading`]).
 
+use crate::codec::gemini::{self, USAGE_INPUT_TOKENS, USAGE_OUTPUT_TOKENS, USAGE_TOTAL_TOKENS};
 use crate::codec::{
     PTR_EXECUTION_STATES, PTR_USAGE_INPUT_TOKENS, PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS,
 };
@@ -16,7 +17,7 @@ pub struct Count(u64);
 
 impl Count {
     /// One whole unit.
-    pub const ONE: Count = Count(1_000_000);
+    pub const ONE: Count = Count(MICROS_PER_UNIT);
 
     /// The count in micro-units.
     const fn micros(self) -> u64 {
@@ -26,6 +27,11 @@ impl Count {
 
 /// The largest count held: it must fit a signed 64-bit store column in micro-units.
 const COUNT_MAX_MICROS: u128 = i64::MAX as u128;
+const MICRO_UNIT_SCALE: u32 = 6;
+const MICROS_PER_UNIT: u64 = 10u64.pow(MICRO_UNIT_SCALE);
+/// Every decimal mantissa with this many digits fits in `u128`.
+const MAX_MANTISSA_DIGITS: usize = 38;
+const PTR_USAGE_TOTAL_TOKENS: &str = "/usage/total_tokens";
 
 /// Where a count the plane reports comes from: the far end's own counts are kept apart from the
 /// plane's floor; both bill.
@@ -127,9 +133,9 @@ const USAGE: [Usage; 4] = [
     Usage {
         parent: b"usage",
         counted: &[
-            (b"total_tokens", "/usage/total_tokens"),
-            (b"total_input_tokens", "/usage/total_input_tokens"),
-            (b"total_output_tokens", "/usage/total_output_tokens"),
+            (USAGE_TOTAL_TOKENS.as_bytes(), PTR_USAGE_TOTAL_TOKENS),
+            (USAGE_INPUT_TOKENS.as_bytes(), "/usage/total_input_tokens"),
+            (USAGE_OUTPUT_TOKENS.as_bytes(), "/usage/total_output_tokens"),
         ],
         required: true,
         native: true,
@@ -137,7 +143,7 @@ const USAGE: [Usage; 4] = [
     Usage {
         parent: b"usage",
         counted: &[
-            (b"total_tokens", "/usage/total_tokens"),
+            (USAGE_TOTAL_TOKENS.as_bytes(), PTR_USAGE_TOTAL_TOKENS),
             (b"input_tokens", PTR_USAGE_INPUT_TOKENS),
             (b"output_tokens", PTR_USAGE_OUTPUT_TOKENS),
         ],
@@ -248,8 +254,12 @@ impl FarEndReading {
     }
 
     /// Whether the container the reading is in is an object it reads member names of.
-    fn in_object(&self) -> bool {
-        matches!(self.depth, 1 | 2) && self.object[self.depth as usize]
+    fn reads_keys(&self) -> bool {
+        match self.depth {
+            1 => self.object[1],
+            2 => self.object[2] && self.at[1] == Slot::Usage,
+            _ => false,
+        }
     }
 
     /// A value starts: `scalar` = it is a bare scalar (a number, `true`, `false`, `null`).
@@ -284,7 +294,7 @@ impl FarEndReading {
             Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
                 members[i] = if self.usage().native {
-                    crate::codec::gemini::token(raw).map_or(Member::Unreadable, Member::Integer)
+                    gemini::token(raw).map_or(Member::Unreadable, Member::Integer)
                 } else if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
@@ -416,7 +426,7 @@ impl FarEndReading {
             b'"' => {
                 self.in_str = true;
                 self.escaped = false;
-                self.str_key = self.in_object() && self.want_key;
+                self.str_key = self.reads_keys() && self.want_key;
                 if self.str_key {
                     self.key_len = 0;
                     self.want_key = false;
@@ -437,7 +447,7 @@ impl FarEndReading {
                 self.depth = self.depth.saturating_sub(1);
                 self.want_key = false;
             }
-            b',' => self.want_key = self.in_object(),
+            b',' => self.want_key = self.reads_keys(),
             _ => self.value(Some(b)),
         }
     }
@@ -456,7 +466,11 @@ impl FarEndReading {
     /// `/error` member (a `null` one is none).
     #[must_use]
     pub fn success(&self, status: Option<u32>) -> bool {
-        status.is_some_and(|s| (200..300).contains(&s)) && self.settled().0 != Some(true)
+        status.is_some_and(|s| (200..300).contains(&s))
+            && match self.scalar_of {
+                Some(Slot::Error) => &self.scalar[..self.scalar_len] == b"null",
+                _ => self.error != Some(true),
+            }
     }
 
     /// Whether a completed provider measurement was explicitly refused.
@@ -478,7 +492,7 @@ impl FarEndReading {
     /// [`Source::Floor`]), or the whole count its
     /// `/usage/units` reports (the hosted provider's count), its `/usage/input_tokens`
     /// and `/usage/output_tokens` where it reports them, and the request fee (`1` of
-    /// [`tail::FEE_PER_REQUEST`]: a refused or failed unit owes none).
+    /// [`tail::CLASS_REQUEST`]: a refused or failed unit owes none).
     pub fn counts(&self, status: Option<u32>) -> Result<Counts, UnreadableUsage> {
         if !self.success(status) {
             return Ok([None; 4]);
@@ -626,36 +640,34 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
         None => (text, 0),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if whole.is_empty()
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
+    if whole.is_empty() {
         return None;
     }
-    let digits = whole.trim_start_matches('0').len() + fraction.len();
-    if digits > 38 {
+    let whole = whole.trim_start_matches('0');
+    if whole.len() + fraction.len() > MAX_MANTISSA_DIGITS {
         return None;
     }
     let mut value: u128 = 0;
     for b in whole.bytes().chain(fraction.bytes()) {
+        if !b.is_ascii_digit() {
+            return None;
+        }
         value = value * 10 + u128::from(b - b'0');
     }
     if value == 0 {
         return Some(0);
     }
     let scale = exponent
-        .checked_add(6)?
+        .checked_add(MICRO_UNIT_SCALE as i32)?
         .checked_sub(i32::try_from(fraction.len()).ok()?)?;
+    let factor = 10u128.checked_pow(scale.unsigned_abs())?;
     let micros = if scale >= 0 {
-        value.checked_mul(10u128.checked_pow(u32::try_from(scale).ok()?)?)?
+        value.checked_mul(factor)?
     } else {
-        let divisor = 10u128.checked_pow(u32::try_from(-scale).ok()?)?;
-        if !value.is_multiple_of(divisor) {
+        if !value.is_multiple_of(factor) {
             return None;
         }
-        value / divisor
+        value / factor
     };
     if micros <= COUNT_MAX_MICROS {
         u64::try_from(micros).ok()
@@ -667,8 +679,8 @@ fn parse_micros(raw: &[u8]) -> Option<u64> {
 /// Preserve the whole-unit ABI for integral quantities; fractional ones declare micro-units.
 pub(crate) fn reported(class: u32, count: Count) -> Units {
     let micros = count.micros();
-    let (source, amount) = if micros.is_multiple_of(1_000_000) {
-        (Source::Reported, micros / 1_000_000)
+    let (source, amount) = if micros.is_multiple_of(MICROS_PER_UNIT) {
+        (Source::Reported, micros / MICROS_PER_UNIT)
     } else {
         (Source::ReportedMicros, micros)
     };

@@ -9,7 +9,7 @@
 
 use busbar_plugin_abi::fail::{refused, Fail};
 
-use crate::doc;
+use crate::spans::past_ws;
 
 /// The settings schema (D_SCHEMA): one JSON object, any members (core reads the section's own).
 pub const SCHEMA: &str = r#"{"type":"object"}"#;
@@ -19,8 +19,7 @@ pub fn judge(bytes: &[u8]) -> Result<(), Fail> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let object = crate::driven::valid(bytes)
-        && doc::trimmed(bytes).and_then(|b| b.first().copied()) == Some(b'{');
+    let object = bytes.get(past_ws(bytes, 0)) == Some(&b'{') && crate::driven::valid(bytes);
     if object {
         Ok(())
     } else {

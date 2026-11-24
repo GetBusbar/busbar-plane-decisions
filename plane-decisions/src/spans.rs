@@ -92,14 +92,20 @@ impl RawMember<'_> {
     /// Whether the key is `key`, without allocating when it is written without escapes.
     #[must_use]
     pub(crate) fn is(&self, key: &str) -> bool {
+        self.key_index(&[key]).is_some()
+    }
+
+    /// The matching slot in `keys`, decoding an escaped member name only once.
+    pub(crate) fn key_index(&self, keys: &[&str]) -> Option<usize> {
         let inner = self
             .raw_key
             .get(1..self.raw_key.len().saturating_sub(1))
             .unwrap_or_default();
         if inner.contains(&b'\\') {
-            sonic_rs::from_slice::<String>(self.raw_key).is_ok_and(|k| k == key)
+            let decoded: String = sonic_rs::from_slice(self.raw_key).ok()?;
+            keys.iter().position(|key| *key == decoded.as_str())
         } else {
-            inner == key.as_bytes()
+            keys.iter().position(|key| key.as_bytes() == inner)
         }
     }
 }

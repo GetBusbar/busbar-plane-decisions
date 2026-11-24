@@ -12,6 +12,13 @@ use super::decisions::{
 use crate::{doc, spans};
 
 const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
+const MAX_MODALITIES: usize = 16;
+const MAX_MODALITY_NAME_BYTES: usize = 128;
+const QUESTION_ID_PREFIX: u8 = b'q';
+const CHOICE_ID_PREFIX: u8 = b'c';
+pub(crate) const USAGE_TOTAL_TOKENS: &str = "total_tokens";
+pub(crate) const USAGE_INPUT_TOKENS: &str = "total_input_tokens";
+pub(crate) const USAGE_OUTPUT_TOKENS: &str = "total_output_tokens";
 
 /// The one native model this dialect's requests are encoded for ([`encode`] refuses any other).
 pub(crate) const MODEL: &str = "gemini-decision-1";
@@ -40,7 +47,7 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
         if at != 0 {
             out.raw(b",");
         }
-        out.string(id_text(&id(b'q', at)));
+        out.string(id_text(&id(QUESTION_ID_PREFIX, at)));
         out.raw(b":{\"instructions\":");
         out.raw(question.instructions);
         match &question.kind {
@@ -58,7 +65,7 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
                         out.raw(b",");
                     }
                     if !score {
-                        out.string(id_text(&id(b'c', index)));
+                        out.string(id_text(&id(CHOICE_ID_PREFIX, index)));
                         out.raw(b":");
                     }
                     out.quoted(|put| {
@@ -92,13 +99,11 @@ fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
         text_part(raw, &mut media, out);
     } else {
         for message in doc::Elems::new(raw).ok_or("input must be text or user messages")? {
-            fields(message, &["type", "role", "content"])?;
-            if !doc::names(doc::member(message, "type"), "message")
-                || !doc::names(doc::member(message, "role"), "user")
-            {
+            let [kind, role, content] = fields(message, ["type", "role", "content"])?;
+            if !doc::names(kind, "message") || !doc::names(role, "user") {
                 return Err("Gemini compatibility accepts only user message input");
             }
-            let content = member(message, "content")?;
+            let content = content.ok_or(MISSING)?;
             if content.first() == Some(&b'"') {
                 string(content, true)?;
                 text_part(content, &mut media, out);
@@ -108,13 +113,13 @@ fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
                 {
                     let kind = member(part, "type")?;
                     if doc::names(Some(kind), "input_text") {
-                        fields(part, &["type", "text"])?;
-                        let text = member(part, "text")?;
+                        let [_, text] = fields(part, ["type", "text"])?;
+                        let text = text.ok_or(MISSING)?;
                         string(text, true)?;
                         text_part(text, &mut media, out);
                     } else if doc::names(Some(kind), "input_image") {
-                        fields(part, &["type", "image_url"])?;
-                        media_part(member(part, "image_url")?, "image", &mut media, out)?;
+                        let [_, url] = fields(part, ["type", "image_url"])?;
+                        media_part(url.ok_or(MISSING)?, "image", &mut media, out)?;
                     } else {
                         return Err("unsupported Gemini input content type");
                     }
@@ -167,11 +172,11 @@ fn media_part(raw: &[u8], kind: &str, media: &mut Media, out: &mut Output<'_>) -
             .ok_or("invalid base64 media type")?;
         emit_media(kind, mime, data, media, out)
     } else {
-        fields(raw, &["content_type", "base64"])?;
+        let [mime, data] = fields(raw, ["content_type", "base64"])?;
         let MediaText(mime) =
-            sonic_rs::from_slice(member(raw, "content_type")?).map_err(|_| "invalid media type")?;
+            sonic_rs::from_slice(mime.ok_or(MISSING)?).map_err(|_| "invalid media type")?;
         let MediaText(data) =
-            sonic_rs::from_slice(member(raw, "base64")?).map_err(|_| "invalid media base64")?;
+            sonic_rs::from_slice(data.ok_or(MISSING)?).map_err(|_| "invalid media base64")?;
         emit_media(kind, &mime, &data, media, out)
     }
 }
@@ -324,9 +329,9 @@ pub(crate) fn normalize(
             usage,
             [
                 "input_tokens_by_modality",
-                "total_input_tokens",
-                "total_output_tokens",
-                "total_tokens",
+                USAGE_INPUT_TOKENS,
+                USAGE_OUTPUT_TOKENS,
+                USAGE_TOTAL_TOKENS,
             ],
         )
     });
@@ -335,20 +340,21 @@ pub(crate) fn normalize(
             .ok_or("invalid provider modality usage")?
             .enumerate()
         {
-            if at == 16 {
+            if at == MAX_MODALITIES {
                 return Err("provider modality usage exceeds metadata bound");
             }
-            fields(modality, &["modality", "tokens"])?;
-            let name = member(modality, "modality")?;
+            let [name, tokens] = fields(modality, ["modality", "tokens"])?;
+            let name = name.ok_or(MISSING)?;
             string(name, true)?;
-            if name.len() > 128 || token(member(modality, "tokens")?).is_none() {
+            if name.len() > MAX_MODALITY_NAME_BYTES || token(tokens.ok_or(MISSING)?).is_none() {
                 return Err("invalid provider modality usage");
             }
         }
     }
     let answer_count_error = "provider answer count mismatch";
     let (count, answers) =
-        indexed::<MAX_QUESTIONS>(answers.ok_or(MISSING)?, Some(b'q')).ok_or(answer_count_error)?;
+        indexed::<MAX_QUESTIONS>(answers.ok_or(MISSING)?, Some(QUESTION_ID_PREFIX))
+            .ok_or(answer_count_error)?;
     if count != request.question_count() {
         return Err(answer_count_error);
     }
@@ -390,7 +396,7 @@ pub(crate) fn normalize(
                 let confidence = member(answer, "confidence")?;
                 probability(confidence)?;
                 let option_count_error = "provider option count mismatch";
-                let prefix = (!score).then_some(b'c');
+                let prefix = (!score).then_some(CHOICE_ID_PREFIX);
                 let (count, probabilities) =
                     indexed::<MAX_CHOICES>(member(answer, "probabilities")?, prefix)
                         .ok_or(option_count_error)?;
@@ -466,7 +472,7 @@ pub(crate) fn normalize(
                         && output_tokens == Some(0)
                         && total_tokens == input_tokens
                 }),
-                "total_tokens",
+                USAGE_TOTAL_TOKENS,
             ),
         ] {
             if let Some(value) = value {
