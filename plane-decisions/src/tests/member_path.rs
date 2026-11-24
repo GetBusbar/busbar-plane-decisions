@@ -22,10 +22,11 @@ fn describe_states_its_members_at_models() {
     );
 }
 
-/// The plane states where its member sets sit (D_GROUP_PATH `/pools/*`) and the words it names them and
-/// its members by (D_METRIC_LABEL), so core names none of them itself.
+/// The plane states no member-set path (D_GROUP_PATH): no member set sits in its block, its settings refuse a
+/// `pools` key. It states the words it names its members by (D_METRIC_LABEL), so core names none of them
+/// itself, and no word for a member set.
 #[test]
-fn describe_states_its_member_sets_and_words() {
+fn describe_states_no_member_set_path_and_its_member_words() {
     let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new())
         .unwrap_or_else(|refusal| panic!("the plane is admitted: {refusal:?}"));
     let described = harness
@@ -33,7 +34,7 @@ fn describe_states_its_member_sets_and_words() {
         .described(harness.identity())
         .expect("the admitted image has a describe");
     let groups: Vec<&str> = described.paths(tag::D_GROUP_PATH).collect();
-    assert_eq!(groups, ["/pools/*"]);
+    assert!(groups.is_empty(), "no member-set path: {groups:?}");
     let words: Vec<(String, String)> = described
         .items
         .iter()
@@ -54,8 +55,6 @@ fn describe_states_its_member_sets_and_words() {
     let want: Vec<(String, String)> = [
         ("member_set_label", "pool"),
         ("member_label", "model"),
-        ("noun.member_set", "pool"),
-        ("noun.member_sets", "pools"),
         ("noun.member", "model"),
         ("noun.members", "models"),
     ]
