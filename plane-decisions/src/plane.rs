@@ -257,7 +257,7 @@ const METRIC_WORDS: &[(&str, &str)] = &[
 ];
 
 /// The provider keys this plane owns in a `providers:` entry (D_PROVIDER_SCHEMA): none. An attempt
-/// reads only core's projection (`Target.dialect`, `.model`, `.base_path`), so the closed empty
+/// reads only core's projection (`Target.protocol`, `.member`, `.base_path`), so the closed empty
 /// object admits an entry of core's keys alone. Stating it is what makes core build this image a
 /// provider catalog, linked or dropped in alike.
 const PROVIDER_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"properties":{}}"#;
@@ -417,7 +417,7 @@ impl Plane for Decisions {
         }
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
         if let Some(model) = model {
-            out.put_fact_text(plane::W_MODEL, model)?;
+            out.put_fact_text(plane::W_MEMBER, model)?;
         }
         // A dialect that keeps the preselection estimates states them; one that does not (the
         // Gemini ingress) overrides the declared decision/request defaults to zero.
@@ -459,7 +459,7 @@ impl Plane for Decisions {
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
         // A dialect no claim of this plane names is declined, never dialled at another dialect's path.
-        let Some((dialect, request)) = driven::dialect_of(target.dialect.get())
+        let Some((dialect, request)) = driven::dialect_of(target.protocol.get())
             .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
         else {
             return decline(out);
@@ -478,7 +478,7 @@ impl Plane for Decisions {
             return decline(out);
         }
         s.encoded.clear();
-        let upstream = target.model.get();
+        let upstream = target.member.get();
         let upstream = (!upstream.is_empty()).then_some(upstream);
         // A classification is rendered by the member's dialect writer; any other request, for a
         // member of another dialect, is read into the IR and rendered by that dialect's writer;
@@ -491,7 +491,7 @@ impl Plane for Decisions {
                 &mut s.encoded,
             )),
             None => {
-                crate::dialect::write_request(dialect, &s.body, target.model.get(), &mut s.encoded)
+                crate::dialect::write_request(dialect, &s.body, target.member.get(), &mut s.encoded)
             }
         };
         if let Some(Err(why)) = translated {
@@ -993,11 +993,10 @@ fn project(
     turn: &[u8],
 ) -> Result<(), Fail> {
     if let Some(model) = model {
-        out.put_fact_text(fact::PJ_MODEL, model)?;
+        out.put_fact_text(fact::PJ_MEMBER, model)?;
     }
     out.put_fact(fact::PJ_TOTAL_CHARS, facts.chars() as u64)?;
     out.put_fact(fact::PJ_MESSAGE_COUNT, 1)?;
-    out.put_fact(fact::PJ_TOOL_COUNT, 0)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
     out.put_fact(fact::PJ_TEXT_COMPLETE, 1)?;
     out.put(rtag::CONVERSATION, turn)?;
@@ -1042,12 +1041,12 @@ mod tests {
         assert_eq!(word(&body, 0), plane::UNIT_COUNT);
         assert_eq!(f64::from_le_bytes(body[8..16].try_into().unwrap()), 1.0);
         assert_eq!(&body[16..], b"decision");
-        let tokens = class_record(plane::UNIT_TOKENS, f64::NAN);
+        let tokens = class_record(plane::UNIT_COUNT, f64::NAN);
         assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
     }
 
     /// THE PLANE DECLARES ONE UNIT SUM (D_UNIT_SUM 0x01C8): `tokens` over exactly its token classes
-    /// (every class it declares in `UNIT_TOKENS`, each once), read back by the engine's own loader
+    /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
     /// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
     #[test]
     fn the_tokens_sum_is_the_token_classes() {
@@ -1064,7 +1063,7 @@ mod tests {
         assert_eq!(members, ["input_tokens", "output_tokens"]);
         let token_classes: Vec<&str> = tail::BILLABLE_CLASSES
             .iter()
-            .filter(|(_, unit, _)| *unit == plane::UNIT_TOKENS)
+            .filter(|(class, ..)| *class != tail::CLASS_DECISION && *class != tail::CLASS_REQUEST)
             .map(|(class, ..)| *class)
             .collect();
         assert_eq!(

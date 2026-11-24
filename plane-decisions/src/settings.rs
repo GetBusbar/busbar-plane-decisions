@@ -17,7 +17,7 @@ use crate::doc;
 /// It also states the member keys the plane owns on every model of its block (`$defs/member`, each entry
 /// of `models`, the plane's D_UPSTREAM_PATH `/models/*`): core reads its own member words there and keeps
 /// only the keys this schema owns, refusing any other. `upstream_model` is the far-end name (marked
-/// `"x-busbar-role": "upstream-name"`) core splices into the call as `Target.model`; `default_max_tokens`,
+/// `"x-busbar-role": "upstream-name"`) core splices into the call as `Target.member`; `default_max_tokens`,
 /// `reasoning` and `prompt_caching` are not read by this plane but were accepted on a model before, so a
 /// config carrying them keeps loading. No value is constrained and no shape is refused that was admitted.
 pub const SCHEMA: &str = r##"{"type":"object","properties":{"models":{"additionalProperties":{"$ref":"#/$defs/member"}}},"$defs":{"member":{"description":"One model of the block (a member at D_UPSTREAM_PATH `/models/*`). The connection and capacity words are core's; the plane owns the keys stated here. No value is constrained here.","properties":{"upstream_model":{"description":"The model id sent upstream when it differs from the model's name. Absent: the name.","x-busbar-role":"upstream-name"},"default_max_tokens":{"description":"Accepted for a model and not read by this plane."},"reasoning":{"description":"Accepted for a model and not read by this plane."},"prompt_caching":{"description":"Accepted for a model and not read by this plane."}}}}}"##;

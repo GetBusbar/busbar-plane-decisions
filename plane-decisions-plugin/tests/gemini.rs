@@ -28,8 +28,8 @@ fn target() -> TargetIn<'static> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: "gemini-decisions",
-        model: "gemini-decision-1",
+        protocol: "gemini-decisions",
+        member: "gemini-decision-1",
         base_path: "",
         upstream: "https://generativelanguage.googleapis.com",
         provider: "configured-google",
@@ -182,7 +182,7 @@ fn unsupported_profiles_and_questions_decline_without_upstream_bytes() {
         req.path = if route == 1 { "/v1/systemone" } else { "/v1/decisions" };
         let mut session = port.request(&req, body, &mut |_| {}).unwrap();
         let mut candidate = target();
-        candidate.dialect = dialect;
+        candidate.protocol = dialect;
         let mut declined = false;
         port.upstream(&mut session, &candidate, &mut |out| match out {
             PlaneOut::Attempt { verdict, .. } => { assert_eq!(verdict, p::ATT_DECLINE); declined = true; },

@@ -36,7 +36,7 @@ const CALLERS: &[(&str, u32, &str, &str)] = &[
     ("openai-decisions", 4, "/v1/decisions", "decide"),
 ];
 
-/// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.model`).
+/// The upstream model deploy.yaml maps each dialect's member to (the attempt's `Target.member`).
 fn member_model(dialect: &str) -> String {
     if dialect == "gemini-decisions" {
         "gemini-decision-1".to_owned()
@@ -356,8 +356,8 @@ fn the_plane_declines_exactly_the_refused_rows() {
         let target = TargetIn {
             attempt: 1,
             flags: 0,
-            dialect: &cell.upstream,
-            model: &model,
+            protocol: &cell.upstream,
+            member: &model,
             base_path: "",
             upstream: "http://127.0.0.1:9",
             provider: "xdialect-guard",

@@ -294,8 +294,8 @@ fn target<'a>(dialect: &'a str, model: &'a str) -> TargetIn<'a> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect,
-        model,
+        protocol: dialect,
+        member: model,
         base_path: "",
         upstream: "https://far-end.invalid",
         provider: "vendor-spec",

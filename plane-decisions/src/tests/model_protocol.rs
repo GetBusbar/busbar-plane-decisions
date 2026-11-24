@@ -1,6 +1,6 @@
 //! MODEL PROTOCOL (PV-8): a decisions model that names `provider:` states no protocol; the provider
 //! entry states it, and core refuses a restated one. The plane reads the dialect of a target from
-//! `Target.dialect` alone and reads no model-level word.
+//! `Target.protocol` alone and reads no model-level word.
 
 use crate::dialect;
 use crate::driven;
