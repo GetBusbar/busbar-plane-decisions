@@ -26,7 +26,7 @@ pub(crate) fn request(body: &[u8]) -> Result<Request<'_>> {
     let mut top: [Option<&[u8]>; 6] = [None; 6];
     let mut known = true;
     let scanned = spans::scan(body, 0, |field| {
-        match TOP.iter().position(|name| field.is(name)) {
+        match TOP.iter().position(|name| field.validated_is(name)) {
             Some(at) => top[at] = body.get(field.value_start..field.value_end),
             None => known = false,
         }

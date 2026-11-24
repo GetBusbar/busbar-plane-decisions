@@ -38,7 +38,8 @@ The decisions plane gives applications a stable model name for a decision servic
 The plane registers `POST /v1/decisions` once. Requests on this route can use a configured `gemini-decisions` or `openai-decisions` model.
 
 In a Jev multipart body, the first part is the JSON document named `request`, followed by separate
-named image parts. Busbar applies model splices and request-hook rewrites within the JSON part.
+named image parts. Start with the first boundary and end at the closing boundary, which may include
+trailing spaces or tabs and a final CRLF. Busbar rejects MIME preambles and epilogues. It applies model splices and request-hook rewrites within the JSON part.
 
 `GET /v1/models` lists the decision models the caller's key may call, in TypeSafe's jev shape: `{"models":[{"name","description","release_date"}]}`. A model's `description` and `release_date` are its `catalog:` entry in the `decisions:` block; a model with no entry is listed with empty strings. The LLM plane lists on the same path, and Busbar picks the listing by what the key may see: when every name the key may see is a decision model it answers in this shape; when the key also reaches LLM pools or models it answers the LLM plane's listing (OpenAI `{"object":"list","data":[...]}`, every visible name). A key granted only decision models therefore reads `ModelMetadataList`. The same jev listing is also served at `GET /busbar/decisions/v1/models` whatever else the key may see.
 
@@ -101,7 +102,7 @@ credentials. Every model must name a `provider:` entry. Set connection fields su
 Without an override, core uses the provider's protocol. Core refuses unknown keys and
 unsupported decision dialects.
 
-Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. If the caller omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
+Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. The public `/v1/decisions` endpoint requires a nonempty `model`. If a legacy decision request omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
 
 Stock NanoJev accepts only the top-level `states` field. In a catalog-only deployment, a native `/api/evaluate` request with only `states` has no default route. The ordinary relay forwards any `model` alias supplied for routing, so the stock server rejects that request. `/busbar/decisions/v1/classify` can name a configured NanoJev model because it sends only `states` upstream.
 

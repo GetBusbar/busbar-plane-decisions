@@ -48,7 +48,7 @@ const METHODS: u64 = plane::M_REQUEST
 /// The words an attempt is declined in when the member speaks a dialect this plane does not.
 pub(crate) const FOREIGN_DIALECT: &str = "the member speaks a dialect the decisions plane does not";
 
-/// One opened instance. It holds no data; the only state is which unreadable counts it has warned of.
+/// An opened instance retains its catalog settings and the usage warnings it has issued.
 #[derive(Debug, Default)]
 pub struct Decisions {
     /// The `decisions:` block this instance was opened with: the model listing reads each member's
@@ -63,16 +63,13 @@ impl Decisions {
     /// RENDER_CATALOG: the members core lists (`arg`: one CAT_MEMBER each), as the jev dialect's
     /// `{"models":[...]}`, one answer: RESPOND, the document type, one BODY, END.
     fn render_listing(&self, arg: &[u8], out: &mut Out<'_>) -> Result<(), Fail> {
-        let mut body = listing::HEAD.to_vec();
-        let mut first = true;
+        let mut names = Vec::new();
         for record in Records::new(arg) {
             let record = record?;
             if record.tag == tag::CAT_MEMBER {
-                listing::push_model(&mut body, &self.settings, record.text()?, first);
-                first = false;
+                names.push(record.text()?);
             }
         }
-        body.extend_from_slice(listing::TAIL);
         out.put_pod(
             tag::RESPOND,
             &Respond {
@@ -81,7 +78,7 @@ impl Decisions {
             },
         )?;
         out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-        if out.put(tag::BODY, &body).is_err() {
+        if listing::write_body(out, &self.settings, &names).is_err() {
             return Err(Fail::failed(failed::F_LIMIT));
         }
         out.put(tag::END, &[])?;
@@ -134,17 +131,17 @@ pub struct Session {
     candidate_preparation: CandidatePreparation,
     /// Native retry advice retained until the bounded response has been validated.
     retry_after: Vec<u8>,
-    /// Method advice retained until a translated 405 has been validated.
-    allow: AllowFields,
+    /// Status-specific fields retained until the translated provider reply has been validated.
+    status_fields: StatusFields,
 }
 
-/// Only the Allow records, with the same SDK size cap as the upstream head.
+/// Retained response fields share the SDK size cap for the upstream head.
 #[derive(Default)]
-struct AllowFields(Reply);
+struct StatusFields(Reply);
 
-impl std::fmt::Debug for AllowFields {
+impl std::fmt::Debug for StatusFields {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AllowFields")
+        f.debug_struct("StatusFields")
             .field("bytes", &self.0.len())
             .finish()
     }
@@ -507,7 +504,7 @@ impl Plane for Decisions {
         s.classified.clear();
         s.overflow = false;
         s.retry_after.clear();
-        s.allow = AllowFields::default();
+        s.status_fields = StatusFields::default();
 
         // The path is the member's base and the claim's target, written as the one record's two parts.
         let base = target.base_path.get().trim_end_matches('/');
@@ -614,6 +611,11 @@ impl Plane for Decisions {
                     .then(|| classify::Request::parse(&scratch.out))
                     .transpose()
                     .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
+                let model_at = crate::dialect::read_facts(s.dialect, &scratch.out)
+                    .model
+                    .ok()
+                    .flatten()
+                    .map(|(_, at)| at);
                 let offset = match &mut s.form {
                     Some(form) => {
                         if !form.replace_request(&mut s.body, &scratch.out) {
@@ -625,17 +627,12 @@ impl Plane for Decisions {
                         form.request.start
                     }
                     None => {
-                        s.body.clear();
-                        s.body.extend_from_slice(&scratch.out);
+                        s.body = scratch.out;
                         0
                     }
                 };
                 // The rewrite keeps the caller's `model` and moves it: its place is read again.
-                s.model_at = crate::dialect::read_facts(s.dialect, &scratch.out)
-                    .model
-                    .ok()
-                    .flatten()
-                    .map(|(_, at)| shifted(at, offset));
+                s.model_at = model_at.map(|at| shifted(at, offset));
                 s.classification = classification;
                 Ok(())
             }
@@ -702,8 +699,8 @@ impl Decisions {
                 if let Some(retry_after) = head.retry_after {
                     s.retry_after.extend_from_slice(retry_after);
                 }
-                if s.classification.is_none() && head.status == 405 {
-                    write_allow(bytes, &mut s.allow.0)?;
+                if s.classification.is_none() {
+                    write_status_fields(head.status, bytes, &mut s.status_fields.0)?;
                 }
             }
             // A provider non-success ends target selection. Buffered routes still
@@ -733,9 +730,7 @@ impl Decisions {
                         out.put_pair(rtag::PAIR, crate::codec::FIELD_RETRY_AFTER, wait)?;
                     }
                 }
-                if head.status == 405 {
-                    write_allow(bytes, out)?;
-                }
+                write_status_fields(head.status, bytes, out)?;
             }
             return Ok(());
         }
@@ -847,8 +842,7 @@ impl Decisions {
         pointer: &'static str,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        let refused =
-            s.reading.success(s.status) && (s.reading.refused_count() || s.far_answer.rendered);
+        let refused = s.reading.success(s.status) && s.reading.refused_count();
         let consequence = if s.reading.native() {
             "unknown or inconsistent native token usage remains unknown; no floor is substituted"
         } else if refused {
@@ -898,10 +892,8 @@ impl Decisions {
             if !s.retry_after.is_empty() {
                 out.put_pair(rtag::PAIR, "retry-after", &s.retry_after)?;
             }
-            if status == 405 {
-                for record in Records::new(s.allow.0.as_bytes()) {
-                    out.put(rtag::PAIR, record?.body)?;
-                }
+            for record in Records::new(s.status_fields.0.as_bytes()) {
+                out.put(rtag::PAIR, record?.body)?;
             }
             out.put(
                 tag::BODY,
@@ -916,14 +908,19 @@ impl Decisions {
     }
 }
 
-/// Write every Allow field line in order, including empty values.
-fn write_allow(bytes: &[u8], out: &mut impl Writer) -> Result<(), Fail> {
+/// Relay all delivered challenges on a 401 or method fields on a 405, in provider order.
+fn write_status_fields(status: u32, bytes: &[u8], out: &mut impl Writer) -> Result<(), Fail> {
+    let field = match status {
+        401 => "www-authenticate",
+        405 => "allow",
+        _ => return Ok(()),
+    };
     for record in Records::new(bytes) {
         let record = record?;
         if record.tag == rtag::PAIR {
             let (name, value) = record.pair()?;
-            if name.eq_ignore_ascii_case("allow") {
-                out.put_pair(rtag::PAIR, "allow", value)?;
+            if name.eq_ignore_ascii_case(field) {
+                out.put_pair(rtag::PAIR, field, value)?;
             }
         }
     }

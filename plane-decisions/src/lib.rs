@@ -189,7 +189,7 @@ mod listing;
 )]
 mod reading;
 mod route_record;
-// Settings: read once per check or open, never on a request.
+// Configuration validation and opening. Catalog rendering also reads the retained settings.
 mod settings;
 // The span walks the document code reads with (TODO(cold): not request-path marked until it is audited).
 mod spans;

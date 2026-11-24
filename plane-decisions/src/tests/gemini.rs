@@ -415,34 +415,54 @@ fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
 
 #[test]
 fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
-    for (body, output) in [
+    for (body, output, refused) in [
         (
             br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":18}}"#
                 .as_slice(),
             Some(0),
+            true,
         ),
         (
             br#"{"usage":{"total_input_tokens":17,"total_output_tokens":null,"total_tokens":17}}"#,
             None,
+            true,
         ),
         (
             br#"{"usage":{"total_input_tokens":17,"total_output_tokens":2,"total_tokens":19}}"#,
             None,
+            true,
         ),
-        (br#"{"usage":{"total_input_tokens":17}}"#, None),
+        (br#"{"usage":{"total_input_tokens":17}}"#, None, false),
     ] {
         let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
         reading.piece(body);
         assert!(reading.counts(Some(200)).is_err());
+        assert_eq!(reading.refused_count(), refused);
         let counts = reading.floored(Some(200));
         assert_eq!(counts[0], None);
         assert_eq!(counts[1].unwrap().amount, 17);
         assert_eq!(counts[2].map(|units| units.amount), output);
         assert_eq!(counts[3], None);
     }
+    for (body, pointer) in [
+        (
+            br#"{"usage":{"total_output_tokens":2}}"#.as_slice(),
+            "/usage/total_output_tokens",
+        ),
+        (
+            br#"{"usage":{"total_input_tokens":17,"total_tokens":18}}"#,
+            "/usage/total_tokens",
+        ),
+    ] {
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
+        reading.piece(body);
+        assert_eq!(reading.counts(Some(200)).unwrap_err().0, pointer);
+        assert!(reading.refused_count());
+    }
     let mut empty = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
     empty.piece(b"{}");
     assert!(empty.counts(Some(200)).is_err());
+    assert!(!empty.refused_count());
     assert_eq!(empty.floored(Some(200)), [None; 4]);
     let mut cut = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
     cut.piece(br#"{"usage":{"total_input_tokens":17,"total_output_tokens":0,"total_tokens":1"#);

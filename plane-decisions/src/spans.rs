@@ -88,7 +88,20 @@ pub(crate) struct RawMember<'a> {
 }
 
 impl RawMember<'_> {
-    /// Whether the key is `key`, without allocating when it is written without escapes.
+    /// Match an already validated JSON member name without allocating a decoded string.
+    pub(crate) fn validated_is(&self, key: &str) -> bool {
+        self.raw_key
+            .get(1..self.raw_key.len().saturating_sub(1))
+            .is_some_and(|inner| {
+                if inner.contains(&b'\\') {
+                    crate::doc::Unescaped::of(self.raw_key).eq(key.bytes())
+                } else {
+                    inner == key.as_bytes()
+                }
+            })
+    }
+
+    /// Compare a member from a structural scan that may include invalid escapes.
     #[must_use]
     pub(crate) fn is(&self, key: &str) -> bool {
         let inner = self
@@ -96,7 +109,8 @@ impl RawMember<'_> {
             .get(1..self.raw_key.len().saturating_sub(1))
             .unwrap_or_default();
         if inner.contains(&b'\\') {
-            sonic_rs::from_slice::<String>(self.raw_key).is_ok_and(|k| k == key)
+            self.validated_is(key)
+                && sonic_rs::from_slice::<String>(self.raw_key).is_ok_and(|k| k == key)
         } else {
             inner == key.as_bytes()
         }

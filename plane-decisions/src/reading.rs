@@ -106,13 +106,10 @@ const NOT_ASCII: u8 = 0xFF;
 /// bytes is read; one that fills the buffer (32 bytes or more, kept truncated) is unreadable.
 const SCALAR_CAP: usize = 32;
 
-/// The far end's answer, read as it is relayed.
+/// Reads the provider body incrementally before it is relayed or buffered for translation.
 ///
-/// Every piece is relayed to the caller unchanged, as it arrives, and read as it passes: a scan of
-/// the JSON structure that keeps only what the money rule reads (whether `/error` is there and not
-/// `null`, and the dialect's counts: `/usage/*`, or `/execution/states`), in fixed space. No byte of the answer is kept, so an
-/// answer of any size is read in the same few bytes, with no allocation and no blocking on the hot
-/// path, and the pieces may split the answer anywhere.
+/// This scanner tracks the JSON structure, the error indicator and each dialect's billing
+/// counters in fixed space. Body pieces may split the document anywhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FarEndReading {
     /// The nesting depth: `1` inside the top-level value.
@@ -145,6 +142,8 @@ pub struct FarEndReading {
     /// The answer's first significant byte was read, and it opened an object: an answer whose
     /// top-level value is no object states no usage a reading can find.
     rooted: bool,
+    /// Bytes consumed from the optional UTF-8 BOM at the start of the stream.
+    bom_bytes: u8,
     root_object: bool,
 }
 
@@ -163,7 +162,7 @@ impl FarEndReading {
         crate::dialect::usage(self.dialect)
     }
 
-    /// Read one far-end piece (relayed to the caller as it is, by the door), as far as the reading
+    /// Read one provider body piece as far as the reading
     /// depends on: inside a string that is no member name read, only its closing quote or an
     /// escape changes the reading, so the scan jumps to the next of either (an answer is mostly
     /// such string bytes); and the scan stops when the root cannot contain any further tracked fields.
@@ -299,6 +298,19 @@ impl FarEndReading {
         if self.rooted && (!self.root_object || self.depth == 0) {
             return;
         }
+        const BOM: &[u8; 3] = b"\xEF\xBB\xBF";
+        if self.bom_bytes < 3 {
+            if b == BOM[usize::from(self.bom_bytes)] {
+                self.bom_bytes += 1;
+                return;
+            }
+            let partial = self.bom_bytes != 0;
+            self.bom_bytes = 3;
+            if partial {
+                self.rooted = true;
+                return;
+            }
+        }
         if self.in_str {
             if self.escaped {
                 self.escaped = false;
@@ -343,7 +355,7 @@ impl FarEndReading {
         if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
             return;
         }
-        if !self.rooted && !matches!(b, 0xEF | 0xBB | 0xBF) {
+        if !self.rooted {
             self.rooted = true;
             self.root_object = b == b'{';
         }
@@ -407,8 +419,8 @@ impl FarEndReading {
             Some(slot) => self.with_scalar(slot),
             None => {
                 let mut members = self.members;
-                // A completed body cannot supply the missing value after a colon.
-                if let Field::Value(Slot::Count(i)) = self.field {
+                // A completed body cannot supply the missing value after a recognized key.
+                if let Field::Colon(Slot::Count(i)) | Field::Value(Slot::Count(i)) = self.field {
                     members[i] = Member::Unreadable;
                 }
                 (self.error, members)
@@ -440,6 +452,19 @@ impl FarEndReading {
             .find_map(|((_, pointer), member)| {
                 matches!(member, Member::Unreadable).then_some(*pointer)
             })
+            .or_else(|| {
+                if usage.input_only {
+                    match members {
+                        [_, _, Member::Integer(output)] if *output != 0 => Some(usage.counted[2].1),
+                        [Member::Integer(total), Member::Integer(input), _] if total != input => {
+                            Some(usage.counted[0].1)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            })
     }
 
     /// Whether the answer's dialect bills under the native-token rule: no floor ever stands in.
@@ -470,12 +495,6 @@ impl FarEndReading {
                 if !matches!(value, Member::Integer(_)) {
                     return Err(UnreadableUsage(usage.counted[index].1));
                 }
-            }
-            if input_only && !matches!(members[2], Member::Integer(0)) {
-                return Err(UnreadableUsage(usage.counted[2].1));
-            }
-            if input_only && members[0] != members[1] {
-                return Err(UnreadableUsage(usage.counted[0].1));
             }
             return Ok(integer_tokens(members, usage));
         }

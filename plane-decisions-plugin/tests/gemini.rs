@@ -161,6 +161,8 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
             &[],
         ),
         (429, br#"{"error":"retry later"}"#, 502, &[]),
+        (401, br#"{"error":{"message":"unauthorized"}}"#, 401, &[]),
+        (401, br#"{"error":"bad envelope"}"#, 502, &[]),
         (405, method_error, 405, &[]),
         (405, br#"{"error":"Method Not Allowed"}"#, 502, &[]),
         (400, method_error, 400, &[]),
@@ -197,6 +199,10 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
         )
         .unwrap();
         head.put_pair(tag::PAIR, "retry-after", b"7").unwrap();
+        head.put_pair(tag::PAIR, "WWW-Authenticate", b"Bearer")
+            .unwrap();
+        head.put_pair(tag::PAIR, "www-authenticate", b"Basic realm=\"p\"")
+            .unwrap();
         head.put_pair(tag::PAIR, "Allow", b"GET, HEAD").unwrap();
         head.put_pair(tag::PAIR, "x-provider-detail", b"internal")
             .unwrap();
@@ -220,6 +226,7 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
             &mut collect_usage,
         )
         .unwrap();
+        let mut challenges = Vec::new();
         let (mut status, mut body, mut retry, mut allow) = (None, Vec::new(), None, Vec::new());
         port.piece(
             &mut session,
@@ -232,6 +239,7 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
                 PlaneOut::Body(value) => body.extend_from_slice(value),
                 PlaneOut::Header("retry-after", value) => retry = Some(value.to_vec()),
                 PlaneOut::Header("allow", value) => allow.push(value.to_vec()),
+                PlaneOut::Header("www-authenticate", value) => challenges.push(value.to_vec()),
                 PlaneOut::Header("content-type", value) => assert_eq!(value, b"application/json"),
                 PlaneOut::Header(name, _) => panic!("unexpected response field {name}"),
                 out => collect_usage(out),
@@ -242,11 +250,11 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
         assert_eq!(status, Some(expected));
         assert_eq!(usage.as_slice(), expected_usage);
         match (upstream_status, expected) {
-            (400, 400) | (405, 405) | (429, 429) => {
+            (400, 400) | (401, 401) | (405, 405) | (429, 429) => {
                 assert_eq!(body, upstream_body);
                 assert_eq!(retry, Some(b"7".to_vec()));
             }
-            (405 | 429, 502) => {
+            (401 | 405 | 429, 502) => {
                 let error: Value = sonic_rs::from_slice(&body).unwrap();
                 assert_eq!(
                     error["error"]["message"].as_str(),
@@ -255,6 +263,14 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
                 assert_eq!(retry, None);
             }
             _ => {}
+        }
+        if expected == 401 {
+            assert_eq!(
+                challenges,
+                [b"Bearer".to_vec(), b"Basic realm=\"p\"".to_vec()]
+            );
+        } else {
+            assert!(challenges.is_empty());
         }
         if expected == 405 {
             assert_eq!(allow, [b"GET, HEAD".to_vec(), Vec::new(), b"POST".to_vec()]);

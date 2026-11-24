@@ -600,7 +600,7 @@ fn the_core_and_the_ir_name_no_dialect_beyond_the_shrinking_list() {
     let mut known = known();
     let mut faults = Vec::new();
     for (relative, path) in &all {
-        if is_test(relative) || relative.starts_with("dialect/") {
+        if is_test(relative) || relative == "dialect/mod.rs" || dialect_of(relative).is_some() {
             continue;
         }
         let source = std::fs::read_to_string(path).expect("a source file reads");
@@ -628,12 +628,19 @@ fn the_core_and_the_ir_name_no_dialect_beyond_the_shrinking_list() {
 
 #[test]
 fn request_governance_reads_facts_through_the_ir_registry() {
-    let bypasses = PathRule::Governance.scan_file(&src(), "plane.rs").unwrap();
-    assert!(
-        bypasses.is_empty(),
-        "plane.rs bypasses the request IR with {}",
-        bypasses.join(", ")
-    );
+    let root = src();
+    let mut all = Vec::new();
+    files(&root, &root, &mut all);
+    for (relative, _) in all {
+        if (relative == "plane.rs" || relative.starts_with("plane/")) && !is_test(&relative) {
+            let bypasses = PathRule::Governance.scan_file(&root, &relative).unwrap();
+            assert!(
+                bypasses.is_empty(),
+                "{relative} bypasses the request IR with {}",
+                bypasses.join(", ")
+            );
+        }
+    }
 }
 
 #[test]

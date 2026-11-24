@@ -180,7 +180,7 @@ pub(crate) fn distinct(valid: bool, bytes: &[u8]) -> Result<()> {
 pub(crate) fn fields(object: &[u8], allowed: &[&str]) -> Result<()> {
     let mut known = true;
     let scanned = spans::scan(object, 0, |field| {
-        known &= allowed.iter().any(|name| field.is(name));
+        known &= allowed.iter().any(|name| field.validated_is(name));
     });
     if scanned.is_none() || !known {
         return Err("unsupported decision field or object shape");

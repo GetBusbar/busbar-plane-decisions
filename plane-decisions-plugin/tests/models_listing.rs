@@ -95,7 +95,8 @@ fn describe_declares_a_catalog_route_under_the_decisions_prefix() {
 fn the_jev_listing_is_models_with_name_description_and_release_date() {
     let config = br#"{"models":{"jev-latest":{"provider":"p"},"other":{"provider":"p"}},
         "catalog":{"jev-latest":{"description":"General-purpose \"system one\" model.","release_date":"2026-09-15"},
-                   "other":{"description":"Another.","release_date":"2026-01-02"}}}"#;
+                   "other":{"description":"Another.","release_date":"2026-01-02"},
+                   "restricted":{"description":"Private catalog metadata","release_date":"2026-02-03"}}}"#;
     let (status, headers, body) = rendered(config, &["jev-latest", "other"]);
     assert_eq!(status, Some(200));
     assert!(

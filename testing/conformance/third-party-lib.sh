@@ -56,10 +56,11 @@ tp_source() { # tp_source <bundle> <dir> <url> <commit>: the pinned source dir o
 }
 
 tp_wait_http() { # tp_wait_http <url> <seconds>: any HTTP status counts as up
-  local i
-  for i in $(seq 1 "$2"); do
-    [ "$(curl -s -o /dev/null -w '%{http_code}' "$1" || true)" != 000 ] && return 0
-    sleep 1
+  local deadline=$((SECONDS + $2)) code
+  while (( SECONDS < deadline )); do
+    code=$(curl --max-time 1 -s -o /dev/null -w '%{http_code}' "$1") || true
+    [[ $code =~ ^[1-5][0-9][0-9]$ ]] && return 0
+    (( SECONDS < deadline )) && sleep 1
   done
   return 1
 }

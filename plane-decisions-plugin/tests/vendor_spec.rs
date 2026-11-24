@@ -2688,12 +2688,14 @@ fn vendor_spec_openai_a_429_relays_with_its_retry_after() {
     assert!(unit.answered.usage.is_empty(), "a refusal bills nothing");
 }
 
-/// A native 405 carries every Allow field line verbatim in value and order.
+/// Native 401 and 405 replies carry their status-specific fields in provider order.
 #[test]
-fn vendor_spec_openai_a_405_relays_each_allow_field_line() {
+fn vendor_spec_openai_relays_status_specific_fields() {
     let error = br#"{"error":{"message":"Method Not Allowed"}}"#;
     let fields: &[(&str, &[u8])] = &[
         ("Allow", b"GET, HEAD"),
+        ("Www-Authenticate", b"Bearer"),
+        ("WWW-Authenticate", b"Basic"),
         ("x-provider-detail", b"internal"),
         ("allow", b""),
         ("ALLOW", b"POST"),
@@ -2705,6 +2707,7 @@ fn vendor_spec_openai_a_405_relays_each_allow_field_line() {
             &[&b"GET, HEAD"[..], &b""[..], &b"POST"[..]][..],
         ),
         (405, &[][..], &[][..]),
+        (401, fields, &[&b"Bearer"[..], &b"Basic"[..]][..]),
         (400, fields, &[][..]),
     ] {
         let (units, _) = openai_units(
@@ -2718,13 +2721,18 @@ fn vendor_spec_openai_a_405_relays_each_allow_field_line() {
         let answer = &units[0].answered;
         assert_eq!(answer.status.map(u32::from), Some(status));
         assert_eq!(answer.body, error);
-        let allow: Vec<_> = answer
+        let field = if status == 401 {
+            "www-authenticate"
+        } else {
+            "allow"
+        };
+        let values: Vec<_> = answer
             .headers
             .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("allow"))
+            .filter(|(name, _)| name.eq_ignore_ascii_case(field))
             .map(|(_, value)| value.as_slice())
             .collect();
-        assert_eq!(allow, expected);
+        assert_eq!(values, expected);
         assert_eq!(answer.headers.len(), expected.len() + 1);
         assert!(answer.json_typed());
     }

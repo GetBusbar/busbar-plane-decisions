@@ -1489,7 +1489,9 @@ fn a_usage_scalar_requires_an_object_member_delimiter() {
 #[test]
 fn normal_eof_marks_a_count_without_a_value_as_unreadable() {
     for body in [
-        br#"{"usage":{"input_tokens":3,"units":"#.as_slice(),
+        br#"{"usage":{"input_tokens":3,"units""#.as_slice(),
+        br#"{"usage":{"input_tokens":3,"units":2,"units""#,
+        br#"{"usage":{"input_tokens":3,"units":"#,
         br#"{"usage":{"input_tokens":3,"units":  "#,
     ] {
         for at in 0..=body.len() {
@@ -1853,6 +1855,8 @@ fn jev_refusals_follow_the_published_error_envelope() {
 /// names, `\u` escapes, nested and repeated usage, a closed root with bytes after it, and roots
 /// that are no object.
 const READING_ANSWERS: &[&[u8]] = &[
+    b"\xEF\xBB\xBF{\"usage\":{\"units\":2}}",
+    b"\xEF{\"usage\":{\"units\":2}}",
     br#"{"answers":{"blob":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"usage":{"units":4}}"#,
     br#"{"answers":{"blob":"a\"b\\c\u0022d\n"},"usage":{"units":4,"input_tokens":12}}"#,
     br#"{"note":"\"usage\":{\"units\":9}","usage":{"un\u0069ts":2.5,"output_tokens":"7"}}"#,
@@ -2008,4 +2012,31 @@ fn the_plane_never_searches_a_body_it_already_read() {
         }
     }
     assert_eq!(get(&VALIDITY_WALKS) - walks, 2);
+}
+
+#[test]
+fn only_a_complete_initial_utf8_bom_precedes_measured_usage() {
+    let body = br#"{"usage":{"units":7}}"#;
+    for (prefix, accepted) in [
+        (b"\xEF\xBB\xBF ".as_slice(), true),
+        (b" \t", true),
+        (b"\xEF", false),
+        (b"\xBB\xBF", false),
+        (b"\xEF \xBB\xBF", false),
+        (b" \xEF\xBB\xBF", false),
+    ] {
+        let mut reading = FarEndReading::default();
+        for byte in prefix.iter().chain(body) {
+            reading.piece(std::slice::from_ref(byte));
+        }
+        if accepted {
+            assert_eq!(reading.counts(Some(200)).unwrap()[0].unwrap().amount, 7);
+        } else {
+            assert!(reading.counts(Some(200)).is_err());
+            assert_eq!(
+                reading.floored(Some(200))[0].map(|units| units.source),
+                Some(Source::Floor)
+            );
+        }
+    }
 }

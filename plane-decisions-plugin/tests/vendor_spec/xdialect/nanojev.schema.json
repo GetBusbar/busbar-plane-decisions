@@ -98,8 +98,11 @@
       "properties": {
         "execution": {
           "type": "object",
-          "required": ["states"],
-          "properties": {"states": {"type": "integer", "minimum": 0}}
+          "required": ["states", "questions"],
+          "properties": {
+            "states": {"type": "integer", "minimum": 0},
+            "questions": {"type": "integer", "minimum": 0}
+          }
         },
         "states": {
           "type": "array",

@@ -4,7 +4,7 @@
   "description": "OUR OWN published contract, never a vendor's (DESIGN-REFINE 24.5 design flag 7): the caller side of POST /busbar/decisions/v1/classify, which no vendor defines, and the routing `model` Busbar's /api/evaluate route reads beside NanoJev's request (docs/decisions.md: an omitted model uses the configured registration default). Each rule rests on a line of docs/decisions.md or of the plane's classify adapter, named in x-rests-on and checked by plane-decisions-plugin/tests/xdialect_table.rs. A row of shapes.tsv that names this file says so: check 3 holds the classify caller to Busbar's contract, not to a vendor's.",
   "x-rests-on": [
     {"document": "docs/decisions.md", "says": "`POST /busbar/decisions/v1/classify` provides a bounded, normalized classification response over configured decision models. Requests name a model, a short user/assistant message window, and 2–32 distinct tiers."},
-    {"document": "docs/decisions.md", "says": "If the caller omits `model`, core uses only the configured registration default"},
+    {"document": "docs/decisions.md", "says": "If a legacy decision request omits `model`, core uses only the configured registration default"},
     {"document": "docs/decisions.md", "says": "Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization."},
     {"document": "plane-decisions/src/ir/classify.rs", "says": "    version: u32,"},
     {"document": "plane-decisions/src/ir/classify.rs", "says": "            || !(2..=32).contains(&request.tiers.len())"},
@@ -33,6 +33,7 @@
           }
         },
         "tiers": {
+          "$comment": "The table guard checks distinct labels across tiers after validating this schema.",
           "type": "array",
           "minItems": 2,
           "maxItems": 32,

@@ -21,7 +21,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use busbar_plugin_abi::plane as p;
+use busbar_plugin_abi::{
+    plane as p,
+    types::{Bytes, Pair, Str},
+};
 use busbar_plugin_test::spec::{self, Expect, MessageKind, Mode, Table};
 use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
 use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
@@ -174,7 +177,15 @@ fn every_caller_has_a_row_for_every_declared_dialect() {
     }
 }
 
-fn check_caller_request(table: &Table, caller: &str, op: &str, body: &Value) -> Result<(), String> {
+fn check_caller_request(
+    table: &Table,
+    caller: &str,
+    op: &str,
+    whole: &Value,
+) -> Result<(), String> {
+    let body = whole
+        .get("body")
+        .ok_or_else(|| "the caller spells no whole body".to_owned())?;
     table.shapes.check(caller, op, MessageKind::Request, body)?;
     if caller == "nanojev" && body.get("model").is_some() {
         // The Busbar shape validates the routing model. The remaining body is a NanoJev request.
@@ -189,7 +200,139 @@ fn check_caller_request(table: &Table, caller: &str, op: &str, body: &Value) -> 
             .check(&native)
             .map_err(|why| format!("NanoJev request without the routing model: {why}"))?;
     }
+    if caller == "jev" {
+        // The OpenAPI request-body schema does not enforce the header required by POST /v1/systemone.
+        let has_box = body["questions"]
+            .as_object()
+            .expect("the Jev request schema requires a question map")
+            .iter()
+            .any(|(_, question)| {
+                question.get("type").and_then(|kind| kind.as_str()) == Some("box")
+            });
+        let has_opt_in = whole
+            .get("headers")
+            .and_then(|headers| headers.as_object())
+            .is_some_and(|headers| {
+                headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("TypeSafe-Danger-Zone-Images")
+                        && value.as_str() == Some("true")
+                })
+            });
+        if (body.get("assets").is_some() || has_box) && !has_opt_in {
+            return Err(
+                "Jev assets and box questions require TypeSafe-Danger-Zone-Images: true".into(),
+            );
+        }
+    }
+    if caller == "classify" {
+        let mut labels = BTreeSet::new();
+        for tier in body["tiers"]
+            .as_array()
+            .expect("the classify request schema requires a tier array")
+            .iter()
+        {
+            let label = tier["label"]
+                .as_str()
+                .expect("the classify request schema requires a string label");
+            if !labels.insert(label) {
+                return Err(format!("duplicate classify tier label {label:?}"));
+            }
+        }
+    }
     Ok(())
+}
+
+#[test]
+fn jev_image_requests_require_the_documented_opt_in() {
+    let table = table();
+    let caller = expanded(&table.cases["jev-image"].caller["jev"], "jev", "jev");
+    let whole = &caller["whole"];
+    check_caller_request(&table, "jev", "decide", whole).expect("the pinned fixture conforms");
+
+    let mut missing_header = whole.clone();
+    missing_header
+        .as_object_mut()
+        .expect("the fixture spells a whole request")
+        .remove(&"headers")
+        .expect("the fixture contains the opt-in header");
+    let error = check_caller_request(&table, "jev", "decide", &missing_header)
+        .expect_err("the image request requires the opt-in");
+    assert!(error.contains("TypeSafe-Danger-Zone-Images"), "{error}");
+}
+
+#[test]
+fn classify_request_tier_labels_are_distinct() {
+    let table = table();
+    let whole = &table.cases["classify-jev"].caller["classify"]["whole"];
+    check_caller_request(&table, "classify", "classify", whole)
+        .expect("the pinned fixture conforms");
+
+    let mut duplicate = whole.clone();
+    duplicate["body"]["tiers"][1]["label"] = whole["body"]["tiers"][0]["label"].clone();
+    let error = check_caller_request(&table, "classify", "classify", &duplicate)
+        .expect_err("the same label is invalid even when the descriptions differ");
+    assert!(error.contains("duplicate classify tier label"), "{error}");
+}
+
+#[test]
+fn openai_question_instruction_arrays_require_documented_content_parts() {
+    let table = table();
+    for case in ["openai-predicate", "openai-choice", "openai-score"] {
+        let caller = expanded(
+            &table.cases[case].caller["openai-decisions"],
+            "openai-decisions",
+            "openai-decisions",
+        );
+        let mut whole = caller["whole"].clone();
+        whole["body"]["questions"][0]["instructions"] = sonic_rs::json!([
+            {"type": "input_text", "text": "Read this"},
+            {"type": "input_image", "image_url": "https://example.com/image.png", "detail": "original"},
+            {"type": "input_json", "data": [{"example": true}]}
+        ]);
+        check_caller_request(&table, "openai-decisions", "decide", &whole)
+            .expect("all three documented parts conform");
+
+        for invalid in [
+            Value::new_null(),
+            sonic_rs::json!({"type": "input_text"}),
+            sonic_rs::json!({"type": "input_text", "text": "Read this", "prompt_cache_breakpoint": {"mode": "explicit"}}),
+            sonic_rs::json!({"type": "input_image", "image_url": "https://example.com/image.png", "file_id": "file-123"}),
+            sonic_rs::json!({"type": "input_json", "data": ["invalid"]}),
+        ] {
+            whole["body"]["questions"][0]["instructions"] = sonic_rs::json!([invalid]);
+            assert!(
+                check_caller_request(&table, "openai-decisions", "decide", &whole).is_err(),
+                "{case} accepted invalid instructions: {whole:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gemini_image_requests_require_an_image_source() {
+    let table = table();
+    let body = sonic_rs::json!({
+        "model": "gemini-decision-1",
+        "input": {"type": "image", "mime_type": "image/png"},
+        "questions": {"q000": {"type": "noul", "instructions": "Does the image show damage?"}}
+    });
+    let check = |body: &Value| {
+        table
+            .shapes
+            .check("gemini-decisions", "decide", MessageKind::Request, body)
+    };
+    assert!(
+        check(&body).is_err(),
+        "an image with only a MIME type has no source"
+    );
+    for (member, source) in [("data", "AA=="), ("uri", "https://example.com/image.png")] {
+        let mut with_source = body.clone();
+        with_source["input"]
+            .as_object_mut()
+            .expect("the input is an image object")
+            .insert(member, Value::from(source));
+        check(&with_source).unwrap_or_else(|error| panic!("an image with {member}: {error}"));
+    }
 }
 
 #[test]
@@ -200,8 +343,8 @@ fn nanojev_routed_requests_preserve_the_vendor_request_shape() {
         "nanojev",
         "jev",
     );
-    let body = &caller["whole"]["body"];
-    check_caller_request(&table, "nanojev", "decide", body)
+    let whole = &caller["whole"];
+    check_caller_request(&table, "nanojev", "decide", whole)
         .expect("the pinned routed fixture conforms");
 
     for (member, invalid) in [
@@ -213,11 +356,11 @@ fn nanojev_routed_requests_preserve_the_vendor_request_shape() {
             sonic_rs::json!({"billing": {"type": "choice", "instructions": "Choose a label"}}),
         ),
     ] {
-        let mut body = body.clone();
-        body["states"][0][member] = invalid;
+        let mut invalid_request = whole.clone();
+        invalid_request["body"]["states"][0][member] = invalid;
         assert!(
-            check_caller_request(&table, "nanojev", "decide", &body).is_err(),
-            "the routed request accepted an invalid state {member}: {body:?}"
+            check_caller_request(&table, "nanojev", "decide", &invalid_request).is_err(),
+            "the routed request accepted an invalid state {member}: {invalid_request:?}"
         );
     }
 }
@@ -391,6 +534,31 @@ fn nanojev_scripted_answers_match_the_schema_for_their_status() {
 }
 
 #[test]
+fn nanojev_execution_requires_a_question_count() {
+    let table = table();
+    let answer = &table.cases["nanojev-predicate"].upstream["nanojev"]["whole"]["answer"];
+    check_scripted_answer(&table, "nanojev", "decide", answer)
+        .expect("the pinned fixture conforms");
+
+    let mut invalid_count = answer.clone();
+    invalid_count["body"]["execution"]["questions"] = Value::from("1");
+    assert!(
+        check_scripted_answer(&table, "nanojev", "decide", &invalid_count).is_err(),
+        "NanoJev accepted a string as the execution question count"
+    );
+    let mut missing_count = answer.clone();
+    missing_count["body"]["execution"]
+        .as_object_mut()
+        .expect("the execution metadata is an object")
+        .remove(&"questions")
+        .expect("the fixture contains the question count");
+    assert!(
+        check_scripted_answer(&table, "nanojev", "decide", &missing_count).is_err(),
+        "NanoJev accepted an answer without the execution question count"
+    );
+}
+
+#[test]
 fn nanojev_state_answers_require_variant_members_and_value_types() {
     let table = table();
     for (case, question, required, wrong_value) in [
@@ -542,13 +710,8 @@ fn every_spelling_is_its_dialects_documented_message() {
             case.id
         );
         let caller = expanded(&case.caller[&cell.caller], &cell.caller, &cell.upstream);
-        match caller.get("whole").and_then(|w| w.get("body")) {
-            Some(body) => {
-                if let Err(why) = check_caller_request(&table, &cell.caller, &cell.op, body) {
-                    faults.push(format!("{at}: the caller's request: {why}"));
-                }
-            }
-            None => faults.push(format!("{at}: the caller spells no whole body")),
+        if let Err(why) = check_caller_request(&table, &cell.caller, &cell.op, &caller["whole"]) {
+            faults.push(format!("{at}: the caller's request: {why}"));
         }
         match &cell.expect {
             Expect::Served => {
@@ -646,7 +809,7 @@ fn every_transcription_is_read_and_rests_on_pinned_lines() {
 }
 
 /// A caller's request on its route, as core hands it to the plane.
-fn plane_in(route: u32, path: &'static str) -> PlaneIn<'static> {
+fn plane_in<'a>(route: u32, path: &'static str, headers: &'a [Pair<'a>]) -> PlaneIn<'a> {
     PlaneIn {
         route,
         flags: 0,
@@ -654,7 +817,7 @@ fn plane_in(route: u32, path: &'static str) -> PlaneIn<'static> {
         method: "POST",
         path,
         query: "",
-        headers: &[],
+        headers,
         identity: &[],
         request_id: 1,
         carrier: 0,
@@ -681,28 +844,47 @@ fn the_plane_declines_exactly_the_refused_rows() {
             .find(|(c, _, _, op)| *c == cell.caller && *op == cell.op)
             .expect("every row's caller is a route (checked above)");
         let caller = expanded(&case.caller[&cell.caller], &cell.caller, &cell.upstream);
-        let body = caller
-            .get("whole")
-            .and_then(|w| w.get("body"))
+        let whole = &caller["whole"];
+        let body = whole
+            .get("body")
             .map(|b| sonic_rs::to_vec(b).expect("a body serializes"))
             .unwrap_or_default();
+        let mut headers = Vec::new();
+        if let Some(content_type) = whole.get("content_type").and_then(|value| value.as_str()) {
+            headers.push(Pair {
+                name: Str::new("content-type"),
+                value: Bytes::new(content_type.as_bytes()),
+            });
+        }
+        if let Some(explicit) = whole.get("headers").and_then(|value| value.as_object()) {
+            for (name, value) in explicit.iter() {
+                let value = value.as_str().expect("a caller header is a string");
+                headers.push(Pair {
+                    name: Str::new(name),
+                    value: Bytes::new(value.as_bytes()),
+                });
+            }
+        }
         let mut answered = false;
         let mut billed = false;
-        let mut session =
-            match port.request(&plane_in(*route, *path), &body, &mut |out| match out {
+        let mut session = match port.request(
+            &plane_in(*route, *path, &headers),
+            &body,
+            &mut |out| match out {
                 PlaneOut::Respond { .. } => answered = true,
                 PlaneOut::Usage { .. } => billed = true,
                 _ => {}
-            }) {
-                Ok(session) => session,
-                Err(error) => {
-                    faults.push(format!(
-                        "cells.tsv:{}: the request failed: {error:?}",
-                        cell.line
-                    ));
-                    continue;
-                }
-            };
+            },
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                faults.push(format!(
+                    "cells.tsv:{}: the request failed: {error:?}",
+                    cell.line
+                ));
+                continue;
+            }
+        };
         if answered {
             faults.push(format!(
                 "cells.tsv:{} ({}): the plane answered the caller before any attempt",

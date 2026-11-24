@@ -13,6 +13,11 @@
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `levels: array of object { label, description }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputText object { text, type, prompt_cache_breakpoint }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputImage object { image_url, type, detail, prompt_cache_breakpoint }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `instructions: string or array of DecisionQuestionInputPart`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionQuestionInputText object { text, type }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionQuestionInputImage object { image_url, type, detail }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `DecisionInputJSON object { data, type }`"},
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `data: map[unknown] or array of map[unknown]`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Decision object { answers, model, usage }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Predicate object { name, probability, type }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Choice object { choice, confidence, name, 2 more }`"},
@@ -55,7 +60,24 @@
         {"type": "object", "required": ["data", "type"], "properties": {"type": {"const": "input_json"}}}
       ]
     },
-    "Instructions": {"anyOf": [{"type": "string"}, {"type": "array", "minItems": 1}]},
+    "Instructions": {
+      "anyOf": [
+        {"type": "string", "maxLength": 1048576},
+        {"type": "array", "minItems": 1, "maxItems": 16384, "items": {"$ref": "#/$defs/QuestionInputPart"}}
+      ]
+    },
+    "QuestionInputPart": {
+      "oneOf": [
+        {"type": "object", "required": ["text", "type"], "additionalProperties": false,
+         "properties": {"text": {"type": "string", "maxLength": 10485760}, "type": {"const": "input_text"}}},
+        {"type": "object", "required": ["image_url", "type"], "additionalProperties": false,
+         "properties": {"image_url": {"type": "string", "pattern": "^(data:|https?://)", "maxLength": 1073741824},
+                        "type": {"const": "input_image"}, "detail": {"enum": ["low", "high", "auto", "original", null]}}},
+        {"type": "object", "required": ["data", "type"], "additionalProperties": false,
+         "properties": {"type": {"const": "input_json"},
+                        "data": {"anyOf": [{"type": "object"}, {"type": "array", "items": {"type": "object"}}]}}}
+      ]
+    },
     "Question": {
       "oneOf": [
         {"type": "object", "required": ["instructions", "type"], "additionalProperties": false,

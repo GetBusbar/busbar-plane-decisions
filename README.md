@@ -114,7 +114,8 @@ the body contains an `error` object with `type`, `code`, `message` and `param`. 
 `401` authentication refusals. Gemini non-successes preserve the upstream status and body when
 the body is valid JSON within the size and depth limits, its object keys are unique, and
 `error.message` is a string. A preserved response also carries a nonempty
-`Retry-After` up to 128 bytes. Malformed or oversized Gemini responses become bounded 502 errors while known usage
+`Retry-After` up to 128 bytes. Preserved 401 and 405 responses also relay any
+`WWW-Authenticate` or `Allow` fields, respectively, that the provider connection delivers. Malformed or oversized Gemini responses become bounded 502 errors while known usage
 from an upstream success still settles.
 
 This incremental slice refuses `/v1/systemone` → Gemini before egress. That translation remains

@@ -430,7 +430,7 @@ pub fn attempt_request(dialect: u32) -> Option<FarEndRequest> {
 }
 
 /// THE CALLER FIELDS THE FAR END NEVER RECEIVES: the ones the plane writes itself (the document
-/// type) and the ones naming the hop (`host`). The credential carriers and hop-by-hop fields
+/// type), the one naming the hop (`host`), and `accept-encoding` so the body stays readable. The credential carriers and hop-by-hop fields
 /// (core's never-kept set) never reach the plane: busbar keeps
 /// them off every arrival.
 pub(crate) const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
