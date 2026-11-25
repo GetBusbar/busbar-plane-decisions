@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "busbar-plane-decisions-plugin"
+version = "1.6.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "First-party signed kind:plane plugin cdylib: the decisions plane (`module: decisions`), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
+
+[lints]
+workspace = true
+
+[lib]
+# cdylib: the DROPPED-IN image (a signed tarball in `plugins/`). rlib: required so the test run emits the
+# cdylib artifact the suites open through admit (`BUSBAR_PLUGIN_CDYLIB`).
+crate-type = ["cdylib", "rlib"]
+
+# Exercise the CLI as the test crate root so every command keeps its normal entry path.
+[[test]]
+name = "conformance_cli"
+path = "examples/conformance_report/main.rs"
+
+[features]
+# THE DROPPED-IN ENTRY: `export!` emits the one C symbol `busbar_plugin`, and ONLY the dropped-in cdylib may
+# export it (a busbar build that links this crate as a row must carry no entry symbol). OFF by default; CI's
+# release step builds the artifact with `--features dropped-in`.
+dropped-in = []
+
+[dependencies]
+# THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
+busbar-plane-decisions = { path = "../plane-decisions" }
+# `export!`, the macro that emits the image's one symbol. Same pin as the logic crate's.
+busbar-plugin-sdk = { workspace = true }
+
+[dev-dependencies]
+# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
+busbar-plane-decisions = { path = "../plane-decisions", features = ["golden"] }
+# Parse Rust scopes and preserve source token spelling for the layering guard.
+proc-macro2 = { workspace = true }
+syn = { workspace = true }
