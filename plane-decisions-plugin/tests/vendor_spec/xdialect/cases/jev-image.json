@@ -33,5 +33,5 @@
     {"id": "answers", "on": "answer", "at": {"jev": "/body/answers"}},
     {"id": "usage", "on": "answer", "at": {"jev": "/body/usage"}}
   ],
-  "units": {"decision": 1, "input_tokens": 285, "output_tokens": 20, "request": 1}
+  "units": {"input_tokens": 285, "output_tokens": 20, "request": 1}
 }

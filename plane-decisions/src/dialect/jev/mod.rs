@@ -19,7 +19,7 @@ pub(crate) const PATH: &str = "/v1/systemone";
 use crate::codec::{PTR_USAGE_INPUT_TOKENS, PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS};
 use crate::ir::usage::Usage;
 
-/// Where a System One answer states what it bills: `/usage/units` (one decision when absent) and
+/// Where a System One answer states what it bills: `/usage/units` (absent: stated usage-unread, never billed) and
 /// its tokens.
 pub(crate) const USAGE: Usage = Usage {
     parent: b"usage",

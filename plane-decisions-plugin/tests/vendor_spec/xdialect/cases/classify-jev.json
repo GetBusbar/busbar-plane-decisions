@@ -31,5 +31,5 @@
     {"id": "confidence", "on": "answer", "at": {"jev": "/body/answers/complexity/confidence", "classify": "/body/confidence"}},
     {"id": "probabilities", "on": "answer", "at": {"jev": "/body/answers/complexity/probabilities", "classify": "/body/probabilities"}}
   ],
-  "units": {"decision": 1, "input_tokens": 40, "output_tokens": 2, "request": 1}
+  "units": {"input_tokens": 40, "output_tokens": 2, "request": 1}
 }

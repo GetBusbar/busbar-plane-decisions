@@ -1,7 +1,7 @@
 {
   "id": "billing",
   "op": "decide",
-  "x-why": "DESIGN-REFINE 24.5 design flag 5, PS-9, closed by the owner ruling D330 (the code is the decision): one yes/no decision bills, exactly, the classes its upstream dialect records: jev decision, request and tokens; gemini-decisions tokens only. No class is optional. The nanojev row is refused 404 no_destination before money (RULING NO-DEFAULT-ROUTE-403-OR-404), so it bills nothing.",
+  "x-why": "DESIGN-REFINE 24.5 design flag 5, PS-9, closed by the owner ruling D330 (the code is the decision): one yes/no decision bills, exactly, the classes its upstream dialect records: jev request and tokens, plus a decision only where its answer states /usage/units (an absent count is stated usage-unread, never a floor: INTERFACE-MOVE rows 11 and 20, docs/decisions.md); gemini-decisions tokens only. No class is optional. The nanojev row is refused 404 no_destination before money (RULING NO-DEFAULT-ROUTE-403-OR-404), so it bills nothing.",
   "caller": {
     "jev": {
       "error": {
@@ -231,7 +231,6 @@
   "units": {},
   "units_by_upstream": {
     "jev": {
-      "decision": 1,
       "request": 1,
       "input_tokens": 120,
       "output_tokens": 12
