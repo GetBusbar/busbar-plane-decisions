@@ -2664,6 +2664,11 @@ fn vendor_spec_openai_an_unreadable_input_count_bills_nothing_and_is_audited() {
                 "{value}: the count bills nothing"
             );
             assert_eq!(
+                unit.answered.unread,
+                [p::UR_UNREADABLE],
+                "{value}: usage the plane cannot read is one USAGE_UNREAD, stated once"
+            );
+            assert_eq!(
                 unit.audits,
                 [("usage.count_refused".to_owned(), pointer.to_owned())],
                 "{value}"
@@ -2685,6 +2690,11 @@ fn vendor_spec_openai_an_unreadable_input_count_bills_nothing_and_is_audited() {
     assert_eq!(
         units[0].answered.usage, output_only,
         "an absent count bills nothing"
+    );
+    assert_eq!(
+        units[0].answered.unread,
+        [p::UR_UNREADABLE],
+        "an absent count is a gap: stated USAGE_UNREAD, never inferred"
     );
     assert!(units[0].audits.is_empty(), "nothing present was refused");
     assert_eq!(warns.iter().filter(|w| w.contains(pointer)).count(), 1);
