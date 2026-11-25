@@ -2864,7 +2864,8 @@ fn cut_unit(
 
 /// INTERFACE-MOVE d1 (money): a CUT answer states the counts it read whole, and the count the cut hid
 /// as ONE USAGE_UNREAD = UR_TRUNCATED, never a silent zero. A cut success whose billed count was not
-/// read whole (legacy: the decision count; native: a billed token member) states it; a cut success
+/// read whole (legacy: the decision count, or a token member begun and not finished at the cut (c1);
+/// native: a billed token member) states it; a cut success
 /// that read its billed counts whole, or a cut non-success, states none. A cut answer bills no fee.
 #[test]
 fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
@@ -2882,7 +2883,7 @@ fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
         }
         usage
     };
-    let cases: [(&str, u32, &[u8], Billed, &[u8]); 7] = [
+    let cases: [(&str, u32, &[u8], Billed, &[u8]); 8] = [
         (
             "legacy success cut before its decision count",
             200,
@@ -2900,9 +2901,19 @@ fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
         (
             "legacy success cut after its decision count",
             200,
+            br#"{"usage":{"units":3,"input_tokens":4,"#,
+            vec![
+                ("decision".to_owned(), 3, 0, p::SRC_REPORTED),
+                ("input_tokens".to_owned(), 4, 0, p::SRC_REPORTED),
+            ],
+            &[],
+        ),
+        (
+            "legacy success cut inside a token count after its decision count",
+            200,
             br#"{"usage":{"units":3,"input_tokens":4"#,
             vec![("decision".to_owned(), 3, 0, p::SRC_REPORTED)],
-            &[],
+            &[p::UR_TRUNCATED],
         ),
         (
             "legacy failure cut",
