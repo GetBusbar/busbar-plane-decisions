@@ -2807,6 +2807,152 @@ fn vendor_spec_openai_cut_audits_a_completed_invalid_measurement() {
         unit.answered.usage,
         [("output_tokens".to_owned(), 3, 0, p::SRC_REPORTED)]
     );
+    assert_eq!(
+        unit.answered.unread,
+        [p::UR_TRUNCATED],
+        "a cut answer's refused count is stated truncated, once, never also unreadable"
+    );
+}
+
+/// One unit whose far end answers `status` and is CUT (its last piece flagged P_ERROR) after `body`:
+/// the caller's `question` on `route` at `path`, the attempt at `member`.
+fn cut_unit(
+    route: u32,
+    path: &str,
+    question: &[u8],
+    member: &TargetIn<'_>,
+    status: u32,
+    body: &[u8],
+) -> OpenAiUnit {
+    let harness = host();
+    let port = harness
+        .open_plane("vendor-spec", b"{}")
+        .expect("the plane opens");
+    let mut unit = OpenAiUnit::default();
+    let mut session = port
+        .request(&request(route, path, &[]), question, &mut |out| {
+            unit.take(out)
+        })
+        .expect("the request is taken");
+    port.upstream(&mut session, member, &mut |out| unit.take(out))
+        .expect("the attempt is written");
+    let mut head = Reply::new();
+    head.put_pod(
+        tag::H_STATUS,
+        &U32Rec {
+            value: status,
+            _r: 0,
+        },
+    )
+    .expect("a status");
+    head.put_pair(tag::PAIR, "content-type", b"application/json")
+        .expect("a document type");
+    for (flag, bytes) in [
+        (p::P_HEAD, head.as_bytes()),
+        (p::P_BODY, body),
+        (p::P_ERROR, &[][..]),
+    ] {
+        port.piece(&mut session, p::FROM_UPSTREAM, 0, flag, bytes, &mut |out| {
+            unit.take(out)
+        })
+        .expect("a piece is read");
+    }
+    port.end(session, &mut |out| unit.take(out))
+        .expect("the request ends");
+    unit
+}
+
+/// INTERFACE-MOVE d1 (money): a CUT answer states the counts it read whole, and the count the cut hid
+/// as ONE USAGE_UNREAD = UR_TRUNCATED, never a silent zero. A cut success whose billed count was not
+/// read whole (legacy: the decision count; native: a billed token member) states it; a cut success
+/// that read its billed counts whole, or a cut non-success, states none. A cut answer bills no fee.
+#[test]
+fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
+    type Billed = Vec<(String, u64, u32, u32)>;
+    let (_, question) = request_examples(&spec()).swap_remove(0);
+    let jev = target("jev", "jev-latest");
+    let openai = openai_member(OPENAI_MODEL, "");
+    let tokens = |input: Option<u64>, output: Option<u64>| {
+        let mut usage = Vec::new();
+        if let Some(input) = input {
+            usage.push(("input_tokens".to_owned(), input, 0, p::SRC_REPORTED));
+        }
+        if let Some(output) = output {
+            usage.push(("output_tokens".to_owned(), output, 0, p::SRC_REPORTED));
+        }
+        usage
+    };
+    let cases: [(&str, u32, &[u8], Billed, &[u8]); 7] = [
+        (
+            "legacy success cut before its decision count",
+            200,
+            br#"{"usage":{"input_tokens":4,"output_tokens":2,"uni"#,
+            tokens(Some(4), Some(2)),
+            &[p::UR_TRUNCATED],
+        ),
+        (
+            "legacy success cut inside its decision count",
+            200,
+            br#"{"usage":{"input_tokens":4,"units":3"#,
+            tokens(Some(4), None),
+            &[p::UR_TRUNCATED],
+        ),
+        (
+            "legacy success cut after its decision count",
+            200,
+            br#"{"usage":{"units":3,"input_tokens":4"#,
+            vec![("decision".to_owned(), 3, 0, p::SRC_REPORTED)],
+            &[],
+        ),
+        (
+            "legacy failure cut",
+            500,
+            br#"{"usage":{"input_tokens":4,"#,
+            Vec::new(),
+            &[],
+        ),
+        (
+            "legacy error answer cut",
+            200,
+            br#"{"error":{"code":"x"},"usage":{"input_tokens":4,"#,
+            Vec::new(),
+            &[],
+        ),
+        (
+            "native success cut before its output tokens",
+            200,
+            br#"{"usage":{"input_tokens":5,"outp"#,
+            tokens(Some(5), None),
+            &[p::UR_TRUNCATED],
+        ),
+        (
+            "native success cut after its billed tokens",
+            200,
+            br#"{"usage":{"input_tokens":5,"output_tokens":3},"rem"#,
+            tokens(Some(5), Some(3)),
+            &[],
+        ),
+    ];
+    for (name, status, body, usage, unread) in cases {
+        let native = name.starts_with("native");
+        let unit = if native {
+            cut_unit(
+                R_DECISIONS,
+                OPENAI_PATH,
+                openai_published_request(),
+                &openai,
+                status,
+                body,
+            )
+        } else {
+            cut_unit(R_SYSTEMONE, SYSTEMONE, &question, &jev, status, body)
+        };
+        assert_eq!(
+            unit.answered.usage, usage,
+            "{name}: the counts read whole, no fee"
+        );
+        assert_eq!(unit.answered.unread, unread, "{name}");
+    }
 }
 
 /// Native 401 and 405 replies carry their status-specific fields in provider order.
