@@ -562,7 +562,8 @@ impl FarEndReading {
     }
 
     /// Whether a cut answer hid a count it bills (INTERFACE-MOVE d1): a cut success whose billed count
-    /// was not read whole (legacy: the decision count not exact; native: a billed token member not an
+    /// was not read whole (legacy: the decision count not exact, or a token member's scalar in progress
+    /// at the cut (c1); native: a billed token member not an
     /// integer: the input tokens, and the output tokens unless the far end bills input tokens alone).
     /// A cut non-success bills nothing and hides nothing.
     #[must_use]
@@ -579,7 +580,9 @@ impl FarEndReading {
             };
             return billed.iter().any(|m| !matches!(m, Member::Integer(_)));
         }
-        !matches!(self.members[0], Member::Exact(_))
+        // c1: a token member begun and not finished (its scalar in progress at the cut) is hidden too.
+        let token_begun = matches!(self.scalar_of, Some(Slot::Count(1 | 2)));
+        token_begun || !matches!(self.members[0], Member::Exact(_))
     }
 
     /// What an answer the far end did not finish bills (its last piece flagged `PIECE_CUT`: its
