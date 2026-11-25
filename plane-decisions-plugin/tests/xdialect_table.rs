@@ -571,7 +571,7 @@ fn jev_answer_schema(op: &str, status: u16) -> Result<String, String> {
 
     // A success body can satisfy the permissive 422 schema, so require its component for this op.
     let registered = SHAPE_ROWS.iter().any(|row| {
-        row.dialect == "jev"
+        row.protocol == "jev"
             && row.op == op
             && row.kind == MessageKind::Answer
             && row.document == "typesafe-openapi.json"

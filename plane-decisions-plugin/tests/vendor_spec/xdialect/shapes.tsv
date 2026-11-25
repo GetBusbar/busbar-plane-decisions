@@ -5,7 +5,7 @@
 # names the pinned lines it rests on (x-rests-on), checked by xdialect_table.rs. A jev, nanojev,
 # OpenAI or Google answer row that names an error document is the operation's documented non-2xx
 # answer, relayed whole (docs/decisions.md: a far end's error is relayed whole with its status).
-dialect	op	kind	document	sha256	reader	pointer
+protocol	op	kind	document	sha256	reader	pointer
 jev	decide	request	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/SystemOneRequest
 jev	decide	answer	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/SystemOneResponse
 jev	decide	answer	typesafe-openapi.json	3ca93b6e6b9aa8d7820531b78c66ed7a9798b11e6e163ad96b140fb3d75fbcf4	schema	#/components/schemas/HTTPBadRequestError

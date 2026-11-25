@@ -348,7 +348,7 @@ fn envelope_body(id: u32) -> [u8; 8] {
     body
 }
 
-/// One D_USAGE_CLASS item:`UsageClassRec` (unit, reserved, expected units) then the class text.
+/// One D_USAGE_CLASS item:`UsageClassRec` (unit, flags, expected units) then the class text.
 fn class_item(d: &mut Describe<'_>, class: &str, unit: u32, expected: f64) {
     d.item_parts(
         tag::D_USAGE_CLASS,
@@ -362,10 +362,14 @@ fn tokens_sum_item() -> Vec<u8> {
         .expect("each text fits one length byte")
 }
 
-/// A D_USAGE_CLASS item's `UsageClassRec`: the unit, a reserved zero and the expected units.
+/// A D_USAGE_CLASS item's `UsageClassRec`: the unit, the flags and the expected units. INTERFACE-MOVE row 10:
+/// flags 0, every class PRICE-REQUIRED (fail closed: a lane whose rate card leaves one unpriced is refused at
+/// config apply); this plane states no UC_PRICE_OPTIONAL class.
 fn class_record(unit: u32, expected: f64) -> [u8; 16] {
+    const FLAGS: u32 = 0;
     let mut record = [0u8; 16];
     record[..4].copy_from_slice(&unit.to_le_bytes());
+    record[4..8].copy_from_slice(&FLAGS.to_le_bytes());
     record[8..].copy_from_slice(&expected.to_le_bytes());
     record
 }
@@ -475,12 +479,13 @@ impl Plane for Decisions {
             out.put_fact_text(plane::W_MEMBER, model)?;
         }
         // A dialect that keeps the preselection estimates states them; one that does not (the
-        // Gemini ingress) overrides the declared decision/request defaults to zero.
+        // Gemini ingress) overrides the declared decision/request defaults to zero. EXPECT's source
+        // is reserved and 0 (INTERFACE-MOVE row 20).
         for class in [tail::CLASS_DECISION, tail::CLASS_REQUEST] {
             let estimate = UsageRec {
                 amount: u64::from(rules.estimates),
                 scale: 0,
-                source: plane::SRC_ESTIMATED,
+                source: 0,
             };
             out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
@@ -867,19 +872,29 @@ impl Decisions {
             }
             out.put(tag::END, &[])?;
         }
+        // INTERFACE-MOVE rows 11 and 20: a count the plane could not read is never billed as a floor. Its row
+        // is dropped and the answer states USAGE_UNREAD (UR_UNREADABLE) once; the rows it read stand.
+        let mut unread = false;
         for units in counts.into_iter().flatten() {
             let (class, ..) = tail::BILLABLE_CLASSES[units.class as usize];
-            let (amount, scale, source) = match units.source {
-                Source::Reported => (units.amount, 0, plane::SRC_REPORTED),
-                Source::ReportedMicros => (units.amount, 6, plane::SRC_REPORTED),
-                Source::Floor => (units.amount, 0, plane::SRC_FLOOR),
+            let (amount, scale) = match units.source {
+                Source::Reported => (units.amount, 0),
+                Source::ReportedMicros => (units.amount, 6),
+                Source::Floor => {
+                    unread = true;
+                    continue;
+                }
             };
+            let source = plane::SRC_REPORTED;
             let usage = UsageRec {
                 amount,
                 scale,
                 source,
             };
             out.put_pod_tail(tag::USAGE, &usage, class.as_bytes())?;
+        }
+        if unread {
+            out.put(tag::USAGE_UNREAD, &[plane::UR_UNREADABLE])?;
         }
         if let Some((pointer, refused)) = unreadable {
             self.unreadable_count(h, s, pointer, refused, out)?;
@@ -888,7 +903,7 @@ impl Decisions {
     }
 
     /// A present unreadable count: warned once per instance and member, and the audit row that says the
-    /// count was refused (never replaced by a floor) or absent (the floor of one decision bills).
+    /// count was refused (never replaced by a floor) or absent (stated USAGE_UNREAD, never floored).
     fn unreadable_count(
         &self,
         h: &Host,
@@ -902,7 +917,7 @@ impl Decisions {
         } else if refused {
             "a present unreadable count is refused, never replaced by a floor"
         } else {
-            "no count is present, so the success bills the plane's floor of one decision"
+            "no count is present: the decision is stated unread, never replaced by a floor"
         };
         let first = self.first_unreadable(s.far_dialect, pointer);
         let at = if first { level::WARN } else { level::DEBUG };

@@ -321,6 +321,8 @@ struct Answered {
     body: Vec<u8>,
     /// `(class, amount, scale, source)`.
     usage: Vec<(String, u64, u32, u32)>,
+    /// The USAGE_UNREAD reasons stated (INTERFACE-MOVE rows 11 and 20).
+    unread: Vec<u8>,
 }
 
 impl Answered {
@@ -335,6 +337,7 @@ impl Answered {
                 scale,
                 source,
             } => self.usage.push((class.to_owned(), amount, scale, source)),
+            PlaneOut::UsageUnread { reason } => self.unread.push(reason),
             _ => {}
         }
     }
@@ -640,8 +643,9 @@ fn vendor_spec_jev_header_parameters_reach_the_far_end() {
 }
 
 /// Every answer the document gives is relayed whole, and bills what its `usage` reports: its input
-/// and output tokens as reported, with the plane's one-decision floor and request fee (the spec's
-/// answer states no decision count).
+/// and output tokens as reported, and the request fee. The spec's answer states no decision count: no
+/// decision row is billed (no floor stands in) and the answer states USAGE_UNREAD (UR_UNREADABLE),
+/// INTERFACE-MOVE rows 11 and 20.
 #[test]
 fn vendor_spec_jev_answers_relay_whole_and_bill_their_usage() {
     let spec = spec();
@@ -671,7 +675,6 @@ fn vendor_spec_jev_answers_relay_whole_and_bill_their_usage() {
             assert_eq!(
                 answered.usage,
                 [
-                    ("decision".to_owned(), 1, 0, p::SRC_FLOOR),
                     (
                         "input_tokens".to_owned(),
                         tokens("input_tokens"),
@@ -687,6 +690,11 @@ fn vendor_spec_jev_answers_relay_whole_and_bill_their_usage() {
                     ("request".to_owned(), 1, 0, p::SRC_REPORTED),
                 ],
                 "{name}"
+            );
+            assert_eq!(
+                answered.unread,
+                [p::UR_UNREADABLE],
+                "{name}: the absent decision count is stated unread, once"
             );
         }
     }
@@ -711,6 +719,7 @@ fn jev_fractional_decisions_emit_their_decimal_scale() {
             ("request".to_owned(), 1, 0, p::SRC_REPORTED),
         ]
     );
+    assert!(answered.unread.is_empty(), "a reported count is read");
 }
 
 /// The far end's own 400 and 422 documents (the spec's error schemas) are relayed whole and bill
@@ -997,7 +1006,6 @@ fn vendor_spec_jev_multipart_request_reaches_the_far_end_byte_for_byte() {
     assert_eq!(
         answered.usage,
         [
-            ("decision".to_owned(), 1, 0, p::SRC_FLOOR),
             (
                 "input_tokens".to_owned(),
                 tokens("input_tokens"),
@@ -1012,6 +1020,11 @@ fn vendor_spec_jev_multipart_request_reaches_the_far_end_byte_for_byte() {
             ),
             ("request".to_owned(), 1, 0, p::SRC_REPORTED),
         ]
+    );
+    assert_eq!(
+        answered.unread,
+        [p::UR_UNREADABLE],
+        "no decision count: stated unread, never floored"
     );
 }
 

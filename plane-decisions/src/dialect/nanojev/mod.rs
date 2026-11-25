@@ -9,8 +9,8 @@ use crate::codec::PTR_EXECUTION_STATES;
 use crate::ir::usage::Usage;
 
 /// Where a NanoJev answer states what it bills: the upstream's own billing unit,
-/// `/execution/states`. A success without a count bills the one-decision floor and logs a
-/// usage diagnostic.
+/// `/execution/states`. A success without a count bills no decision (it is stated usage-unread)
+/// and logs a usage diagnostic.
 pub(crate) const USAGE: Usage = Usage {
     parent: b"execution",
     counted: &[(b"states", PTR_EXECUTION_STATES)],

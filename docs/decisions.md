@@ -127,8 +127,8 @@ See [provider connections](https://github.com/GetBusbar/busbar/blob/main/docs/pr
 
 Jev and NanoJev report `decision` and one `request` fee unit per completed, successful
 upstream answer. Jev also reports `input_tokens` and `output_tokens` when supplied. Valid fractional counts retain
-micro-unit precision. A missing or `null` decision count on an upstream success bills the
-one-decision floor. For NanoJev that also raises a usage warning. Malformed or negative counts
+micro-unit precision. A missing or `null` decision count on an upstream success bills no
+decision: the answer is marked usage-unread (no floor, no estimate). For NanoJev that also raises a usage warning. Malformed or negative counts
 are excluded from billing.
 
 The `gemini-decisions` and `openai-decisions` dialects bill only the `input_tokens` and

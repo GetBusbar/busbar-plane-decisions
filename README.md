@@ -55,10 +55,10 @@ bag that is one JSON object and writes nothing back: it holds no data, so there 
 The plane declares no error number of its own. A success whose usage count cannot be read is logged by the
 plane (benign-recurring: each instance warns once per dialect and member, and logs later occurrences at
 debug). Jev and NanoJev treat a `null` count as absent. A missing decision count on a successful
-upstream answer bills the one-decision floor. A present unreadable legacy count, such as a string,
+upstream answer bills no decision: the answer is marked usage-unread (no floor, no estimate). A present unreadable legacy count, such as a string,
 a negative number, a number finer than a micro-unit, or one spelled in more than 31 bytes, produces
-an audit row `usage.count_refused`. Unreadable counts are excluded from billing, and the floor
-substitutes only for an absent decision count. Gemini missing usage remains unknown and raises a
+an audit row `usage.count_refused`. Unreadable counts are excluded from billing, and nothing
+substitutes for an absent decision count. Gemini missing usage remains unknown and raises a
 measurement diagnostic. Valid sibling token counts still settle.
 
 ## Gemini Decision 1 inline compatibility
