@@ -25,9 +25,9 @@ impl Count {
 /// The largest count held: it must fit a signed 64-bit store column in micro-units.
 const COUNT_MAX_MICROS: u128 = i64::MAX as u128;
 
-/// Where a count the plane reports comes from: the far end's own counts are kept apart from the
-/// plane's floor marker. Only the far end's counts bill: a floor row is never billed, the plane states
-/// USAGE_UNREAD for it instead (INTERFACE-MOVE rows 11 and 20).
+/// Where a count the plane reports comes from: the far end's own counts are kept apart from a count
+/// it did not state. Only the far end's counts bill: an absent row is never billed, the plane states
+/// USAGE_UNREAD for it instead (INTERFACE-MOVE rows 11 and 20, d2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// The far end's answer states it (`UNITS_REPORTED`); the request fee is reported so too, as
@@ -35,9 +35,9 @@ pub enum Source {
     Reported,
     /// The far end reports a fractional count; `amount` carries exact micro-units.
     ReportedMicros,
-    /// A success whose answer states no decision count: marked here (amount 1, kept for the reading
-    /// tests), stated as USAGE_UNREAD on the wire and never billed.
-    Floor,
+    /// A success whose answer states no decision count: it carries no amount (its `amount` is 0 and
+    /// nothing reads it), is stated as USAGE_UNREAD on the wire and is never billed.
+    Absent,
 }
 
 /// One unit count, as the plane reports it.
@@ -47,7 +47,8 @@ pub struct Units {
     pub class: u32,
     /// Where the count comes from.
     pub source: Source,
-    /// The cumulative count: whole units except for [`Source::ReportedMicros`].
+    /// The cumulative count: whole units except for [`Source::ReportedMicros`]; 0 (none) for
+    /// [`Source::Absent`].
     pub amount: u64,
 }
 
@@ -475,7 +476,7 @@ impl FarEndReading {
     }
 
     /// What the completed answer bills. Upstream failures bill nothing. Legacy successes bill a
-    /// reported decision count or [`Source::Floor`] when it is absent, one [`tail::CLASS_REQUEST`]
+    /// reported decision count (an [`Source::Absent`] row, never billed, when it is absent), one [`tail::CLASS_REQUEST`]
     /// fee unit, and any reported tokens. Native-token successes bill only reported tokens.
     pub fn counts(&self, status: Option<u32>) -> Result<Counts, UnreadableUsage> {
         if !self.success(status) {
@@ -516,7 +517,7 @@ impl FarEndReading {
 
     /// Readable sibling counts after [`Self::counts`] reports [`UnreadableUsage`].
     /// A present unreadable decision count is refused, never replaced by a floor.
-    /// Only an absent count is marked [`Source::Floor`], which the plane states as USAGE_UNREAD and never bills.
+    /// Only an absent count is marked [`Source::Absent`], which the plane states as USAGE_UNREAD and never bills.
     #[must_use]
     pub fn floored(&self, status: Option<u32>) -> Counts {
         if !self.success(status) {
@@ -610,8 +611,8 @@ impl FarEndReading {
         let decisions = whole[0].map_or(
             Units {
                 class: tail::CLASS_DECISION_INDEX,
-                source: Source::Floor,
-                amount: 1,
+                source: Source::Absent,
+                amount: 0,
             },
             |n| reported(tail::CLASS_DECISION_INDEX, n),
         );

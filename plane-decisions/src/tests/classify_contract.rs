@@ -241,11 +241,11 @@ fn counts(answer: &str) -> [Option<Units>; 4] {
 }
 
 #[test]
-fn an_omitted_count_bills_one_decision() {
+fn an_omitted_count_is_absent_and_bills_no_decision() {
     let [decision, input, output, fee] = counts(r#"{"answers":{}}"#);
     let decision = decision.unwrap();
     assert_eq!(decision.class, tail::CLASS_DECISION_INDEX);
-    assert_eq!((decision.source, decision.amount), (Source::Floor, 1));
+    assert_eq!((decision.source, decision.amount), (Source::Absent, 0));
     assert!(input.is_none() && output.is_none());
     assert_eq!(fee.unwrap().class, tail::CLASS_FEE_INDEX);
 }

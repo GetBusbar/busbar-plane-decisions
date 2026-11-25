@@ -31,8 +31,8 @@ The legacy dialects bill in the classes `decision`, `request`, `input_tokens` an
 `output_tokens`. Jev reads `usage.units` and the usage's tokens. NanoJev reads
 `execution.states`. Each completed, successful upstream answer counts one `request` fee unit.
 Reported counts are exact non-negative decimals. A fractional count such as `2.5` bills in exact
-micro-units. A successful native answer without a decision count is relayed unchanged and bills
-one decision at the plane's floor. The floor also applies to classification over these dialects.
+micro-units. A successful answer without a decision count is relayed unchanged and bills no decision: it is
+marked usage-unread (no floor, no estimate). The same holds for classification over these dialects.
 A missing NanoJev count or a non-object success body also raises a usage warning.
 
 ## Config

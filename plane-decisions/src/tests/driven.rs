@@ -151,16 +151,26 @@ fn an_attempt_request_is_the_dialects_head() {
     assert_eq!(r.fields, [("content-type", &b"application/json"[..])]);
 }
 
+/// What an [`Source::Absent`] row reads as in a [`billed`] list: it carries no amount (INTERFACE-MOVE d2), and
+/// no count the reading holds equals it, so it is never mistaken for a stated zero.
+const ABSENT: u64 = u64::MAX;
+
+/// One counted row as `(class, amount)`, an absent count as `(class, ABSENT)`.
+fn row(units: Units) -> (u32, u64) {
+    if units.source == Source::Absent {
+        (units.class, ABSENT)
+    } else {
+        (units.class, units.amount)
+    }
+}
+
 /// The answer's counts as `(class, amount)`, for a far end answering `status` with `body`.
 fn billed(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsage> {
     let mut reading = FarEndReading::default();
     reading.piece(body);
-    reading.counts(Some(status)).map(|c| {
-        c.into_iter()
-            .flatten()
-            .map(|u| (u.class, u.amount))
-            .collect()
-    })
+    reading
+        .counts(Some(status))
+        .map(|c| c.into_iter().flatten().map(row).collect())
 }
 
 const DECISION: u32 = tail::CLASS_DECISION_INDEX;
@@ -198,11 +208,14 @@ fn an_error_answer_bills_nothing() {
 }
 
 #[test]
-fn a_success_bills_one_decision_or_the_count_it_reports() {
-    assert_eq!(billed(200, br#"{}"#), Ok(vec![(DECISION, 1), (FEE, 1)]));
+fn a_success_bills_the_count_it_reports_or_states_it_absent() {
+    assert_eq!(
+        billed(200, br#"{}"#),
+        Ok(vec![(DECISION, ABSENT), (FEE, 1)])
+    );
     assert_eq!(
         billed(200, br#"{"usage":{}}"#),
-        Ok(vec![(DECISION, 1), (FEE, 1)])
+        Ok(vec![(DECISION, ABSENT), (FEE, 1)])
     );
     assert_eq!(
         billed(201, br#"{"usage":{"units":3}}"#),
@@ -222,7 +235,7 @@ fn a_success_bills_one_decision_or_the_count_it_reports() {
         billed(200, max.as_bytes()),
         Ok(vec![(DECISION, (i64::MAX / 1_000_000) as u64), (FEE, 1)])
     );
-    // A stated zero is a reported count: not the one-decision floor, and not nothing.
+    // A stated zero is a reported count: not an absent count, and not nothing.
     assert_eq!(
         billed(200, br#"{"usage":{"units":0}}"#),
         Ok(vec![(DECISION, 0), (FEE, 1)])
@@ -274,10 +287,10 @@ fn an_unrepresentable_usage_member_fails_loudly() {
 
 #[test]
 fn a_null_usage_count_is_absent_not_unreadable() {
-    // null at a non-required count is absent: it bills the floor, not refused.
+    // null at a non-required count is absent: it is Absent (stated unread), not refused.
     assert_eq!(
         billed(200, br#"{"usage":{"units":null}}"#),
-        Ok(vec![(DECISION, 1), (FEE, 1)])
+        Ok(vec![(DECISION, ABSENT), (FEE, 1)])
     );
     // null tokens with a present decision count: the decision count is reported, tokens absent.
     assert_eq!(
@@ -287,33 +300,33 @@ fn a_null_usage_count_is_absent_not_unreadable() {
         ),
         Ok(vec![(DECISION, 3), (FEE, 1)])
     );
-    // null tokens with an absent decision count: floor of one decision.
+    // null tokens with an absent decision count: the decision is Absent.
     assert_eq!(
         billed(
             200,
             br#"{"usage":{"input_tokens":null,"output_tokens":null}}"#
         ),
-        Ok(vec![(DECISION, 1), (FEE, 1)])
+        Ok(vec![(DECISION, ABSENT), (FEE, 1)])
     );
 }
 
 #[test]
-fn floor_and_reported_sources_are_distinguished() {
-    // An absent /usage/units is Floor, never Reported.
+fn absent_and_reported_sources_are_distinguished() {
+    // An absent /usage/units is Absent, never Reported, and carries no amount.
     let mut reading = FarEndReading::default();
     reading.piece(br#"{"usage":{}}"#);
-    let floor = reading.counts(Some(200)).unwrap()[0].unwrap();
-    assert_eq!(floor.source, Source::Floor, "absent units must be Floor");
-    assert_eq!(floor.amount, 1);
+    let absent = reading.counts(Some(200)).unwrap()[0].unwrap();
+    assert_eq!(absent.source, Source::Absent, "absent units must be Absent");
+    assert_eq!(absent.amount, 0);
 
-    // A null /usage/units is also Floor (absent, not unreadable).
+    // A null /usage/units is also Absent (not unreadable).
     let mut reading = FarEndReading::default();
     reading.piece(br#"{"usage":{"units":null}}"#);
-    let floor = reading.counts(Some(200)).unwrap()[0].unwrap();
-    assert_eq!(floor.source, Source::Floor, "null units must be Floor");
-    assert_eq!(floor.amount, 1);
+    let absent = reading.counts(Some(200)).unwrap()[0].unwrap();
+    assert_eq!(absent.source, Source::Absent, "null units must be Absent");
+    assert_eq!(absent.amount, 0);
 
-    // An explicit /usage/units of 1 is Reported, not Floor.
+    // An explicit /usage/units of 1 is Reported, not Absent.
     let mut reading = FarEndReading::default();
     reading.piece(br#"{"usage":{"units":1}}"#);
     let reported = reading.counts(Some(200)).unwrap()[0].unwrap();
@@ -343,11 +356,11 @@ fn a_success_bills_the_tokens_it_reports() {
     );
     assert_eq!(
         billed(200, br#"{"usage":{"input_tokens":9}}"#),
-        Ok(vec![(DECISION, 1), (INPUT, 9), (FEE, 1)])
+        Ok(vec![(DECISION, ABSENT), (INPUT, 9), (FEE, 1)])
     );
     assert_eq!(
         billed(200, br#"{"usage":{"input_tokens":0,"output_tokens":0}}"#),
-        Ok(vec![(DECISION, 1), (INPUT, 0), (OUTPUT, 0), (FEE, 1)]),
+        Ok(vec![(DECISION, ABSENT), (INPUT, 0), (OUTPUT, 0), (FEE, 1)]),
         "a stated zero token count is reported, not absent"
     );
 }
@@ -522,7 +535,10 @@ fn by_pointer(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsa
             .map(|n| Some(reported(0, n).amount))
             .ok_or(UnreadableUsage(p)),
     };
-    let mut out = vec![(DECISION, count(crate::codec::PTR_USAGE_UNITS)?.unwrap_or(1))];
+    let mut out = vec![(
+        DECISION,
+        count(crate::codec::PTR_USAGE_UNITS)?.unwrap_or(ABSENT),
+    )];
     if let Some(n) = count(crate::codec::PTR_USAGE_INPUT_TOKENS)? {
         out.push((INPUT, n));
     }
@@ -538,12 +554,9 @@ fn split_billed(status: u32, body: &[u8], at: usize) -> Result<Vec<(u32, u64)>, 
     let mut reading = FarEndReading::default();
     reading.piece(&body[..at]);
     reading.piece(&body[at..]);
-    reading.counts(Some(status)).map(|c| {
-        c.into_iter()
-            .flatten()
-            .map(|u| (u.class, u.amount))
-            .collect()
-    })
+    reading
+        .counts(Some(status))
+        .map(|c| c.into_iter().flatten().map(row).collect())
 }
 
 #[test]
@@ -636,12 +649,9 @@ fn a_large_answer_is_read_without_keeping_it() {
 fn nanojev_billed(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsage> {
     let mut reading = FarEndReading::for_dialect(dialect::DIALECT_NANOJEV);
     reading.piece(body);
-    reading.counts(Some(status)).map(|c| {
-        c.into_iter()
-            .flatten()
-            .map(|u| (u.class, u.amount))
-            .collect()
-    })
+    reading
+        .counts(Some(status))
+        .map(|c| c.into_iter().flatten().map(row).collect())
 }
 
 #[test]
@@ -736,7 +746,7 @@ fn a_nanojev_200_with_error_bills_nothing() {
 }
 
 #[test]
-fn a_success_with_no_count_bills_the_planes_floor_not_a_far_end_count() {
+fn a_success_with_no_count_is_absent_not_a_far_end_count() {
     let mut none = FarEndReading::default();
     none.piece(br#"{"answers":{}}"#);
     let counts = none.counts(Some(200)).expect("a success");
@@ -744,8 +754,8 @@ fn a_success_with_no_count_bills_the_planes_floor_not_a_far_end_count() {
         counts[0],
         Some(Units {
             class: DECISION,
-            source: Source::Floor,
-            amount: 1
+            source: Source::Absent,
+            amount: 0
         })
     );
     assert_eq!(counts[3].map(|f| f.source), Some(Source::Reported));
@@ -1234,7 +1244,7 @@ fn a_repeated_usage_parent_replaces_all_its_counts() {
             );
             assert_eq!(
                 reading.floored(Some(200))[0].map(|u| u.source),
-                Some(Source::Floor)
+                Some(Source::Absent)
             );
         }
     }
@@ -1448,7 +1458,7 @@ fn a_usage_parent_only_reads_its_associated_object_value() {
             let counts = reading.counts(Some(200)).unwrap();
             assert_eq!(
                 counts[0].map(|u| u.source),
-                Some(Source::Floor),
+                Some(Source::Absent),
                 "{body} split at {at}"
             );
             assert_eq!(reading.cut(Some(200)), [None; 4]);
@@ -2089,7 +2099,7 @@ fn only_a_complete_initial_utf8_bom_precedes_measured_usage() {
             assert!(reading.counts(Some(200)).is_err());
             assert_eq!(
                 reading.floored(Some(200))[0].map(|units| units.source),
-                Some(Source::Floor)
+                Some(Source::Absent)
             );
         }
     }

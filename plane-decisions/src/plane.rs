@@ -887,7 +887,7 @@ impl Decisions {
             let (amount, scale) = match units.source {
                 Source::Reported => (units.amount, 0),
                 Source::ReportedMicros => (units.amount, 6),
-                Source::Floor => {
+                Source::Absent => {
                     unread = true;
                     continue;
                 }
