@@ -874,7 +874,9 @@ impl Decisions {
         }
         // INTERFACE-MOVE rows 11 and 20: a count the plane could not read is never billed as a floor. Its row
         // is dropped and the answer states USAGE_UNREAD (UR_UNREADABLE) once; the rows it read stand.
-        let mut unread = false;
+        // A count that is present but refused, or absent where the dialect requires it, is the same gap
+        // (`unreadable`): usage the plane cannot read is stated unread whatever else of it was read.
+        let mut unread = unreadable.is_some();
         for units in counts.into_iter().flatten() {
             let (class, ..) = tail::BILLABLE_CLASSES[units.class as usize];
             let (amount, scale) = match units.source {
