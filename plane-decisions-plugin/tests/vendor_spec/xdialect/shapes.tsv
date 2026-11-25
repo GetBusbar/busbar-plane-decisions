@@ -24,6 +24,7 @@ openai-decisions	decide	error	xdialect/openai-decisions.schema.json	618711db17f4
 gemini-decisions	decide	request	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Request
 gemini-decisions	decide	answer	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Answer
 gemini-decisions	decide	answer	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Error
+gemini-decisions	decide	error	xdialect/google-decisions.schema.json	de85c89e63702d35a25f73435c68bac405c3ea9c1b9ec7089f7d1e060211d380	schema	#/$defs/Error
 classify	classify	request	xdialect/busbar-decisions.schema.json	d0b46fb9152bb1de960d62a3b73299ddecf1e200f991983bae46c65790cce021	schema	#/$defs/ClassifyRequest
 classify	classify	answer	xdialect/busbar-decisions.schema.json	d0b46fb9152bb1de960d62a3b73299ddecf1e200f991983bae46c65790cce021	schema	#/$defs/ClassifyAnswer
 classify	classify	answer	xdialect/busbar-decisions.schema.json	d0b46fb9152bb1de960d62a3b73299ddecf1e200f991983bae46c65790cce021	schema	#/$defs/ClassifyUnavailable
