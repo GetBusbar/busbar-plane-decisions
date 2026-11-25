@@ -131,6 +131,11 @@ micro-unit precision. A missing or `null` decision count on an upstream success 
 decision: the answer is marked usage-unread (no floor, no estimate). For NanoJev that also raises a usage warning. Malformed or negative counts
 are excluded from billing.
 
+An upstream answer cut before its end (its connection failed or its deadline passed) bills only the counts
+it reported whole before the cut and no `request` fee. A cut success whose billed count was not read whole
+(the decision count; for `gemini-decisions` and `openai-decisions` a billed token count) is marked
+usage-unread as truncated, once; a cut failure bills nothing and is not marked.
+
 The `gemini-decisions` and `openai-decisions` dialects bill only the `input_tokens` and
 `output_tokens` classes as exact non-negative integers. OpenAI includes cached and cache-write
 tokens in `usage.input_tokens`. Its `total_tokens` and `*_details` fields contribute no

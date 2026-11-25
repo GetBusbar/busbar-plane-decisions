@@ -560,6 +560,27 @@ impl FarEndReading {
             .flatten()
     }
 
+    /// Whether a cut answer hid a count it bills (INTERFACE-MOVE d1): a cut success whose billed count
+    /// was not read whole (legacy: the decision count not exact; native: a billed token member not an
+    /// integer: the input tokens, and the output tokens unless the far end bills input tokens alone).
+    /// A cut non-success bills nothing and hides nothing.
+    #[must_use]
+    pub fn cut_hid(&self, status: Option<u32>) -> bool {
+        if !self.cut_success(status) {
+            return false;
+        }
+        let usage = self.usage();
+        if usage.native {
+            let billed = if usage.input_only {
+                &self.members[1..2]
+            } else {
+                &self.members[1..3]
+            };
+            return billed.iter().any(|m| !matches!(m, Member::Integer(_)));
+        }
+        !matches!(self.members[0], Member::Exact(_))
+    }
+
     /// What an answer the far end did not finish bills (its last piece flagged `PIECE_CUT`: its
     /// connection failed, or the send's deadline passed, after its head): only each count the far
     /// end reported whole before the cut and did not supersede by repeating its member or its

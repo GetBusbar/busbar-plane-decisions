@@ -827,11 +827,15 @@ impl Decisions {
     /// The far end's answer is over (or cut): the client's last record and the usage it bills.
     fn finish(&self, h: &Host, s: &mut Session, cut: bool, out: &mut Out<'_>) -> Result<(), Fail> {
         let mut unreadable = None;
+        // INTERFACE-MOVE d1: a cut answer states the counts it read whole and the count the cut hid as
+        // USAGE_UNREAD (UR_TRUNCATED), never a silent zero; a cut non-success states none.
+        let mut hid = false;
         let counts = if cut {
             unreadable = s
                 .reading
                 .cut_refused(s.status)
                 .map(|pointer| (pointer, true));
+            hid = s.reading.cut_hid(s.status);
             s.reading.cut(s.status)
         } else {
             match s.reading.counts(s.status) {
@@ -876,7 +880,8 @@ impl Decisions {
         // is dropped and the answer states USAGE_UNREAD (UR_UNREADABLE) once; the rows it read stand.
         // A count that is present but refused, or absent where the dialect requires it, is the same gap
         // (`unreadable`): usage the plane cannot read is stated unread whatever else of it was read.
-        let mut unread = unreadable.is_some();
+        // A cut answer's gap is UR_TRUNCATED, any other UR_UNREADABLE: one record per answer, never two.
+        let mut unread = unreadable.is_some() || hid;
         for units in counts.into_iter().flatten() {
             let (class, ..) = tail::BILLABLE_CLASSES[units.class as usize];
             let (amount, scale) = match units.source {
@@ -896,7 +901,12 @@ impl Decisions {
             out.put_pod_tail(tag::USAGE, &usage, class.as_bytes())?;
         }
         if unread {
-            out.put(tag::USAGE_UNREAD, &[plane::UR_UNREADABLE])?;
+            let reason = if cut {
+                plane::UR_TRUNCATED
+            } else {
+                plane::UR_UNREADABLE
+            };
+            out.put(tag::USAGE_UNREAD, &[reason])?;
         }
         if let Some((pointer, refused)) = unreadable {
             self.unreadable_count(h, s, pointer, refused, out)?;
