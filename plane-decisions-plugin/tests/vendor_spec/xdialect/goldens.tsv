@@ -6,7 +6,6 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is t
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	decision	1	0	3
 down	usage	input_tokens	120	0	1
 down	usage	output_tokens	12	0	1
 down	usage	request	1	0	1
@@ -18,7 +17,6 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"tone\":{\"criteria\":{\"angry\":\"
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"tone\":{\"choice\":\"calm\",\"confidence\":0.7,\"probabilities\":{\"angry\":0.15,\"calm\":0.8,\"excited\":0.05},\"type\":\"choice\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	decision	1	0	3
 down	usage	input_tokens	120	0	1
 down	usage	output_tokens	12	0	1
 down	usage	request	1	0	1
@@ -30,7 +28,6 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"urgency\":{\"criteria\":[\"Can wai
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"urgency\":{\"confidence\":0.55,\"legend\":{\"0\":\"Can wait\",\"1\":\"Needs attention this week\",\"2\":\"Needs attention today\"},\"probabilities\":{\"0\":0.1,\"1\":0.1,\"2\":0.8},\"score\":1.7,\"type\":\"score\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	decision	1	0	3
 down	usage	input_tokens	120	0	1
 down	usage	output_tokens	12	0	1
 down	usage	request	1	0	1
@@ -43,7 +40,6 @@ up	body	{\"assets\":{\"photo\":{\"data_base64\":\"iVBORw0KGgoAAAANSUhEUgAAABAAAA
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"red_rectangle\":{\"box\":{\"bottom\":0.66,\"left\":0.19,\"right\":0.68,\"top\":0.2},\"confidence\":null,\"type\":\"box\"}},\"model\":\"jev-preview\",\"usage\":{\"input_tokens\":285,\"output_tokens\":20}}
-down	usage	decision	1	0	3
 down	usage	input_tokens	285	0	1
 down	usage	output_tokens	20	0	1
 down	usage	request	1	0	1
@@ -63,7 +59,6 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is t
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":10000000000000,\"output_tokens\":12}}
-down	usage	decision	1	0	3
 down	usage	output_tokens	12	0	1
 down	usage	request	1	0	1
 down	audit	2	usage.count_refused	/usage/input_tokens
@@ -191,7 +186,6 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"complexity\":{\"criteria\":{\"easy
 down	status	200
 down	header	content-type	application/json
 down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"jev-choice-v1\",\"source\":\"jev\",\"version\":1}
-down	usage	decision	1	0	3
 down	usage	input_tokens	40	0	1
 down	usage	output_tokens	2	0	1
 down	usage	request	1	0	1
@@ -233,7 +227,6 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is t
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	decision	1	0	3
 down	usage	input_tokens	120	0	1
 down	usage	output_tokens	12	0	1
 down	usage	request	1	0	1

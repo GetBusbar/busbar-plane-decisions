@@ -55,6 +55,26 @@ pub(crate) const CLAIMS: &[(&str, &str, u32)] = &[
 /// The dialect a refusal on a path no route names is rendered in: System One's envelope.
 pub(crate) const UNROUTED: u32 = DIALECT_JEV;
 
+/// The client head fields this plane reads (D_HEAD_READ; a trailing `*` is a prefix). Core lends a plane no
+/// client head field it did not state, and never a credential carrier. The plane reads `content-type` (a
+/// decision call's form), and a same-protocol relay hands the far end the caller's own head (`accept`,
+/// `user-agent` and the vendor SDK families `openai-*`, `x-stainless-*`, `x-goog-*`; a carrier inside a prefix,
+/// `x-goog-api-key`, is withheld by core whatever is stated here).
+pub(crate) const HEAD_READ: &[&str] = &[
+    "accept",
+    "content-type",
+    "user-agent",
+    "openai-*",
+    "x-stainless-*",
+    "x-goog-*",
+];
+
+/// The head fields this plane's upstream protocols carry a credential in (D_UPSTREAM_CARRIER): Gemini's
+/// `x-goog-api-key` (`gemini_decisions::KEY_HEADER`; the others present `authorization`, core's own carrier).
+/// Core adds them to its declared carrier set, so a caller's copy is never lent to this plane, labelled or seen
+/// by a hook, even under the `x-goog-*` read prefix above.
+pub(crate) const UPSTREAM_CARRIERS: &[&str] = &[gemini_decisions::KEY_HEADER];
+
 /// The default outbound binding a keyed member of the `dialect` (index) states when it names no
 /// `auth:` (D_PROTOCOL_AUTH): the style word and its settings JSON. Core binds both opaquely.
 pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {
