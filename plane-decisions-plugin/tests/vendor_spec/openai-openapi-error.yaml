@@ -1,0 +1,25 @@
+# openai/openai-openapi openapi.yaml at commit e99195aefbcd2a8480982ffecbf1b6b5bd14df70
+# (sha256 2ab3e1c1c16ebdeec6b253414270799ce8fa7eaaa7e49112b72d5c658cb0401a), components.schemas.Error,
+# lines 51610 to 51631, verbatim. The 4.3 MB document is not vendored; this is the one excerpt a case rests on.
+    Error:
+      type: object
+      properties:
+        code:
+          anyOf:
+            - type: string
+            - type: "null"
+        message:
+          type: string
+        param:
+          anyOf:
+            - type: string
+            - type: "null"
+        type:
+          type: string
+        misalignment:
+          $ref: "#/components/schemas/MisalignmentErrorDetailsResource"
+      required:
+        - type
+        - message
+        - param
+        - code
