@@ -201,3 +201,12 @@ tp_pytest_count() { # tp_pytest_count <log>: "<passed> <failed> <skipped> <total
   echo "$p $f $s $(( p + f + s + e + ${x:-0} )) $e"
 }
 
+
+tp_report() { # tp_report <conformance_report arguments>: $CONFORMANCE_OUT/report.json (busbar.conformance.report/1) for the gate,
+  # from the judge's own output (plane-decisions-plugin/examples/conformance_report). No report is written, and the row is
+  # not-run, when that output cannot be read.
+  rm -f -- "$CONFORMANCE_OUT/report.json"
+  if [ -n "${CONFORMANCE_REPORT_BIN:-}" ]; then "$CONFORMANCE_REPORT_BIN" "$@"
+  else ( cd "$(dirname "${BASH_SOURCE[0]}")/../.." && "${BUSBAR_CARGO:-cargo}" run --locked -q -p busbar-plane-decisions-plugin --example conformance_report -- "$@" ); fi \
+    || echo "third-party: no report.json written" >&2
+}

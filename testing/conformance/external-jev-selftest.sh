@@ -7,6 +7,8 @@ scratch="$(mktemp -d "${TMPDIR:-/tmp}/external-jev-selftest.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 export CONFORMANCE_OUT="$scratch/out" BUSBAR_CHECKOUT="$scratch" BUSBAR_PIN=test-pin
 export BUSBAR_BIN="$scratch/product" P="$scratch" BUSBAR_CONFORMANCE_BIN="$scratch/product"
+# The report writer is built and tested by plane-decisions-plugin/tests/third_party_reports.rs.
+export CONFORMANCE_REPORT_BIN=true
 unset PRODUCT_DIR_LINK PLUGIN_VERDICT_LINK PRODUCT_VERDICT_SIZE
 
 cat > "$BUSBAR_CONFORMANCE_BIN" <<'SH'

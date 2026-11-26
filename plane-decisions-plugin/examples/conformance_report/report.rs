@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! `$CONFORMANCE_OUT/report.json` (busbar.conformance.report/1) for the `jev` and `decisions-openai-sdk` rows.
+//! Every count is the judge's OWN output, never a harness tally:
+//!
+//!   jev                   the `--json` results file jevcompat wrote for the subject leg: one row per
+//!                         requirement (`pass`, `fail`, `skip`). A skip of a requirement id that
+//!                         jevcompat's own profile declares not applicable (the pin table's `conditional`
+//!                         cell, carried by the product tool's verdict as `cases.not_applicable`) is outside
+//!                         the total; every other skip is a skip and every failure a failure. Nothing is
+//!                         dropped or set aside here (NO-SUITE-HIDE).
+//!   decisions-openai-sdk  the SDK's pytest summary line (`=== 3 failed, 17 passed in 9.1s ===`).
+//!
+//! The controls are read, not decided: jev's from the product tool's verdict, the SDK's from its control and
+//! negative legs. Neither judge has a baseline, so `controls.baseline` is null.
+
+use std::collections::BTreeSet;
+
+use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
+
+pub const SCHEMA: &str = "busbar.conformance.report/1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub passed: u64,
+    pub total: u64,
+    pub failed: u64,
+    pub skipped: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Controls {
+    /// `pass` | `fail` | `not-run`.
+    pub control: &'static str,
+    /// `graded-red` | `not-red` | `not-run`.
+    pub negative_control: &'static str,
+}
+
+pub struct Suite<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub commit: &'a str,
+}
+
+fn jstr(value: &str) -> String {
+    sonic_rs::to_string(value).unwrap_or_else(|_| String::from("\"\""))
+}
+
+/// The report document.
+pub fn render(suite: &Suite, counts: Counts, controls: Controls) -> String {
+    format!(
+        "{{\"schema\":{},\"suite\":{{\"name\":{},\"version\":{},\"commit\":{}}},\"passed\":{},\"total\":{},\
+         \"failed\":{},\"skipped\":{},\"controls\":{{\"control\":{},\"negative_control\":{},\"baseline\":null}}}}\n",
+        jstr(SCHEMA),
+        jstr(suite.name),
+        jstr(suite.version),
+        jstr(suite.commit),
+        counts.passed,
+        counts.total,
+        counts.failed,
+        counts.skipped,
+        jstr(controls.control),
+        jstr(controls.negative_control),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// jev
+
+/// What the report takes from the product tool's verdict/2 of decisions-jev.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JevVerdict {
+    pub name: String,
+    pub revision: String,
+    pub controls: Controls,
+    /// Requirement ids jevcompat's own profile declares not applicable.
+    pub not_applicable: Vec<String>,
+}
+
+fn control_word(value: Option<&str>) -> Result<&'static str, String> {
+    match value {
+        Some("pass") => Ok("pass"),
+        Some("fail") => Ok("fail"),
+        Some("not-run") => Ok("not-run"),
+        other => Err(format!("controls.control is {other:?}")),
+    }
+}
+
+fn negative_word(value: Option<&str>) -> Result<&'static str, String> {
+    match value {
+        Some("graded-red") => Ok("graded-red"),
+        Some("not-red") => Ok("not-red"),
+        Some("not-run") => Ok("not-run"),
+        other => Err(format!("controls.negative_control is {other:?}")),
+    }
+}
+
+pub fn jev_verdict(text: &str) -> Result<JevVerdict, String> {
+    let v: Value = sonic_rs::from_str(text).map_err(|e| format!("the verdict is not JSON: {e}"))?;
+    let spec = |key: &str| {
+        v.get("spec")
+            .and_then(|s| s.get(key))
+            .and_then(JsonValueTrait::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .ok_or_else(|| format!("the verdict has no spec.{key}"))
+    };
+    let controls = v.get("controls").ok_or("the verdict has no controls")?;
+    let mut not_applicable = Vec::new();
+    if let Some(rows) = v
+        .get("cases")
+        .and_then(|c| c.get("not_applicable"))
+        .and_then(|n| n.as_array())
+    {
+        for row in rows.iter() {
+            let id = row
+                .get("id")
+                .and_then(JsonValueTrait::as_str)
+                .ok_or("a not_applicable case has no id")?;
+            not_applicable.push(String::from(id));
+        }
+    }
+    Ok(JevVerdict {
+        name: spec("name")?,
+        revision: spec("revision")?,
+        controls: Controls {
+            control: control_word(controls.get("control").and_then(JsonValueTrait::as_str))?,
+            negative_control: negative_word(
+                controls
+                    .get("negative_control")
+                    .and_then(JsonValueTrait::as_str),
+            )?,
+        },
+        not_applicable,
+    })
+}
+
+/// The counts of jevcompat's own results file. An unreadable file, a row with an unknown status, a missing
+/// or repeated id is an error: a count is never guessed.
+pub fn jev_counts(text: &str, not_applicable: &[String]) -> Result<Counts, String> {
+    let v: Value =
+        sonic_rs::from_str(text).map_err(|e| format!("the results are not JSON: {e}"))?;
+    let rows = v
+        .get("results")
+        .and_then(|r| r.as_array())
+        .ok_or("the results file has no results list")?;
+    let mut seen = BTreeSet::new();
+    let mut c = Counts {
+        passed: 0,
+        total: 0,
+        failed: 0,
+        skipped: 0,
+    };
+    for row in rows.iter() {
+        let id = row
+            .get("id")
+            .and_then(JsonValueTrait::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or("a result has no id")?;
+        if !seen.insert(String::from(id)) {
+            return Err(format!("requirement id {id:?} is repeated"));
+        }
+        match row.get("status").and_then(JsonValueTrait::as_str) {
+            Some("pass") => c.passed += 1,
+            Some("fail") => c.failed += 1,
+            Some("skip") if not_applicable.iter().any(|n| n == id) => continue,
+            Some("skip") => c.skipped += 1,
+            other => return Err(format!("{id}: unknown status {other:?}")),
+        }
+        c.total += 1;
+    }
+    Ok(c)
+}
+
+// ---------------------------------------------------------------------------------------------
+// pytest
+
+/// `line` without ANSI colour sequences (`ESC [ ... m`).
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `(passed, failed, skipped, errors, other)` of the session's final `=== ... in 9.1s ===` line. `other` is
+/// xfailed + xpassed: they ran, so they are in the total. Deselected cases did not run and are not.
+fn pytest_line(log: &str) -> Option<(u64, u64, u64, u64, u64)> {
+    let mut found = None;
+    for raw in log.lines() {
+        let line = plain(raw);
+        let line = line.trim();
+        if !line.starts_with('=') || !line.ends_with('=') {
+            continue;
+        }
+        let inner = line.trim_matches('=').trim();
+        let Some((counts, time)) = inner.rsplit_once(" in ") else {
+            continue;
+        };
+        if !time.starts_with(|c: char| c.is_ascii_digit()) || !time.contains('s') {
+            continue;
+        }
+        let (mut p, mut f, mut s, mut e, mut x) = (0, 0, 0, 0, 0);
+        let mut ok = true;
+        for part in counts.split(", ") {
+            let Some((n, word)) = part.split_once(' ') else {
+                ok = false;
+                break;
+            };
+            let Ok(n) = n.parse::<u64>() else {
+                ok = false;
+                break;
+            };
+            match word {
+                "passed" => p += n,
+                "failed" => f += n,
+                "skipped" => s += n,
+                "error" | "errors" => e += n,
+                "xfailed" | "xpassed" => x += n,
+                _ => {}
+            }
+        }
+        if ok {
+            found = Some((p, f, s, e, x));
+        }
+    }
+    found
+}
+
+/// The counts of a pytest session: failures and errors are failed, as the judge's own summary says.
+pub fn pytest_counts(log: &str) -> Result<Counts, String> {
+    let (p, f, s, e, x) = pytest_line(log).ok_or("the log has no pytest summary line")?;
+    Ok(Counts {
+        passed: p,
+        total: p + f + s + e + x,
+        failed: f + e,
+        skipped: s,
+    })
+}
+
+/// One leg's pytest log and the judge's exit status.
+pub struct Leg<'a> {
+    pub log: &'a str,
+    pub exit: i32,
+}
+
+/// The two controls of the SDK row. The control holds when the judge passed every one of `expect` cases
+/// against its own mock. The negative control is graded red when the judge failed every case against the
+/// 404 peer (exit 1) and every failure carried the peer's marker (`saw_peer`).
+pub fn pytest_controls(expect: u64, control: &Leg, negative: &Leg, saw_peer: bool) -> Controls {
+    let control_holds = match (control.exit, pytest_line(control.log)) {
+        (0, Some((p, 0, 0, 0, 0))) => p == expect,
+        _ => false,
+    };
+    let negative_red = match (negative.exit, pytest_line(negative.log)) {
+        (1, Some((0, f, 0, 0, 0))) => f == expect && saw_peer,
+        _ => false,
+    };
+    Controls {
+        control: if control_holds { "pass" } else { "fail" },
+        negative_control: if negative_red {
+            "graded-red"
+        } else {
+            "not-red"
+        },
+    }
+}

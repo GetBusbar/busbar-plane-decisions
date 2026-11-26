@@ -33,7 +33,16 @@ P="${P:-$(dirname "$BUSBAR_CHECKOUT")/busbar-release}"
 [ -f "$BUSBAR_BIN" ] && [ -x "$BUSBAR_BIN" ] || die "the busbar binary under test is absent or not executable: $BUSBAR_BIN"
 [ -d "$P" ] || die "the busbar-release checkout is absent: $P"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-tool="${BUSBAR_CONFORMANCE_BIN:-busbar-conformance}"
+# busbar-conformance: the gate installs it in $CARGO_HOME/bin, which a suite's PATH need not carry.
+tool="${BUSBAR_CONFORMANCE_BIN:-}"
+[ -n "$tool" ] || tool="$(command -v busbar-conformance || true)"
+if [ -z "$tool" ]; then
+  for d in "${CARGO_HOME:-}" "${HOME:-}/.cargo"; do
+    if [ -n "$d" ] && [ -x "$d/bin/busbar-conformance" ]; then tool="$d/bin/busbar-conformance"; break; fi
+  done
+fi
+[ -n "$tool" ] || die "busbar-conformance is on neither PATH nor \$CARGO_HOME/bin"
+rm -f -- "$out/report.json"
 
 mkdir -p -- "$out" || die "could not create the evidence directory"
 # Direct runs can reuse this directory. Own it until the verdict has been written.
@@ -73,6 +82,16 @@ rc=0
 "$tool" product suite decisions-jev --policy "$P" --bin "$BUSBAR_BIN" --label "$BUSBAR_LABEL" \
   --out "$out" --plane "$here" --port-base "${CONFORMANCE_PORT_BASE:-18460}" \
   --tools "${BUSBAR_CONFORMANCE_TOOLS:-/opt/busbar-conformance}" 7>&- || rc=$?
+
+# $CONFORMANCE_OUT/report.json (busbar.conformance.report/1) for the gate: jevcompat's own subject results,
+# the product tool's controls (plane-decisions-plugin/examples/conformance_report). When the judge's output
+# cannot be read no report is written and the row is not-run.
+if [ -n "${CONFORMANCE_REPORT_BIN:-}" ]; then
+  "$CONFORMANCE_REPORT_BIN" jev "$out" "$out/decisions-jev" 7>&- || echo "external-jev: no report.json written" >&2
+else
+  (cd "$here" && "${BUSBAR_CARGO:-cargo}" run --locked -q -p busbar-plane-decisions-plugin --example conformance_report -- \
+    jev "$out" "$out/decisions-jev") 7>&- || echo "external-jev: no report.json written" >&2
+fi
 
 # Read the product tool's result, leaving its evidence in the suite directory.
 python3 -I - "$rc" <<'PY'

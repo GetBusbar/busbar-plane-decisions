@@ -189,6 +189,11 @@ leg subject "http://127.0.0.1:$PROXY/v1"
 docker logs "tp-engine-decisions-$DATA" > "$CONFORMANCE_OUT/engine.log" 2>&1 || true
 if grep -rqF "$KEY" "$CONFORMANCE_OUT"/*.log 2> /dev/null; then tp_die "the caller key appears in a log"; fi
 
+# The gate's report: the subject's counts and both controls, from the SDK's own pytest summary lines.
+tp_report pytest "$CONFORMANCE_OUT" openai/openai-python v3.56.0 de5720ee96e6b8da24a4b6116e92bb24adda70fd 20 \
+  "$CONFORMANCE_OUT/control.log" "$control_RC" "$CONFORMANCE_OUT/negative.log" "$negative_RC" "$negative_404" \
+  "$CONFORMANCE_OUT/subject.log"
+
 # Published as run: control 20 of 20, negative 0 of 20, subject passed/failed/total. A red is a NEEDS row for DD-1.
 if [ "$control_RC" -ne 0 ] || [ "$control_P" -ne 20 ] || [ "$control_T" -ne 20 ] \
   || [ "$control_F" -ne 0 ] || [ "$control_S" -ne 0 ] || [ "$control_E" -ne 0 ]; then
