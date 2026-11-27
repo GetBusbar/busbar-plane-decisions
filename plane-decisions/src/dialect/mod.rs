@@ -69,12 +69,6 @@ pub(crate) const HEAD_READ: &[&str] = &[
     "x-goog-*",
 ];
 
-/// The head fields this plane's upstream protocols carry a credential in (D_UPSTREAM_CARRIER): Gemini's
-/// `x-goog-api-key` (`gemini_decisions::KEY_HEADER`; the others present `authorization`, core's own carrier).
-/// Core adds them to its declared carrier set, so a caller's copy is never lent to this plane, labelled or seen
-/// by a hook, even under the `x-goog-*` read prefix above.
-pub(crate) const UPSTREAM_CARRIERS: &[&str] = &[gemini_decisions::KEY_HEADER];
-
 /// The default outbound binding a keyed member of the `dialect` (index) states when it names no
 /// `auth:` (D_PROTOCOL_AUTH): the style word and its settings JSON. Core binds both opaquely.
 pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {

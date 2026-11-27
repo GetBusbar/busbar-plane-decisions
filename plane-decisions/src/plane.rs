@@ -22,7 +22,7 @@ use busbar_plugin_abi::Plane;
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
-use crate::dialect::{HEAD_READ, UPSTREAM_CARRIERS};
+use crate::dialect::HEAD_READ;
 use crate::doc;
 use crate::driven::{self, tail, FarEndReading, RelayedFields, Source, UnreadableUsage};
 use crate::ir::answer::Answer;
@@ -242,9 +242,6 @@ impl Open for Decisions {
         d.item(tag::D_UNIT_SUM, &tokens_sum_item());
         for name in HEAD_READ {
             plane::head_read(d, name);
-        }
-        for name in UPSTREAM_CARRIERS {
-            plane::upstream_carrier(d, name);
         }
     }
 }
