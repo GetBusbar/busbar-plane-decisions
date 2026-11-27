@@ -1112,7 +1112,6 @@ fn project(
         out.put_fact_text(fact::PJ_MEMBER, model)?;
     }
     out.put_fact(fact::PJ_TOTAL_CHARS, facts.chars() as u64)?;
-    out.put_fact(fact::PJ_MESSAGE_COUNT, 1)?;
     out.put_fact(fact::PJ_STREAM, 0)?;
     out.put_fact(fact::PJ_TEXT_COMPLETE, u64::from(text_complete))?;
     out.put(rtag::CONVERSATION, turn)?;
