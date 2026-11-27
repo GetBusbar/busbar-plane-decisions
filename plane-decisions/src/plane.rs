@@ -240,6 +240,9 @@ impl Open for Decisions {
             class_item(d, class, *unit, *expected);
         }
         d.item(tag::D_UNIT_SUM, &tokens_sum_item());
+        // D_REWRITE_KEY (SECURITY, PT2b F13G): a hook's REWRITE is read for its `messages` alone
+        // (`driven::rewrite_document`); core hands this plane no REWRITE carrying any other key.
+        plane::rewrite_key(d, "messages");
         for name in HEAD_READ {
             plane::head_read(d, name);
         }
