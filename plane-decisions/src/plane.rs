@@ -13,7 +13,7 @@ use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
 use busbar_plugin_abi::host::{level, Host};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plane::{
-    self, tag, AttemptRec, Forward, PlaneReq, RefusalRec, Respond, Target, UsageRec,
+    self, tag, AttemptRec, Forward, PlaneReq, RefusalRec, Respond, Target,
 };
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{tag as rtag, Out, Records, Reply, U32Rec, Writer};
@@ -28,6 +28,7 @@ use crate::driven::{self, tail, FarEndReading, RelayedFields, Source, Unreadable
 use crate::ir::answer::Answer;
 use crate::ir::request::{self, At, ModelRead};
 use crate::ir::{classify, decision};
+use crate::ledger;
 use crate::listing;
 use crate::ops;
 use crate::settings;
@@ -236,10 +237,20 @@ impl Open for Decisions {
                 n.put_text(ML_WORD, word)
             });
         }
-        for (class, unit, expected) in tail::BILLABLE_CLASSES {
-            class_item(d, class, *unit, *expected);
+        // The things it counts (generic D_LEDGER, SDK rc.2), every one PRICE-REQUIRED (flags 0, fail closed: a
+        // lane whose rate card leaves one unpriced is refused at config apply): the classes, then the micro-unit
+        // things a fractional count is stated in.
+        let micros = tail::BILLABLE_CLASSES
+            .iter()
+            .filter_map(|(_, micros)| *micros);
+        for thing in tail::BILLABLE_CLASSES
+            .iter()
+            .map(|(class, _)| *class)
+            .chain(micros)
+        {
+            d.item(ledger::D_LEDGER, &ledger::decl_body(thing, 0));
         }
-        d.item(tag::D_UNIT_SUM, &tokens_sum_item());
+        d.item(ledger::D_LEDGER_SUM, &tokens_sum_item());
         // D_REWRITE_KEY (SECURITY, PT2b F13G): a hook's REWRITE is read for its `messages` alone
         // (`driven::rewrite_document`); core hands this plane no REWRITE carrying any other key.
         plane::rewrite_key(d, "messages");
@@ -329,30 +340,45 @@ fn envelope_body(id: u32) -> [u8; 8] {
     body
 }
 
-/// One D_USAGE_CLASS item:`UsageClassRec` (unit, flags, expected units) then the class text.
-fn class_item(d: &mut Describe<'_>, class: &str, unit: u32, expected: f64) {
-    d.item_parts(
-        tag::D_USAGE_CLASS,
-        &[&class_record(unit, expected), class.as_bytes()],
-    );
-}
-
-/// The body of the `D_UNIT_SUM` item: [`tail::TOKENS_SUM`] over exactly [`tail::TOKEN_CLASSES`].
+/// The body of the `D_LEDGER_SUM` item: [`tail::TOKENS_SUM`] over exactly [`tail::TOKEN_CLASSES`], in the old
+/// D_UNIT_SUM grammar (the engine's `unit_sum` writer until the re-pin names its ledger successor).
 fn tokens_sum_item() -> Vec<u8> {
     busbar_plugin_abi::unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
         .expect("each text fits one length byte")
 }
 
-/// A D_USAGE_CLASS item's `UsageClassRec`: the unit, the flags and the expected units. INTERFACE-MOVE row 10:
-/// flags 0, every class PRICE-REQUIRED (fail closed: a lane whose rate card leaves one unpriced is refused at
-/// config apply); this plane states no UC_PRICE_OPTIONAL class.
-fn class_record(unit: u32, expected: f64) -> [u8; 16] {
-    const FLAGS: u32 = 0;
-    let mut record = [0u8; 16];
-    record[..4].copy_from_slice(&unit.to_le_bytes());
-    record[4..8].copy_from_slice(&FLAGS.to_le_bytes());
-    record[8..].copy_from_slice(&expected.to_le_bytes());
-    record
+/// The answer's ledger (SDK rc.2, additive per answer; the far end's answer is read and stated once per
+/// request, so each row is the whole count). A whole count is one LEDGER row under its class, a fractional one
+/// one row in micro-units under the class's micros thing; an absent count states no row and is a gap. A gap
+/// (`unread`, or an absent count) states ONE LEDGER_UNREAD: LU_TRUNCATED on a cut answer, LU_UNREADABLE
+/// otherwise.
+fn state_counts(
+    out: &mut impl Writer,
+    counts: crate::reading::Counts,
+    mut unread: bool,
+    cut: bool,
+) -> Result<(), Fail> {
+    for units in counts.into_iter().flatten() {
+        let (class, micros) = tail::BILLABLE_CLASSES[units.class as usize];
+        let thing = match (units.source, micros) {
+            (Source::Reported, _) => class,
+            (Source::ReportedMicros, Some(micros)) => micros,
+            (Source::ReportedMicros, None) | (Source::Absent, _) => {
+                unread = true;
+                continue;
+            }
+        };
+        ledger::put(out, thing, units.amount)?;
+    }
+    if unread {
+        let reason = if cut {
+            ledger::LU_TRUNCATED
+        } else {
+            ledger::LU_UNREADABLE
+        };
+        ledger::put_unread(out, reason)?;
+    }
+    Ok(())
 }
 
 impl Plane for Decisions {
@@ -458,17 +484,6 @@ impl Plane for Decisions {
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
         if let Some(model) = model {
             out.put_fact_text(plane::W_MEMBER, model)?;
-        }
-        // A dialect that keeps the preselection estimates states them; one that does not (the
-        // Gemini ingress) overrides the declared decision/request defaults to zero. EXPECT's source
-        // is reserved and 0 (INTERFACE-MOVE row 20).
-        for class in [tail::CLASS_DECISION, tail::CLASS_REQUEST] {
-            let estimate = UsageRec {
-                amount: u64::from(rules.estimates),
-                scale: 0,
-                source: 0,
-            };
-            out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
         if projected {
             project(out, model, &facts, !has_attachments, &session.encoded)?;
@@ -809,7 +824,7 @@ impl Decisions {
     fn finish(&self, h: &Host, s: &mut Session, cut: bool, out: &mut Out<'_>) -> Result<(), Fail> {
         let mut unreadable = None;
         // INTERFACE-MOVE d1: a cut answer states the counts it read whole and the count the cut hid as
-        // USAGE_UNREAD (UR_TRUNCATED), never a silent zero; a cut non-success states none.
+        // LEDGER_UNREAD (LU_TRUNCATED), never a silent zero; a cut non-success states none.
         let mut hid = false;
         let counts = if cut {
             unreadable = s
@@ -858,37 +873,9 @@ impl Decisions {
             out.put(tag::END, &[])?;
         }
         // INTERFACE-MOVE rows 11 and 20: a count the plane could not read is never billed as a floor. Its row
-        // is dropped and the answer states USAGE_UNREAD (UR_UNREADABLE) once; the rows it read stand.
-        // A count that is present but refused, or absent where the dialect requires it, is the same gap
-        // (`unreadable`): usage the plane cannot read is stated unread whatever else of it was read.
-        // A cut answer's gap is UR_TRUNCATED, any other UR_UNREADABLE: one record per answer, never two.
-        let mut unread = unreadable.is_some() || hid;
-        for units in counts.into_iter().flatten() {
-            let (class, ..) = tail::BILLABLE_CLASSES[units.class as usize];
-            let (amount, scale) = match units.source {
-                Source::Reported => (units.amount, 0),
-                Source::ReportedMicros => (units.amount, 6),
-                Source::Absent => {
-                    unread = true;
-                    continue;
-                }
-            };
-            let source = plane::SRC_REPORTED;
-            let usage = UsageRec {
-                amount,
-                scale,
-                source,
-            };
-            out.put_pod_tail(tag::USAGE, &usage, class.as_bytes())?;
-        }
-        if unread {
-            let reason = if cut {
-                plane::UR_TRUNCATED
-            } else {
-                plane::UR_UNREADABLE
-            };
-            out.put(tag::USAGE_UNREAD, &[reason])?;
-        }
+        // is dropped and the answer states LEDGER_UNREAD once; the rows it read stand. A count that is present but
+        // refused, or absent where the dialect requires it, is the same gap (`unreadable`).
+        state_counts(out, counts, unreadable.is_some() || hid, cut)?;
         if let Some((pointer, refused)) = unreadable {
             self.unreadable_count(h, s, pointer, refused, out)?;
         }
@@ -896,7 +883,7 @@ impl Decisions {
     }
 
     /// A present unreadable count: warned once per instance and member, and the audit row that says the
-    /// count was refused (never replaced by a floor) or absent (stated USAGE_UNREAD, never floored).
+    /// count was refused (never replaced by a floor) or absent (stated LEDGER_UNREAD, never floored).
     fn unreadable_count(
         &self,
         h: &Host,
@@ -1235,6 +1222,82 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("judged members");
         assert_eq!(members, ["input_tokens", "output_tokens"]);
+    }
+
+    /// The answer's ledger: a whole count is one LEDGER row under its class, a fractional one is its micro-units
+    /// under the class's micros thing, a zero states no row, and a gap states ONE LEDGER_UNREAD (LU_TRUNCATED on
+    /// a cut answer, else LU_UNREADABLE). No retired USAGE or USAGE_UNREAD is stated.
+    #[test]
+    fn the_counts_are_stated_as_ledger_rows_and_one_unread_mark() {
+        use crate::reading::Units;
+        let units = |class: u32, source: Source, amount: u64| Units {
+            class,
+            source,
+            amount,
+        };
+        let stated = |out: &Reply| {
+            let recs: Vec<_> = Records::new(out.as_bytes())
+                .map(|r| r.expect("framed"))
+                .collect();
+            assert!(!recs.iter().any(|r| r.tag == 0x0118 || r.tag == 0x0202));
+            let rows: Vec<(String, u64)> = recs
+                .iter()
+                .filter(|r| r.tag == ledger::LEDGER)
+                .map(|r| {
+                    let (thing, count) = ledger::row(r.body).expect("a LEDGER row");
+                    (thing.to_owned(), count)
+                })
+                .collect();
+            let marks: Vec<u8> = recs
+                .iter()
+                .filter(|r| r.tag == ledger::LEDGER_UNREAD)
+                .map(|r| r.body[0])
+                .collect();
+            (rows, marks)
+        };
+        let counts = [
+            Some(units(
+                tail::CLASS_DECISION_INDEX,
+                Source::ReportedMicros,
+                2_500_000,
+            )),
+            Some(units(tail::CLASS_FEE_INDEX, Source::Reported, 1)),
+            Some(units(tail::CLASS_INPUT_TOKENS_INDEX, Source::Reported, 31)),
+            Some(units(tail::CLASS_OUTPUT_TOKENS_INDEX, Source::Reported, 0)),
+        ];
+        let mut out = Reply::new();
+        state_counts(&mut out, counts, false, false).expect("room");
+        assert_eq!(
+            stated(&out),
+            (
+                vec![
+                    ("decision_micros".to_owned(), 2_500_000),
+                    ("request".to_owned(), 1),
+                    ("input_tokens".to_owned(), 31),
+                ],
+                vec![]
+            )
+        );
+
+        let absent = [
+            Some(units(tail::CLASS_DECISION_INDEX, Source::Absent, 0)),
+            Some(units(tail::CLASS_FEE_INDEX, Source::Reported, 1)),
+            None,
+            None,
+        ];
+        let mut out = Reply::new();
+        state_counts(&mut out, absent, false, false).expect("room");
+        assert_eq!(
+            stated(&out),
+            (vec![("request".to_owned(), 1)], vec![ledger::LU_UNREADABLE])
+        );
+        let mut out = Reply::new();
+        state_counts(&mut out, absent, true, true).expect("room");
+        assert_eq!(
+            stated(&out),
+            (vec![("request".to_owned(), 1)], vec![ledger::LU_TRUNCATED]),
+            "one mark per answer, never two"
+        );
     }
 
     #[test]

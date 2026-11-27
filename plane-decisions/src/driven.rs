@@ -18,22 +18,15 @@ pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 
 /// The plane's static facts, as data.
 pub mod tail {
-    /// The billable classes, in index order, each with its unit (`UNIT_*`) and the amount one
-    /// request is expected to use when none is stated (`NaN`: none): the decision count, the
-    /// request fee (a count of 0 or 1), and the far end's input and output tokens.
-    pub const BILLABLE_CLASSES: &[(&str, u32, f64)] = &[
-        (CLASS_DECISION, busbar_plugin_abi::plane::UNIT_COUNT, 1.0),
-        (CLASS_REQUEST, busbar_plugin_abi::plane::UNIT_COUNT, 1.0),
-        (
-            CLASS_INPUT_TOKENS,
-            busbar_plugin_abi::plane::UNIT_COUNT,
-            f64::NAN,
-        ),
-        (
-            CLASS_OUTPUT_TOKENS,
-            busbar_plugin_abi::plane::UNIT_COUNT,
-            f64::NAN,
-        ),
+    /// The billable classes (generic ledger things, SDK rc.2), in index order, each with the thing a
+    /// fractional count of it is stated in, in micro-units (the ledger record carries no scale): the
+    /// decision count, the request fee (a count of 0 or 1, never fractional), and the far end's input and
+    /// output tokens. The plane states no expectation; core takes one from the operator's config.
+    pub const BILLABLE_CLASSES: &[(&str, Option<&str>)] = &[
+        (CLASS_DECISION, Some("decision_micros")),
+        (CLASS_REQUEST, None),
+        (CLASS_INPUT_TOKENS, Some("input_tokens_micros")),
+        (CLASS_OUTPUT_TOKENS, Some("output_tokens_micros")),
     ];
 
     /// The class a success's decision count is billed in: the hosted provider's `/usage/units`, the
@@ -67,7 +60,7 @@ pub mod tail {
     /// of the one unit sum this plane declares.
     pub const TOKEN_CLASSES: [&str; 2] = [CLASS_INPUT_TOKENS, CLASS_OUTPUT_TOKENS];
 
-    /// The one unit sum this plane declares (D_UNIT_SUM): the count of its two token classes
+    /// The one ledger sum this plane declares (D_LEDGER_SUM): the count of its two token classes
     /// together, a unit in the same list as the classes, priced, limited and budgeted under this
     /// name. `decision` and `request` are units already, as classes.
     pub const TOKENS_SUM: &str = "tokens";
