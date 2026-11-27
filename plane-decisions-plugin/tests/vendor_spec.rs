@@ -319,9 +319,9 @@ struct Answered {
     status: Option<u16>,
     headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
-    /// `(class, amount, scale, source)`.
-    usage: Vec<(String, u64, u32, u32)>,
-    /// The USAGE_UNREAD reasons stated (INTERFACE-MOVE rows 11 and 20).
+    /// The LEDGER rows, as `(class, amount, scale)` ([`units`]).
+    usage: Vec<(String, u64, u32)>,
+    /// The LEDGER_UNREAD reasons stated (INTERFACE-MOVE rows 11 and 20).
     unread: Vec<u8>,
 }
 
@@ -331,13 +331,8 @@ impl Answered {
             PlaneOut::Respond { status } => self.status = Some(status),
             PlaneOut::Header(name, value) => self.headers.push((name.to_owned(), value.to_vec())),
             PlaneOut::Body(piece) => self.body.extend_from_slice(piece),
-            PlaneOut::Usage {
-                class,
-                amount,
-                scale,
-                source,
-            } => self.usage.push((class.to_owned(), amount, scale, source)),
-            PlaneOut::UsageUnread { reason } => self.unread.push(reason),
+            PlaneOut::Ledger { thing, count } => self.usage.push(units(thing, count)),
+            PlaneOut::LedgerUnread { reason } => self.unread.push(reason),
             _ => {}
         }
     }
@@ -675,25 +670,15 @@ fn vendor_spec_jev_answers_relay_whole_and_bill_their_usage() {
             assert_eq!(
                 answered.usage,
                 [
-                    (
-                        "input_tokens".to_owned(),
-                        tokens("input_tokens"),
-                        0,
-                        p::SRC_REPORTED
-                    ),
-                    (
-                        "output_tokens".to_owned(),
-                        tokens("output_tokens"),
-                        0,
-                        p::SRC_REPORTED
-                    ),
-                    ("request".to_owned(), 1, 0, p::SRC_REPORTED),
+                    ("input_tokens".to_owned(), tokens("input_tokens"), 0),
+                    ("output_tokens".to_owned(), tokens("output_tokens"), 0),
+                    ("request".to_owned(), 1, 0),
                 ],
                 "{name}"
             );
             assert_eq!(
                 answered.unread,
-                [p::UR_UNREADABLE],
+                [busbar_plugin_abi::records::ledger::LU_UNREADABLE],
                 "{name}: the absent decision count is stated unread, once"
             );
         }
@@ -715,8 +700,8 @@ fn jev_fractional_decisions_emit_their_decimal_scale() {
     assert_eq!(
         answered.usage,
         [
-            ("decision".to_owned(), 2_500_000, 6, p::SRC_REPORTED),
-            ("request".to_owned(), 1, 0, p::SRC_REPORTED),
+            ("decision".to_owned(), 2_500_000, 6),
+            ("request".to_owned(), 1, 0),
         ]
     );
     assert!(answered.unread.is_empty(), "a reported count is read");
@@ -1006,24 +991,14 @@ fn vendor_spec_jev_multipart_request_reaches_the_far_end_byte_for_byte() {
     assert_eq!(
         answered.usage,
         [
-            (
-                "input_tokens".to_owned(),
-                tokens("input_tokens"),
-                0,
-                p::SRC_REPORTED
-            ),
-            (
-                "output_tokens".to_owned(),
-                tokens("output_tokens"),
-                0,
-                p::SRC_REPORTED
-            ),
-            ("request".to_owned(), 1, 0, p::SRC_REPORTED),
+            ("input_tokens".to_owned(), tokens("input_tokens"), 0),
+            ("output_tokens".to_owned(), tokens("output_tokens"), 0),
+            ("request".to_owned(), 1, 0),
         ]
     );
     assert_eq!(
         answered.unread,
-        [p::UR_UNREADABLE],
+        [busbar_plugin_abi::records::ledger::LU_UNREADABLE],
         "no decision count: stated unread, never floored"
     );
 }
@@ -1265,8 +1240,8 @@ fn vendor_spec_nanojev_answer_bills_the_states_it_evaluated() {
         assert_eq!(
             answered.usage,
             [
-                ("decision".to_owned(), ids.len() as u64, 0, p::SRC_REPORTED),
-                ("request".to_owned(), 1, 0, p::SRC_REPORTED),
+                ("decision".to_owned(), ids.len() as u64, 0),
+                ("request".to_owned(), 1, 0),
             ]
         );
     }
@@ -1975,18 +1950,8 @@ fn vendor_spec_gemini_published_answers_relay_and_bill_the_stated_usage() {
                     assert_eq!(
                         answered.usage,
                         [
-                            (
-                                "input_tokens".to_owned(),
-                                tokens("total_input_tokens"),
-                                0,
-                                p::SRC_REPORTED
-                            ),
-                            (
-                                "output_tokens".to_owned(),
-                                tokens("total_output_tokens"),
-                                0,
-                                p::SRC_REPORTED
-                            ),
+                            ("input_tokens".to_owned(), tokens("total_input_tokens"), 0),
+                            ("output_tokens".to_owned(), tokens("total_output_tokens"), 0),
                         ]
                     );
                     assert_eq!(
@@ -2286,11 +2251,13 @@ fn openai_member<'a>(model: &'a str, base: &'a str) -> TargetIn<'a> {
 }
 
 /// The input and output tokens a unit bills, as reported, and nothing else.
-fn openai_tokens(input: u64, output: u64) -> Vec<(String, u64, u32, u32)> {
-    vec![
-        ("input_tokens".to_owned(), input, 0, p::SRC_REPORTED),
-        ("output_tokens".to_owned(), output, 0, p::SRC_REPORTED),
-    ]
+fn openai_tokens(input: u64, output: u64) -> Vec<(String, u64, u32)> {
+    // A zero count states no LEDGER row.
+    [("input_tokens", input), ("output_tokens", output)]
+        .into_iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(class, n)| (class.to_owned(), n, 0))
+        .collect()
 }
 
 /// What one unit on OpenAI's wire came to: what the far end was sent, what the caller was answered,
@@ -2642,7 +2609,8 @@ fn vendor_spec_openai_an_unreadable_input_count_bills_nothing_and_is_audited() {
     assert!(text(OPENAI_REFERENCE)
         .contains("`format: int64`, `minimum: -2147483648`, `maximum: 2147483647`"));
     let pointer = "/usage/input_tokens";
-    let output_only = vec![("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED)];
+    // The output count read is zero: a zero states no LEDGER row, so nothing is billed.
+    let output_only: Vec<(String, u64, u32)> = Vec::new();
     for value in ["-1", "42.5", "null", "\"42\""] {
         let answer = openai_answer_with(
             r#""input_tokens": 42,"#,
@@ -2665,7 +2633,7 @@ fn vendor_spec_openai_an_unreadable_input_count_bills_nothing_and_is_audited() {
             );
             assert_eq!(
                 unit.answered.unread,
-                [p::UR_UNREADABLE],
+                [busbar_plugin_abi::records::ledger::LU_UNREADABLE],
                 "{value}: usage the plane cannot read is one USAGE_UNREAD, stated once"
             );
             assert_eq!(
@@ -2693,7 +2661,7 @@ fn vendor_spec_openai_an_unreadable_input_count_bills_nothing_and_is_audited() {
     );
     assert_eq!(
         units[0].answered.unread,
-        [p::UR_UNREADABLE],
+        [busbar_plugin_abi::records::ledger::LU_UNREADABLE],
         "an absent count is a gap: stated USAGE_UNREAD, never inferred"
     );
     assert!(units[0].audits.is_empty(), "nothing present was refused");
@@ -2803,13 +2771,10 @@ fn vendor_spec_openai_cut_audits_a_completed_invalid_measurement() {
             "/usage/input_tokens".to_owned()
         )]
     );
-    assert_eq!(
-        unit.answered.usage,
-        [("output_tokens".to_owned(), 3, 0, p::SRC_REPORTED)]
-    );
+    assert_eq!(unit.answered.usage, [("output_tokens".to_owned(), 3, 0)]);
     assert_eq!(
         unit.answered.unread,
-        [p::UR_TRUNCATED],
+        [busbar_plugin_abi::records::ledger::LU_TRUNCATED],
         "a cut answer's refused count is stated truncated, once, never also unreadable"
     );
 }
@@ -2869,17 +2834,18 @@ fn cut_unit(
 /// that read its billed counts whole, or a cut non-success, states none. A cut answer bills no fee.
 #[test]
 fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
-    type Billed = Vec<(String, u64, u32, u32)>;
+    type Billed = Vec<(String, u64, u32)>;
     let (_, question) = request_examples(&spec()).swap_remove(0);
     let jev = target("jev", "jev-latest");
     let openai = openai_member(OPENAI_MODEL, "");
     let tokens = |input: Option<u64>, output: Option<u64>| {
         let mut usage = Vec::new();
-        if let Some(input) = input {
-            usage.push(("input_tokens".to_owned(), input, 0, p::SRC_REPORTED));
+        // A zero count states no LEDGER row.
+        if let Some(input) = input.filter(|n| *n != 0) {
+            usage.push(("input_tokens".to_owned(), input, 0));
         }
-        if let Some(output) = output {
-            usage.push(("output_tokens".to_owned(), output, 0, p::SRC_REPORTED));
+        if let Some(output) = output.filter(|n| *n != 0) {
+            usage.push(("output_tokens".to_owned(), output, 0));
         }
         usage
     };
@@ -2889,22 +2855,22 @@ fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
             200,
             br#"{"usage":{"input_tokens":4,"output_tokens":2,"uni"#,
             tokens(Some(4), Some(2)),
-            &[p::UR_TRUNCATED],
+            &[busbar_plugin_abi::records::ledger::LU_TRUNCATED],
         ),
         (
             "legacy success cut inside its decision count",
             200,
             br#"{"usage":{"input_tokens":4,"units":3"#,
             tokens(Some(4), None),
-            &[p::UR_TRUNCATED],
+            &[busbar_plugin_abi::records::ledger::LU_TRUNCATED],
         ),
         (
             "legacy success cut after its decision count",
             200,
             br#"{"usage":{"units":3,"input_tokens":4,"#,
             vec![
-                ("decision".to_owned(), 3, 0, p::SRC_REPORTED),
-                ("input_tokens".to_owned(), 4, 0, p::SRC_REPORTED),
+                ("decision".to_owned(), 3, 0),
+                ("input_tokens".to_owned(), 4, 0),
             ],
             &[],
         ),
@@ -2912,8 +2878,8 @@ fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
             "legacy success cut inside a token count after its decision count",
             200,
             br#"{"usage":{"units":3,"input_tokens":4"#,
-            vec![("decision".to_owned(), 3, 0, p::SRC_REPORTED)],
-            &[p::UR_TRUNCATED],
+            vec![("decision".to_owned(), 3, 0)],
+            &[busbar_plugin_abi::records::ledger::LU_TRUNCATED],
         ),
         (
             "legacy failure cut",
@@ -2934,7 +2900,7 @@ fn vendor_spec_a_cut_answer_states_the_count_it_hid_as_truncated() {
             200,
             br#"{"usage":{"input_tokens":5,"outp"#,
             tokens(Some(5), None),
-            &[p::UR_TRUNCATED],
+            &[busbar_plugin_abi::records::ledger::LU_TRUNCATED],
         ),
         (
             "native success cut after its billed tokens",
@@ -3272,5 +3238,14 @@ fn vendor_spec_jev_models_listing_is_the_published_model_metadata_list() {
                 String::from_utf8_lossy(&answered.body)
             );
         }
+    }
+}
+
+/// One LEDGER row read back in the plane's units: (class, amount, scale). A `<class>_micros` thing is the
+/// class's fractional count in micro-units (scale 6); any other thing is a whole count (scale 0).
+fn units(thing: &str, count: u64) -> (String, u64, u32) {
+    match thing.strip_suffix("_micros") {
+        Some(class) => (class.to_owned(), count, 6),
+        None => (thing.to_owned(), count, 0),
     }
 }

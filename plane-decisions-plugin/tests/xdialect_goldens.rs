@@ -212,12 +212,7 @@ fn take(down: &mut Vec<String>, out: PlaneOut<'_>) {
             }
             _ => down.push(format!("down\tbody\t{}", field(piece))),
         },
-        PlaneOut::Usage {
-            class,
-            amount,
-            scale,
-            source,
-        } => down.push(format!("down\tusage\t{class}\t{amount}\t{scale}\t{source}")),
+        PlaneOut::Ledger { thing, count } => down.push(format!("down\tledger\t{thing}\t{count}")),
         PlaneOut::Audit {
             verdict,
             action,

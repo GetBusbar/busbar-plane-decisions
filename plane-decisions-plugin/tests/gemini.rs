@@ -46,23 +46,8 @@ const ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confiden
 fn gemini_native_exchange_is_bounded_and_settles_only_reported_tokens() {
     let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
     let port = host.open_plane("gemini-fixture", b"{}").unwrap();
-    let mut estimates = Vec::new();
-    let mut session = port
-        .request(&request(), INPUT, &mut |out| {
-            if let PlaneOut::Expect {
-                class,
-                amount,
-                scale,
-            } = out
-            {
-                estimates.push((class.to_owned(), amount, scale));
-            }
-        })
-        .unwrap();
-    assert_eq!(
-        estimates,
-        [("decision".to_owned(), 0, 0), ("request".to_owned(), 0, 0)]
-    );
+    // SDK rc.2: the plane states no expectation (core takes it from the operator's `expected_units`).
+    let mut session = port.request(&request(), INPUT, &mut |_| {}).unwrap();
     let (mut method, mut path, mut body, mut headers) =
         (String::new(), String::new(), Vec::new(), Vec::new());
     port.upstream(&mut session, &target(), &mut |out| match out {
@@ -113,12 +98,7 @@ fn gemini_native_exchange_is_bounded_and_settles_only_reported_tokens() {
         &mut |out| match out {
             PlaneOut::Respond { status: value } => status = Some(value),
             PlaneOut::Body(value) => result.extend_from_slice(value),
-            PlaneOut::Usage {
-                class,
-                amount,
-                scale,
-                source,
-            } => usage.push((class.to_owned(), amount, scale, source)),
+            PlaneOut::Ledger { thing, count } => usage.push(units(thing, count)),
             PlaneOut::End => ended = true,
             _ => {}
         },
@@ -127,13 +107,7 @@ fn gemini_native_exchange_is_bounded_and_settles_only_reported_tokens() {
     assert_eq!(status, Some(200));
     assert!(ended);
     assert_eq!(result, br#"{"model":"gemini-decision-1","answers":[{"type":"predicate","probability":0.8}],"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
-    assert_eq!(
-        usage,
-        [
-            ("input_tokens".to_owned(), 31, 0, p::SRC_REPORTED),
-            ("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED)
-        ]
-    );
+    assert_eq!(usage, [("input_tokens".to_owned(), 31, 0)]);
     port.end(session, &mut |_| panic!("end cannot charge twice"))
         .unwrap();
 }
@@ -142,10 +116,7 @@ fn gemini_native_exchange_is_bounded_and_settles_only_reported_tokens() {
 fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice() {
     let host = Harness::admit(&busbar_plane_decisions::PLUGIN, FakeNeeds::new()).unwrap();
     let port = host.open_plane("gemini-errors", b"{}").unwrap();
-    let reported = [
-        ("input_tokens".to_owned(), 31, 0, p::SRC_REPORTED),
-        ("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED),
-    ];
+    let reported = [("input_tokens".to_owned(), 31, 0)];
     let method_error = br#"{"error":{"message":"Method Not Allowed"}}"#.as_slice();
     let cases = [
         (
@@ -176,14 +147,8 @@ fn malformed_answer_still_bills_reported_input_and_valid_errors_preserve_advice(
     for (upstream_status, upstream_body, expected, expected_usage) in cases {
         let mut usage = Vec::new();
         let mut collect_usage = |out: PlaneOut<'_>| {
-            if let PlaneOut::Usage {
-                class,
-                amount,
-                scale,
-                source,
-            } = out
-            {
-                usage.push((class.to_owned(), amount, scale, source));
+            if let PlaneOut::Ledger { thing, count } = out {
+                usage.push(units(thing, count));
             }
         };
         let mut session = port.request(&request(), INPUT, &mut collect_usage).unwrap();
@@ -498,7 +463,7 @@ fn exhaustion_preserves_core_refusal_after_any_prepared_attempt() {
             &mut |out| match out {
                 PlaneOut::Respond { status: value } => status = Some(value),
                 PlaneOut::Body(value) => body.extend_from_slice(value),
-                PlaneOut::Usage { .. } => panic!("{case}: exhaustion billed usage"),
+                PlaneOut::Ledger { .. } => panic!("{case}: exhaustion billed usage"),
                 _ => {}
             },
         )
@@ -559,26 +524,14 @@ fn cut_attempt_usage_is_emitted_before_the_next_attempt_resets_buffers() {
             if attempt == 1 { p::P_ERROR } else { p::P_END },
             &[],
             &mut |out| {
-                if let PlaneOut::Usage {
-                    class,
-                    amount,
-                    scale,
-                    source,
-                } = out
-                {
-                    usage.push((class.to_owned(), amount, scale, source));
+                if let PlaneOut::Ledger { thing, count } = out {
+                    usage.push(units(thing, count));
                 }
             },
         )
         .unwrap();
         let input = if attempt == 1 { 17 } else { 31 };
-        assert_eq!(
-            usage,
-            [
-                ("input_tokens".to_owned(), input, 0, p::SRC_REPORTED),
-                ("output_tokens".to_owned(), 0, 0, p::SRC_REPORTED),
-            ]
-        );
+        assert_eq!(usage, [("input_tokens".to_owned(), input, 0),]);
     }
     port.end(session, &mut |_| panic!("no third debit"))
         .unwrap();
@@ -656,4 +609,13 @@ fn an_openai_caller_reads_a_gemini_error_as_an_openai_error_object() {
         Some("invalid_request_error")
     );
     assert_eq!(error["error"]["message"].as_str(), Some(words));
+}
+
+/// One LEDGER row read back in the plane's units: (class, amount, scale). A `<class>_micros` thing is the
+/// class's fractional count in micro-units (scale 6); any other thing is a whole count (scale 0).
+fn units(thing: &str, count: u64) -> (String, u64, u32) {
+    match thing.strip_suffix("_micros") {
+        Some(class) => (class.to_owned(), count, 6),
+        None => (thing.to_owned(), count, 0),
+    }
 }

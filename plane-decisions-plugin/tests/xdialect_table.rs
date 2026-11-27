@@ -1073,7 +1073,7 @@ fn the_plane_declines_exactly_the_refused_rows() {
                     &mut |out| match out {
                         PlaneOut::Respond { status: s } => status = Some(s),
                         PlaneOut::Body(bytes) => answer.extend_from_slice(bytes),
-                        PlaneOut::Usage { .. } => billed = true,
+                        PlaneOut::Ledger { .. } => billed = true,
                         _ => {}
                     },
                 ) {
@@ -1100,7 +1100,7 @@ fn the_plane_declines_exactly_the_refused_rows() {
         let mut billed = false;
         let mut session = match port.request(&request, &body, &mut |out| match out {
             PlaneOut::Respond { .. } => answered = true,
-            PlaneOut::Usage { .. } => billed = true,
+            PlaneOut::Ledger { .. } => billed = true,
             _ => {}
         }) {
             Ok(session) => session,
@@ -1149,7 +1149,7 @@ fn the_plane_declines_exactly_the_refused_rows() {
             | PlaneOut::UpCut
             | PlaneOut::UpNew { .. }
             | PlaneOut::ExMsg { .. } => outbound += 1,
-            PlaneOut::Usage { .. } => billed = true,
+            PlaneOut::Ledger { .. } => billed = true,
             _ => {}
         }) {
             faults.push(format!(
@@ -1187,7 +1187,7 @@ fn the_plane_declines_exactly_the_refused_rows() {
                 &mut |out| match out {
                     PlaneOut::Respond { status: s } => status = Some(s),
                     PlaneOut::Body(bytes) => answer.extend_from_slice(bytes),
-                    PlaneOut::Usage { .. } => billed = true,
+                    PlaneOut::Ledger { .. } => billed = true,
                     _ => {}
                 },
             ) {
@@ -1201,7 +1201,7 @@ fn the_plane_declines_exactly_the_refused_rows() {
             ));
         }
         if let Err(error) = port.end(session, &mut |out| {
-            billed |= matches!(out, PlaneOut::Usage { .. });
+            billed |= matches!(out, PlaneOut::Ledger { .. });
         }) {
             faults.push(format!(
                 "cells.tsv:{} ({}): ending the request failed: {error:?}",
