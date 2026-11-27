@@ -248,9 +248,9 @@ impl Open for Decisions {
             .map(|(class, _)| *class)
             .chain(micros)
         {
-            d.item(ledger::D_LEDGER, &ledger::decl_body(thing, 0));
+            d.ledger(thing, 0);
         }
-        d.item(ledger::D_LEDGER_SUM, &tokens_sum_item());
+        d.ledger_sum(tail::TOKENS_SUM, &tail::TOKEN_CLASSES);
         // D_REWRITE_KEY (SECURITY, PT2b F13G): a hook's REWRITE is read for its `messages` alone
         // (`driven::rewrite_document`); core hands this plane no REWRITE carrying any other key.
         plane::rewrite_key(d, "messages");
@@ -338,13 +338,6 @@ fn envelope_body(id: u32) -> [u8; 8] {
     let mut body = [0u8; 8];
     body[..4].copy_from_slice(&id.to_le_bytes());
     body
-}
-
-/// The body of the `D_LEDGER_SUM` item: [`tail::TOKENS_SUM`] over exactly [`tail::TOKEN_CLASSES`], in the old
-/// D_UNIT_SUM grammar (the engine's `unit_sum` writer until the re-pin names its ledger successor).
-fn tokens_sum_item() -> Vec<u8> {
-    busbar_plugin_abi::unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
-        .expect("each text fits one length byte")
 }
 
 /// The answer's ledger (SDK rc.2, additive per answer; the far end's answer is read and stated once per
