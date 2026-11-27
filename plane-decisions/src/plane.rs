@@ -1159,44 +1159,82 @@ mod tests {
         assert_eq!(&body[16..], b"/api/evaluate");
     }
 
+    /// THE PLANE'S LEDGER (SDK rc.2, money out of the plane ABI): the plane declares the things it counts as
+    /// generic `D_LEDGER` items, each once and price-required (flags 0): `decision`, `request` and the two
+    /// token things, then the micro-unit things a fractional report is stated in (the generic record carries no
+    /// scale). It declares ONE `D_LEDGER_SUM`, `tokens` over exactly the two token things, in the old D_UNIT_SUM
+    /// body grammar. No retired plane class item (D_USAGE_CLASS 0x0183, D_UNIT_SUM 0x01C8) is described.
     #[test]
-    fn a_class_is_its_unit_its_default_and_its_text() {
-        let mut body = class_record(plane::UNIT_COUNT, 1.0).to_vec();
-        body.extend_from_slice(b"decision");
-        assert_eq!(word(&body, 0), plane::UNIT_COUNT);
-        assert_eq!(f64::from_le_bytes(body[8..16].try_into().unwrap()), 1.0);
-        assert_eq!(&body[16..], b"decision");
-        let tokens = class_record(plane::UNIT_COUNT, f64::NAN);
-        assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
-    }
+    fn the_plane_describes_its_ledger_things_and_the_tokens_sum() {
+        use busbar_plugin_abi::host::HostFns;
+        use busbar_plugin_abi::plugin::__rt::{host::OutLease, image::Admitted};
+        use busbar_plugin_abi::types::Status;
 
-    /// THE PLANE DECLARES ONE UNIT SUM (D_UNIT_SUM 0x01C8): `tokens` over exactly its token classes
-    /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
-    /// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
-    #[test]
-    fn the_tokens_sum_is_the_token_classes() {
-        use busbar_plugin_abi::unit_sum;
-        assert_eq!(tag::D_UNIT_SUM, 0x01C8);
-        let declared = |class: &str| tail::BILLABLE_CLASSES.iter().any(|(c, ..)| *c == class);
-        let body = tokens_sum_item();
-        let sum = unit_sum::read(&body, &declared).expect("a loadable sum");
+        static HOST: Host = Host::new(
+            0,
+            HostFns {
+                now: None,
+                mono: None,
+                random: None,
+                crypto: None,
+                log: None,
+                log_level: None,
+                grow: None,
+                deployment: None,
+                service: None,
+            },
+        );
+        let image = Admitted::linked(&crate::PLUGIN).expect("linked plane");
+        let mut out = OutLease::new(vec![0; 1 << 16], 1 << 16).expect("answer storage");
+        assert_eq!(image.describe(&HOST, &mut out), Status::OK);
+        let (things, sums, retired) = out.with_answer(|bytes| {
+            let recs: Vec<_> = Records::new(bytes).map(|r| r.expect("framed")).collect();
+            let things: Vec<(String, u32)> = recs
+                .iter()
+                .filter(|r| r.tag == crate::ledger::D_LEDGER)
+                .map(|r| {
+                    let (thing, flags) = crate::ledger::decl(r.body).expect("a D_LEDGER body");
+                    (thing.to_owned(), flags)
+                })
+                .collect();
+            let sums: Vec<Vec<u8>> = recs
+                .iter()
+                .filter(|r| r.tag == crate::ledger::D_LEDGER_SUM)
+                .map(|r| r.body.to_vec())
+                .collect();
+            let retired = recs
+                .iter()
+                .filter(|r| r.tag == 0x0183 || r.tag == 0x01C8)
+                .count();
+            (things, sums, retired)
+        });
+        let names: Vec<&str> = things.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "decision",
+                "request",
+                "input_tokens",
+                "output_tokens",
+                "decision_micros",
+                "input_tokens_micros",
+                "output_tokens_micros",
+            ]
+        );
+        assert!(
+            things.iter().all(|(_, flags)| *flags == 0),
+            "price-required"
+        );
+        assert_eq!(retired, 0, "no retired plane money item is described");
+        assert_eq!(sums.len(), 1, "one sum");
+        let declared = |thing: &str| names.contains(&thing);
+        let sum = busbar_plugin_abi::unit_sum::read(&sums[0], &declared).expect("a loadable sum");
         assert_eq!(sum.name, "tokens");
         let members = sum
             .classes
             .collect::<Result<Vec<_>, _>>()
             .expect("judged members");
         assert_eq!(members, ["input_tokens", "output_tokens"]);
-        let token_classes: Vec<&str> = tail::BILLABLE_CLASSES
-            .iter()
-            .filter(|(class, ..)| *class != tail::CLASS_DECISION && *class != tail::CLASS_REQUEST)
-            .map(|(class, ..)| *class)
-            .collect();
-        assert_eq!(
-            members, token_classes,
-            "the sum is every token class, no other"
-        );
-        assert!(!members.contains(&tail::CLASS_DECISION));
-        assert!(!members.contains(&tail::CLASS_REQUEST));
     }
 
     #[test]

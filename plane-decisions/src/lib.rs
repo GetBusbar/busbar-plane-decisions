@@ -188,6 +188,8 @@ mod listing;
     )
 )]
 mod reading;
+// The generic ledger record (SDK rc.2): a local adapter until the re-pin.
+mod ledger;
 mod route_record;
 // Configuration validation and opening. Catalog rendering also reads the retained settings.
 mod settings;
