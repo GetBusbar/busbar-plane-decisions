@@ -1,11 +1,17 @@
 format = "busbar.conformance.cases/1"
 kind = "plane"
 
+# abi_scan.rs: the engine's R131 scan over every test-reachable file of this repository.
+[source]
+dir = "../.."
+
 [image]
 former_names = ["decisions"]
 
 [describe]
 name = "busbar-plane-decisions"
+# session_ceiling.rs: a vendor-silent plane states no D_SESSION_CEILING_S (0x019C).
+absent_items = [0x019C]
 
 [[describe.items]]
 tag = 0x01CA

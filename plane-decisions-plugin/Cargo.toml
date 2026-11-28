@@ -29,8 +29,6 @@ busbar-plane-decisions = { path = "../plane-decisions" }
 busbar-plugin-sdk = { workspace = true }
 
 [dev-dependencies]
-busbar-plugin-test = { workspace = true }
-ring = { workspace = true }
 # The suites open this crate's own cdylib WITH the entry on.
 busbar-plane-decisions-plugin = { path = ".", features = ["dropped-in"] }
 # Parse Rust scopes and preserve source token spelling for the layering guard.
