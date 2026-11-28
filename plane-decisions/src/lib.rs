@@ -211,3 +211,37 @@ mod durable_strings;
 #[cfg(test)]
 #[path = "tests/head_read.rs"]
 mod head_read;
+
+/// The generic ledger words (the sdk's) and the test row readers.
+mod ledger;
+
+/// The classify contract: 2 to 32 tiers, the checked answer, the units a success bills.
+#[cfg(test)]
+#[path = "tests/classify_contract.rs"]
+mod classify_contract;
+
+/// The describe states no retired item (the 1.6 final ABI).
+#[cfg(test)]
+#[path = "tests/no_dialect_auth.rs"]
+mod no_dialect_auth;
+
+/// The plane states where its members sit in its block (ROOT-TERM-CUT G4).
+#[cfg(test)]
+#[path = "tests/member_path.rs"]
+mod member_path;
+
+/// The root term and the caller class of every route (D1, D6; PL-I-4).
+#[cfg(test)]
+#[path = "tests/root_term.rs"]
+mod root_term;
+
+/// The session ceiling is stated only from a vendor specification; these are silent, so none
+/// (OPEN-3 row 4).
+#[cfg(test)]
+#[path = "tests/session_ceiling.rs"]
+mod session_ceiling;
+
+/// A model that names a provider states no protocol; the plane reads `Target.protocol` alone (PV-8).
+#[cfg(test)]
+#[path = "tests/model_protocol.rs"]
+mod model_protocol;

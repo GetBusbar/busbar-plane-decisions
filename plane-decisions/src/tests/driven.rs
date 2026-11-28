@@ -1940,6 +1940,90 @@ fn the_skipping_piece_reader_is_the_byte_reader() {
     }
 }
 
+/// SINGLE-PATH SP-P11: a unit's body is walked whole once, at `request`. Every attempt after it
+/// (a failover makes more than one) splices the routed `upstream_model` in at the place that one
+/// read kept and searches nothing; each caller field is judged once against `NOT_RELAYED`; the
+/// far end is sent the routed model and every other byte as the caller sent it.
+#[test]
+fn body_walked_once() {
+    use crate::counts::{get, DIALECT_LOOKUPS, FIELD_JUDGEMENTS, VALIDITY_WALKS};
+    use busbar_plugin_sdk::types::{Bytes, Pair, Str};
+    use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
+    use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
+
+    let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new()).unwrap();
+    let port = harness.open_plane("single-walk", b"{}").unwrap();
+    let headers = [
+        Pair {
+            name: Str::new("X-Trace"),
+            value: Bytes::new(b"t-1"),
+        },
+        Pair {
+            name: Str::new("Host"),
+            value: Bytes::new(b"busbar.example"),
+        },
+        Pair {
+            name: Str::new("accept-language"),
+            value: Bytes::new(b"en"),
+        },
+    ];
+    let req = PlaneIn {
+        route: 1,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path: "/v1/systemone",
+        query: "",
+        headers: &headers,
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
+    let (walks, judged, lookups) = (
+        get(&VALIDITY_WALKS),
+        get(&FIELD_JUDGEMENTS),
+        get(&DIALECT_LOOKUPS),
+    );
+    let mut session = port.request(&req, body, &mut |_| {}).unwrap();
+    for (attempt, model) in [(1, "up\"\\\n"), (2, "m"), (3, "")] {
+        let target = TargetIn {
+            attempt,
+            flags: 0,
+            protocol: "jev",
+            member: model,
+            base_path: "",
+            upstream: "https://fixture.invalid",
+            provider: "fixture",
+            params: &[],
+            admission: &[],
+        };
+        let mut sent = None;
+        let mut fields = Vec::new();
+        port.upstream(&mut session, &target, &mut |item| match item {
+            PlaneOut::UpBody(piece) => assert!(sent.replace(piece.to_vec()).is_none()),
+            PlaneOut::Header(name, _) => fields.push(name.to_ascii_lowercase()),
+            _ => {}
+        })
+        .unwrap();
+        let expected = if attempt == 1 {
+            br#"{ "state":{"model":"inner","n":1e400}, "model" : "up\"\\\n" }"#.as_slice()
+        } else {
+            body.as_slice()
+        };
+        assert_eq!(sent.as_deref(), Some(expected));
+        assert!(fields.iter().any(|name| name == "x-trace"));
+        assert!(fields.iter().any(|name| name == "accept-language"));
+        assert!(!fields.iter().any(|name| name == "host"));
+    }
+    port.end(session, &mut |_| {}).unwrap();
+    assert_eq!(get(&VALIDITY_WALKS) - walks, 1);
+    assert_eq!(get(&FIELD_JUDGEMENTS) - judged, headers.len());
+    assert_eq!(get(&DIALECT_LOOKUPS) - lookups, 0);
+}
+
 /// SINGLE-PATH SP-V1: a unit's entry is resolved once, from the route core matched. A request's
 /// dialect and operation are its route's (`route_of`); no path is looked up for them.
 #[test]

@@ -36,3 +36,4 @@ serde = { workspace = true }
 memchr = { workspace = true }
 
 [dev-dependencies]
+busbar-plugin-test = { workspace = true }
