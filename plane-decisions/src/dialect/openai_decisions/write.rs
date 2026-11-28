@@ -132,7 +132,7 @@ pub(crate) fn classification(request: &ClassifyRequest, upstream: Option<&str>, 
         put(br#","type":"message"}"#);
     }
     put(br#"],"model":"#);
-    doc::put_string(upstream.unwrap_or(request.model()), &mut put);
+    doc::put_string(upstream.unwrap_or_else(|| request.model()), &mut put);
     put(br#","questions":[{"choices":["#);
     for (at, tier) in request.tiers().iter().enumerate() {
         if at != 0 {

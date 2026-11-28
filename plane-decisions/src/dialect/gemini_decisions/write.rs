@@ -102,7 +102,7 @@ pub(crate) fn classification(
     upstream: Option<&str>,
     out: &mut Vec<u8>,
 ) -> classify::Result<()> {
-    let model = upstream.unwrap_or(request.model());
+    let model = upstream.unwrap_or_else(|| request.model());
     if model != super::MODEL {
         return Err(MODEL_REQUIRED);
     }

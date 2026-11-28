@@ -169,7 +169,11 @@ impl CandidatePreparation {
 impl Open for Decisions {
     async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
         config.with(settings::judge)?;
-        let settings = config.with(|bytes| bytes.to_vec());
+        let settings = config.with(|bytes| {
+            let mut owned = Vec::with_capacity(bytes.len());
+            owned.extend_from_slice(bytes);
+            owned
+        });
         Ok(Self {
             settings,
             ..Self::default()

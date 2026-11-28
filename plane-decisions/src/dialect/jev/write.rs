@@ -9,7 +9,7 @@ use crate::{codec, doc};
 pub(crate) fn classification(request: &Request, upstream: Option<&str>, out: &mut Vec<u8>) {
     let mut put = |piece: &[u8]| out.extend_from_slice(piece);
     put(br#"{"model":"#);
-    doc::put_string(upstream.unwrap_or(request.model()), &mut put);
+    doc::put_string(upstream.unwrap_or_else(|| request.model()), &mut put);
     put(br#","questions":"#);
     request.questions(&mut put);
     put(br#","state":"#);

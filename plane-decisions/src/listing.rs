@@ -64,8 +64,10 @@ pub(crate) fn write_body(
     settings: &[u8],
     names: &[&str],
 ) -> Result<(), Full> {
-    let mut granted: BTreeMap<&str, Option<&[u8]>> =
-        names.iter().map(|&name| (name, None)).collect();
+    let mut granted: BTreeMap<&str, Option<&[u8]>> = BTreeMap::new();
+    for &name in names {
+        granted.insert(name, None);
+    }
     if !granted.is_empty() {
         if let Some(catalog) = doc::member(settings, "catalog") {
             let _ = spans::scan(catalog, 0, |field| {
@@ -77,10 +79,10 @@ pub(crate) fn write_body(
             });
         }
     }
-    let models: BTreeMap<_, _> = granted
-        .into_iter()
-        .map(|(name, entry)| (name, Model::new(name, entry)))
-        .collect();
+    let mut models = BTreeMap::new();
+    for (name, entry) in granted {
+        models.insert(name, Model::new(name, entry));
+    }
     let mut parts: Vec<&[u8]> = vec![br#"{"models":["#];
     for (i, name) in names.iter().enumerate() {
         if i != 0 {
