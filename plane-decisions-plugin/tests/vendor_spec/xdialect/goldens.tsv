@@ -6,9 +6,9 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is t
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	input_tokens	120	0	1
-down	usage	output_tokens	12	0	1
-down	usage	request	1	0	1
+down	ledger	input_tokens	120000000
+down	ledger	output_tokens	12000000
+down	ledger	request	1000000
 cell	jev	jev	jev-choice
 up	method	POST
 up	path	/v1/systemone
@@ -17,9 +17,9 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"tone\":{\"criteria\":{\"angry\":\"
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"tone\":{\"choice\":\"calm\",\"confidence\":0.7,\"probabilities\":{\"angry\":0.15,\"calm\":0.8,\"excited\":0.05},\"type\":\"choice\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	input_tokens	120	0	1
-down	usage	output_tokens	12	0	1
-down	usage	request	1	0	1
+down	ledger	input_tokens	120000000
+down	ledger	output_tokens	12000000
+down	ledger	request	1000000
 cell	jev	jev	jev-score
 up	method	POST
 up	path	/v1/systemone
@@ -28,9 +28,9 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"urgency\":{\"criteria\":[\"Can wai
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"urgency\":{\"confidence\":0.55,\"legend\":{\"0\":\"Can wait\",\"1\":\"Needs attention this week\",\"2\":\"Needs attention today\"},\"probabilities\":{\"0\":0.1,\"1\":0.1,\"2\":0.8},\"score\":1.7,\"type\":\"score\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	input_tokens	120	0	1
-down	usage	output_tokens	12	0	1
-down	usage	request	1	0	1
+down	ledger	input_tokens	120000000
+down	ledger	output_tokens	12000000
+down	ledger	request	1000000
 cell	jev	jev	jev-image
 up	method	POST
 up	path	/v1/systemone
@@ -40,9 +40,9 @@ up	body	{\"assets\":{\"photo\":{\"data_base64\":\"iVBORw0KGgoAAAANSUhEUgAAABAAAA
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"red_rectangle\":{\"box\":{\"bottom\":0.66,\"left\":0.19,\"right\":0.68,\"top\":0.2},\"confidence\":null,\"type\":\"box\"}},\"model\":\"jev-preview\",\"usage\":{\"input_tokens\":285,\"output_tokens\":20}}
-down	usage	input_tokens	285	0	1
-down	usage	output_tokens	20	0	1
-down	usage	request	1	0	1
+down	ledger	input_tokens	285000000
+down	ledger	output_tokens	20000000
+down	ledger	request	1000000
 cell	jev	jev	jev-error
 up	method	POST
 up	path	/v1/systemone
@@ -59,8 +59,8 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is t
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":10000000000000,\"output_tokens\":12}}
-down	usage	output_tokens	12	0	1
-down	usage	request	1	0	1
+down	ledger	output_tokens	12000000
+down	ledger	request	1000000
 down	audit	2	usage.count_refused	/usage/input_tokens
 cell	openai-decisions	gemini-decisions	openai-predicate
 up	method	POST
@@ -70,8 +70,7 @@ up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":
 down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	gemini-decisions	openai-choice
 up	method	POST
 up	path	/v1beta/decisions
@@ -80,8 +79,7 @@ up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":
 down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"route\",\"type\":\"choice\",\"choice\":\"billing\",\"confidence\":0.9,\"probabilities\":[{\"value\":\"billing\",\"probability\":0.9},{\"value\":\"technical_support\",\"probability\":0.1}]}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	gemini-decisions	openai-score
 up	method	POST
 up	path	/v1beta/decisions
@@ -90,8 +88,7 @@ up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":
 down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"urgency\",\"type\":\"score\",\"score\":0.8,\"confidence\":0.8,\"probabilities\":[{\"value\":0,\"label\":\"Can wait\",\"probability\":0.2},{\"value\":1,\"label\":\"Needs attention today\",\"probability\":0.8}]}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	gemini-decisions	openai-image
 up	method	POST
 up	path	/v1beta/decisions
@@ -100,8 +97,7 @@ up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":
 down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.9}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	gemini-decisions	openai-error
 up	method	POST
 up	path	/v1beta/decisions
@@ -118,7 +114,6 @@ up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":
 down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"output_tokens\":0}}
-down	usage	output_tokens	0	0	1
 down	audit	2	usage.count_refused	/usage/total_tokens
 cell	openai-decisions	openai-decisions	openai-predicate
 up	method	POST
@@ -128,8 +123,7 @@ up	body	{\"input\":\"The package arrived with a broken screen.\",\"model\":\"m-o
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":[{\"name\":\"damaged\",\"probability\":0.97,\"type\":\"predicate\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	openai-decisions	openai-choice
 up	method	POST
 up	path	/v1/decisions
@@ -138,8 +132,7 @@ up	body	{\"input\":\"I was charged twice this month.\",\"model\":\"m-openai-deci
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":[{\"choice\":\"billing\",\"confidence\":0.9,\"name\":\"route\",\"probabilities\":[{\"probability\":0.9,\"value\":\"billing\"},{\"probability\":0.1,\"value\":\"technical_support\"}],\"type\":\"choice\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	openai-decisions	openai-score
 up	method	POST
 up	path	/v1/decisions
@@ -148,8 +141,7 @@ up	body	{\"input\":\"The checkout page is down for every customer.\",\"model\":\
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":[{\"confidence\":0.8,\"name\":\"urgency\",\"probabilities\":[{\"label\":\"Can wait\",\"probability\":0.2,\"value\":0},{\"label\":\"Needs attention today\",\"probability\":0.8,\"value\":1}],\"score\":0.8,\"type\":\"score\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	openai-decisions	openai-image
 up	method	POST
 up	path	/v1/decisions
@@ -158,8 +150,7 @@ up	body	{\"input\":[{\"content\":[{\"text\":\"The photo the customer sent.\",\"t
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":[{\"name\":\"damaged\",\"probability\":0.9,\"type\":\"predicate\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000
 cell	openai-decisions	openai-decisions	openai-error
 up	method	POST
 up	path	/v1/decisions
@@ -176,7 +167,6 @@ up	body	{\"input\":\"The package arrived with a broken screen.\",\"model\":\"m-o
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":[{\"name\":\"damaged\",\"probability\":0.97,\"type\":\"predicate\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":-1,\"output_tokens\":0,\"total_tokens\":-1}}
-down	usage	output_tokens	0	0	1
 down	audit	2	usage.count_refused	/usage/input_tokens
 cell	classify	jev	classify-jev
 up	method	POST
@@ -186,9 +176,9 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"complexity\":{\"criteria\":{\"easy
 down	status	200
 down	header	content-type	application/json
 down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"jev-choice-v1\",\"source\":\"jev\",\"version\":1}
-down	usage	input_tokens	40	0	1
-down	usage	output_tokens	2	0	1
-down	usage	request	1	0	1
+down	ledger	input_tokens	40000000
+down	ledger	output_tokens	2000000
+down	ledger	request	1000000
 cell	classify	nanojev	classify-nanojev
 up	method	POST
 up	path	/api/evaluate
@@ -197,8 +187,8 @@ up	body	{\"states\":[{\"id\":\"complexity\",\"questions\":{\"complexity\":{\"cri
 down	status	200
 down	header	content-type	application/json
 down	body	{\"confidence\":null,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"nanojev-choice-v1\",\"source\":\"nanojev\",\"version\":1}
-down	usage	decision	1	0	1
-down	usage	request	1	0	1
+down	ledger	decision	1000000
+down	ledger	request	1000000
 cell	classify	openai-decisions	classify-openai
 up	method	POST
 up	path	/v1/decisions
@@ -207,8 +197,8 @@ up	body	{\"input\":[{\"content\":\"Plan the database migration for our three reg
 down	status	200
 down	header	content-type	application/json
 down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"openai-choice-v1\",\"source\":\"openai-decisions\",\"version\":1}
-down	usage	input_tokens	40	0	1
-down	usage	output_tokens	2	0	1
+down	ledger	input_tokens	40000000
+down	ledger	output_tokens	2000000
 cell	classify	gemini-decisions	classify-gemini
 up	method	POST
 up	path	/v1beta/decisions
@@ -217,8 +207,7 @@ up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":
 down	status	200
 down	header	content-type	application/json
 down	body	{\"confidence\":0.8,\"label\":\"hard\",\"probabilities\":{\"easy\":0.2,\"hard\":0.8},\"schema\":\"gemini-choice-v1\",\"source\":\"gemini-decisions\",\"version\":1}
-down	usage	input_tokens	40	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	40000000
 cell	jev	jev	billing
 up	method	POST
 up	path	/v1/systemone
@@ -227,9 +216,9 @@ up	body	{\"model\":\"m-jev\",\"questions\":{\"billing\":{\"instructions\":\"Is t
 down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\":\"jev-latest\",\"usage\":{\"input_tokens\":120,\"output_tokens\":12}}
-down	usage	input_tokens	120	0	1
-down	usage	output_tokens	12	0	1
-down	usage	request	1	0	1
+down	ledger	input_tokens	120000000
+down	ledger	output_tokens	12000000
+down	ledger	request	1000000
 cell	openai-decisions	gemini-decisions	billing
 up	method	POST
 up	path	/v1beta/decisions
@@ -238,5 +227,4 @@ up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":
 down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0,\"total_tokens\":152}}
-down	usage	input_tokens	152	0	1
-down	usage	output_tokens	0	0	1
+down	ledger	input_tokens	152000000

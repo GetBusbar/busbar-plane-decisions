@@ -330,6 +330,41 @@ fn envelope_body(id: u32) -> [u8; 8] {
     body
 }
 
+/// The answer's ledger (SDK rc.2): each count is one LEDGER row, its total in millionths under its class (a
+/// whole count scaled, a fractional one as read). A zero count and an absent one state no row; an absent count
+/// is a gap. A gap (`unread`, or an absent count) states ONE LEDGER_UNREAD: LU_TRUNCATED on a cut answer,
+/// LU_UNREADABLE otherwise.
+fn state_counts(
+    out: &mut impl Writer,
+    counts: crate::reading::Counts,
+    mut unread: bool,
+    cut: bool,
+) -> Result<(), Fail> {
+    for units in counts.into_iter().flatten() {
+        let total_micros = match units.source {
+            Source::Reported => units.amount.checked_mul(ledger::MICROS),
+            Source::ReportedMicros => Some(units.amount),
+            Source::Absent => None,
+        };
+        match total_micros {
+            Some(0) => {}
+            Some(total_micros) => {
+                out.put_ledger(tail::BILLABLE_CLASSES[units.class as usize], total_micros)?;
+            }
+            None => unread = true,
+        }
+    }
+    if unread {
+        let reason = if cut {
+            ledger::LU_TRUNCATED
+        } else {
+            ledger::LU_UNREADABLE
+        };
+        out.put_ledger_unread(reason)?;
+    }
+    Ok(())
+}
+
 impl Plane for Decisions {
     type Session = Session;
 
@@ -822,33 +857,9 @@ impl Decisions {
             out.put(tag::END, &[])?;
         }
         // INTERFACE-MOVE rows 11 and 20: a count the plane could not read is never billed as a floor. Its row
-        // is dropped and the answer states LEDGER_UNREAD (LU_UNREADABLE) once; the rows it read stand.
-        // A count that is present but refused, or absent where the dialect requires it, is the same gap
-        // (`unreadable`): usage the plane cannot read is stated unread whatever else of it was read.
-        // A cut answer's gap is UR_TRUNCATED, any other UR_UNREADABLE: one record per answer, never two.
-        let mut unread = unreadable.is_some() || hid;
-        for units in counts.into_iter().flatten() {
-            let class = tail::BILLABLE_CLASSES[units.class as usize];
-            // LEDGER rows are the request's total in millionths of a unit: a whole count is `count * MICROS`,
-            // a count the far end reported in micros is already that.
-            let total_micros = match units.source {
-                Source::Reported => units.amount.saturating_mul(ledger::MICROS),
-                Source::ReportedMicros => units.amount,
-                Source::Absent => {
-                    unread = true;
-                    continue;
-                }
-            };
-            out.put_ledger(class, total_micros)?;
-        }
-        if unread {
-            let reason = if cut {
-                ledger::LU_TRUNCATED
-            } else {
-                ledger::LU_UNREADABLE
-            };
-            out.put_ledger_unread(reason)?;
-        }
+        // is dropped and the answer states LEDGER_UNREAD once; the rows it read stand. A count that is present but
+        // refused, or absent where the dialect requires it, is the same gap (`unreadable`).
+        state_counts(out, counts, unreadable.is_some() || hid, cut)?;
         if let Some((pointer, refused)) = unreadable {
             self.unreadable_count(h, s, pointer, refused, out)?;
         }
