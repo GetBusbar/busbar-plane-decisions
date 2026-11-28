@@ -236,9 +236,9 @@ impl Open for Decisions {
                 n.put_text(ML_WORD, word)
             });
         }
-        // The generic ledger (SDK rc.2): every class is a price-required thing, the token classes sum to `tokens`.
+        // The generic ledger: every billable class is a thing, and the token classes sum to `tokens`.
         for class in tail::BILLABLE_CLASSES {
-            d.ledger(class, 0);
+            d.ledger(class);
         }
         d.ledger_sum(tail::TOKENS_SUM, &tail::TOKEN_CLASSES);
         // D_REWRITE_KEY (SECURITY, PT2b F13G): a hook's REWRITE is read for its `messages` alone

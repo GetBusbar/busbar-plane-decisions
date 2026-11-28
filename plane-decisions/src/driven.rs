@@ -19,8 +19,7 @@ pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 /// The plane's static facts, as data.
 pub mod tail {
     /// The billable classes (the generic ledger's things), in index order: the decision count, the
-    /// request fee (a count of 0 or 1), and the far end's input and output tokens. Each is price-required.
-    pub const BILLABLE_CLASSES: &[&str] = &[
+    /// request fee (a count of 0 or 1), and the far end's input and output tokens.    pub const BILLABLE_CLASSES: &[&str] = &[
         CLASS_DECISION,
         CLASS_REQUEST,
         CLASS_INPUT_TOKENS,

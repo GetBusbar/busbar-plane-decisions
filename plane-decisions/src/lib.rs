@@ -211,6 +211,3 @@ mod durable_strings;
 #[cfg(test)]
 #[path = "tests/head_read.rs"]
 mod head_read;
-
-/// The generic ledger words (the sdk's) and the test row readers.
-mod ledger;
