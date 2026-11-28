@@ -207,3 +207,7 @@ mod counts;
 #[cfg(test)]
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
+/// The head fields the plane reads are legal, unique and name no credential carrier.
+#[cfg(test)]
+#[path = "tests/head_read.rs"]
+mod head_read;

@@ -142,7 +142,11 @@ fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
 fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
     let inner = quoted.get(1..quoted.len().checked_sub(1)?)?;
     let text = if inner.contains(&b'\\') {
-        Cow::Owned(sonic_rs::from_slice::<String>(quoted).ok()?.into_bytes())
+        Cow::Owned(
+            busbar_plugin_sdk::json::parse::<String>(quoted)
+                .ok()?
+                .into_bytes(),
+        )
     } else {
         Cow::Borrowed(inner)
     };

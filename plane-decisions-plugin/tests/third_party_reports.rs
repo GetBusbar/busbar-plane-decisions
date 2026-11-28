@@ -14,8 +14,8 @@
 #[path = "../examples/conformance_report/report.rs"]
 mod report;
 
+use busbar_plugin_sdk::json::{JsonValueTrait, Value};
 use report::{Controls, Counts, Leg, Suite};
-use sonic_rs::{JsonValueTrait, Value};
 
 const PIN: &str = "9f861a856ba4a2ae5e792178f649d356c783bc29";
 
@@ -61,7 +61,7 @@ const JEV_SUBJECT: &str = r#"{
 }"#;
 
 fn verdict_value(text: &str) -> Value {
-    sonic_rs::from_str(text).expect("the fixture is JSON")
+    busbar_plugin_sdk::json::parse_str(text).expect("the fixture is JSON")
 }
 
 #[test]

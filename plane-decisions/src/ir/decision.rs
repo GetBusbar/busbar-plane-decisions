@@ -147,7 +147,7 @@ pub(crate) fn document(bytes: &[u8], limit: usize) -> Result<()> {
 
 /// [`document`]'s bounds, which are judged before the document is walked.
 pub(crate) fn bounded(bytes: &[u8], limit: usize) -> Result<()> {
-    if bytes.len() > limit || spans::exceeds_max_depth(bytes, 100) {
+    if bytes.len() > limit || busbar_plugin_sdk::json::exceeds_max_depth(bytes, 100) {
         return Err("decision document exceeds byte or depth limit");
     }
     Ok(())
@@ -318,5 +318,5 @@ pub(crate) struct Usage<'a> {
 
 /// A count a document states: a JSON non-negative integer within `u64`.
 pub(crate) fn token(raw: &[u8]) -> Option<u64> {
-    sonic_rs::from_slice::<u64>(raw).ok()
+    busbar_plugin_sdk::json::parse::<u64>(raw).ok()
 }

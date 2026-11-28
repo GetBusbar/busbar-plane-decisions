@@ -140,7 +140,7 @@ impl Request {
             return Err("classification input exceeds byte limit");
         }
         let mut request: Self =
-            sonic_rs::from_slice(bytes).map_err(|_| "invalid classification request")?;
+            busbar_plugin_sdk::json::parse(bytes).map_err(|_| "invalid classification request")?;
         // Ordered at insert (stable: equal labels stay adjacent for the duplicate check). A tier
         // list over the cap is refused below, so it is not worth ordering.
         if request.tiers.len() <= 32 {
@@ -305,7 +305,7 @@ impl Request {
         match answer.confidence {
             Some(c) => {
                 let start = out.len();
-                sonic_rs::to_writer(&mut *out, &c.approximate)
+                busbar_plugin_sdk::json::to_writer(&mut *out, &c.approximate)
                     .map_err(|_| "classification encoding failed")?;
                 // Keep the usual encoding if it represents the same decimal value.
                 let written = doc::Decimal::from_json(&out[start..]);

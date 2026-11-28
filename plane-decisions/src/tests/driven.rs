@@ -776,7 +776,7 @@ fn a_target_names_its_claims_dialect() {
 /// A hook's rewrite envelope as the kernel hands it: one message whose content is
 /// `document`.
 fn rewrite_of(document: &str) -> Vec<u8> {
-    sonic_rs::to_vec(&sonic_rs::json!({
+    busbar_plugin_sdk::json::to_vec(&busbar_plugin_sdk::json::json!({
         "messages": [{ "role": "user", "content": document }],
         "tools": [],
     }))
@@ -934,8 +934,11 @@ fn a_rewrite_applies_over_a_body_nested_past_the_span_scanners_depth() {
     let out = rewritten(body.as_bytes(), &rewrite_of(r#"{"state":{}}"#), "m")
         .expect("no other model named")
         .expect("the hook's rewrite applies");
-    let out: sonic_rs::Value = sonic_rs::from_slice(&out).expect("JSON");
-    assert_eq!(out, sonic_rs::json!({"model": "m", "state": {}}));
+    let out: busbar_plugin_sdk::json::Value = busbar_plugin_sdk::json::parse(&out).expect("JSON");
+    assert_eq!(
+        out,
+        busbar_plugin_sdk::json::json!({"model": "m", "state": {}})
+    );
 }
 
 /// A rewrite whose document is the request as it stands is an applied identity: the kernel refuses a
@@ -1862,17 +1865,17 @@ fn jev_refusals_follow_the_published_error_envelope() {
     ] {
         let message = "kernel says: \"refused\"\n한글";
         let body = refusal_body(dialect::DIALECT_JEV, status, message);
-        let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
+        let value: busbar_plugin_sdk::json::Value = busbar_plugin_sdk::json::parse(&body).unwrap();
         assert_eq!(
             value,
-            sonic_rs::json!({"detail": {"error_type": error_type, "message": message}})
+            busbar_plugin_sdk::json::json!({"detail": {"error_type": error_type, "message": message}})
         );
     }
     let body = refusal_body(dialect::DIALECT_JEV, 422, "invalid request body");
-    let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
+    let value: busbar_plugin_sdk::json::Value = busbar_plugin_sdk::json::parse(&body).unwrap();
     assert_eq!(
         value,
-        sonic_rs::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
+        busbar_plugin_sdk::json::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
     );
 }
 

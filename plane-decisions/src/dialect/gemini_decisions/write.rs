@@ -331,7 +331,7 @@ fn escaped_media_url_parts(raw: &[u8]) -> Option<(String, &str)> {
     }
     let mut quoted = [b'"'; MEDIA_URL_HEADER_LIMIT + 2];
     quoted[1..header_len + 1].copy_from_slice(header);
-    let header = sonic_rs::from_slice::<String>(&quoted[..header_len + 2]).ok()?;
+    let header = busbar_plugin_sdk::json::parse::<String>(&quoted[..header_len + 2]).ok()?;
     Some((header, core::str::from_utf8(data).ok()?))
 }
 

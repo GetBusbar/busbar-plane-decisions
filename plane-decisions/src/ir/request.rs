@@ -126,7 +126,7 @@ pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
 /// they are `NotText` and refused as `NotAString` by the routing check.
 fn decoded(span: &[u8]) -> Result<ModelRead, ()> {
     if span.first() == Some(&b'"') {
-        sonic_rs::from_slice::<String>(span)
+        busbar_plugin_sdk::json::parse::<String>(span)
             .map(ModelRead::Text)
             .map_err(|_| ())
     } else {

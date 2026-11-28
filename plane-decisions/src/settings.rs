@@ -94,8 +94,8 @@ mod tests {
     /// marked as the far-end name; and the bag that carries them still opens.
     #[test]
     fn the_schema_owns_the_member_keys_core_forwards() {
-        use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
-        let schema: Value = sonic_rs::from_str(SCHEMA).expect("the schema is JSON");
+        use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
+        let schema: Value = busbar_plugin_sdk::json::parse_str(SCHEMA).expect("the schema is JSON");
         assert_eq!(schema["type"].as_str(), Some("object"));
         assert_eq!(
             schema["properties"]["models"]["additionalProperties"]["$ref"].as_str(),

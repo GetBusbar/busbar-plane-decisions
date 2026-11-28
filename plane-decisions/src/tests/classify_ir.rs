@@ -1,7 +1,7 @@
 //! The classify contract read and written through each dialect of the registry: the requests a
 //! member is sent and the normalized answer its reply becomes.
 use super::*;
-use sonic_rs::{json, JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
 fn request() -> Request {
     Request::parse(br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#).unwrap()
 }
@@ -28,7 +28,7 @@ fn spelled(value: &Value) -> Vec<u8> {
                 if at != 0 {
                     out.push(b',');
                 }
-                sonic_rs::to_writer(&mut *out, name).unwrap();
+                busbar_plugin_sdk::json::to_writer(&mut *out, name).unwrap();
                 out.push(b':');
                 spell(member, out);
             }
@@ -43,7 +43,7 @@ fn spelled(value: &Value) -> Vec<u8> {
             }
             out.push(b']');
         } else {
-            sonic_rs::to_writer(&mut *out, value).unwrap();
+            busbar_plugin_sdk::json::to_writer(&mut *out, value).unwrap();
         }
     }
     let mut out = Vec::new();
@@ -58,7 +58,7 @@ fn spelled_text(value: &Value) -> String {
 fn classification_preserves_absent_confidence_and_validates_probabilities() {
     let r = request();
     let out=normalized(&r,br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}}}"#,0).unwrap();
-    assert!(sonic_rs::from_slice::<Value>(&out).unwrap()["confidence"].is_null());
+    assert!(busbar_plugin_sdk::json::parse::<Value>(&out).unwrap()["confidence"].is_null());
     for body in [
         json!({"choice":"arbitrary","confidence":1.0}),
         json!({"choice":"easy","confidence":1.1}),
@@ -70,7 +70,7 @@ fn classification_preserves_absent_confidence_and_validates_probabilities() {
         body["type"] = json!("choice");
         assert!(normalized(
             &r,
-            &sonic_rs::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
+            &busbar_plugin_sdk::json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
             0
         )
         .is_err());
@@ -233,10 +233,10 @@ fn classification_requires_unique_answer_and_probability_names() {
 #[test]
 fn classification_dialect_requests_and_nano_answer() {
     let r = request();
-    let j: Value = sonic_rs::from_slice(&provider_body(&r, 0, Some("pinned"))).unwrap();
+    let j: Value = busbar_plugin_sdk::json::parse(&provider_body(&r, 0, Some("pinned"))).unwrap();
     assert_eq!(j["model"], "pinned");
     assert_eq!(j["questions"]["complexity"]["type"], "choice");
-    let n: Value = sonic_rs::from_slice(&provider_body(&r, 1, None)).unwrap();
+    let n: Value = busbar_plugin_sdk::json::parse(&provider_body(&r, 1, None)).unwrap();
     assert_eq!(n["states"][0]["id"], "complexity");
     assert_eq!(
         n.as_object().unwrap().len(),
@@ -245,7 +245,7 @@ fn classification_dialect_requests_and_nano_answer() {
     );
     let result=normalized(&r,br#"{"states":[{"id":"complexity","answers":{"complexity":{"type":"choice","choice":"hard","confidence":0.99}}}]}"#,1).unwrap();
     assert!(
-        sonic_rs::from_slice::<Value>(&result).unwrap()["confidence"].is_null(),
+        busbar_plugin_sdk::json::parse::<Value>(&result).unwrap()["confidence"].is_null(),
         "unrecognized NanoJev confidence is not assigned Jev semantics"
     );
 }

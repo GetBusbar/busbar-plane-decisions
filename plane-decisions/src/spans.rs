@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The closed JSON span walk this plane reads decision documents with: where a value's bytes begin and
-//! end, member by member, without converting a number or re-spelling anything. The plugin SDK carries no
-//! JSON parser, so the few walks the document code needs (core's `spans` module of the old contract, kept
-//! at the same grammar) live here, on `sonic-rs` where a string has to be decoded.
+//! end, member by member, without converting a number or re-spelling anything. The member walk is this
+//! plane's own; the string body walk and the depth check are the sdk's (`json::past_string_body`,
+//! `json::exceeds_max_depth`), a string is decoded through `json::parse`.
 
 /// `i` moved past the JSON whitespace (space, tab, line feed, carriage return) at it.
 pub(crate) fn past_ws(b: &[u8], mut i: usize) -> usize {
@@ -21,15 +21,7 @@ pub(crate) fn string_end(b: &[u8], open_quote: usize) -> Option<usize> {
     if b.get(open_quote) != Some(&b'"') {
         return None;
     }
-    let mut i = open_quote + 1;
-    while let Some(c) = b.get(i) {
-        match c {
-            b'\\' => i += 2,
-            b'"' => return Some(i + 1),
-            _ => i += 1,
-        }
-    }
-    None
+    busbar_plugin_sdk::json::past_string_body(b, open_quote + 1)
 }
 
 /// One past the JSON value that starts at `start` (whitespace before it allowed), respecting nested
@@ -110,7 +102,7 @@ impl RawMember<'_> {
             .unwrap_or_default();
         if inner.contains(&b'\\') {
             self.validated_is(key)
-                && sonic_rs::from_slice::<String>(self.raw_key).is_ok_and(|k| k == key)
+                && busbar_plugin_sdk::json::parse::<String>(self.raw_key).is_ok_and(|k| k == key)
         } else {
             inner == key.as_bytes()
         }
@@ -162,41 +154,10 @@ pub(crate) fn scan<'a>(
     }
 }
 
-/// Whether `bytes` nest `{` or `[` deeper than `max`.
-#[must_use]
-pub(crate) fn exceeds_max_depth(bytes: &[u8], max: usize) -> bool {
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    for &b in bytes {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' | b'[' => {
-                depth += 1;
-                if depth > max {
-                    return true;
-                }
-            }
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use busbar_plugin_sdk::json::exceeds_max_depth;
 
     #[test]
     fn scan_meets_every_member_with_its_positions() {
