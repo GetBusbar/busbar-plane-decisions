@@ -127,8 +127,8 @@ See [provider connections](https://github.com/GetBusbar/busbar/blob/main/docs/pr
 
 Jev and NanoJev report `decision` and one `request` fee unit per completed, successful
 upstream answer. Jev also reports `input_tokens` and `output_tokens` when supplied. Valid fractional counts retain
-micro-unit precision: a fractional count is stated in micro-units under `decision_micros`, `input_tokens_micros` or
-`output_tokens_micros`, which a rate card prices per millionth. A missing or `null` decision count on an upstream success bills no
+micro-unit precision: every count is stated as a total in millionths under its own class (`decision`,
+`input_tokens`, `output_tokens`), which a rate card prices per whole unit. A missing or `null` decision count on an upstream success bills no
 decision: the answer is marked usage-unread (no floor, no estimate). For NanoJev that also raises a usage warning. Malformed or negative counts
 are excluded from billing.
 

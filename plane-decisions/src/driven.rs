@@ -18,15 +18,14 @@ pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 
 /// The plane's static facts, as data.
 pub mod tail {
-    /// The billable classes (generic ledger things, SDK rc.2), in index order, each with the thing a
-    /// fractional count of it is stated in, in micro-units (the ledger record carries no scale): the
-    /// decision count, the request fee (a count of 0 or 1, never fractional), and the far end's input and
-    /// output tokens. The plane states no expectation; core takes one from the operator's config.
-    pub const BILLABLE_CLASSES: &[(&str, Option<&str>)] = &[
-        (CLASS_DECISION, Some("decision_micros")),
-        (CLASS_REQUEST, None),
-        (CLASS_INPUT_TOKENS, Some("input_tokens_micros")),
-        (CLASS_OUTPUT_TOKENS, Some("output_tokens_micros")),
+    /// The billable classes (generic ledger things, SDK rc.2), in index order: the decision count, the request
+    /// fee (0 or 1), and the far end's input and output tokens. Each is stated as a total in millionths, a
+    /// fractional count included. The plane states no expectation; core takes one from the operator's config.
+    pub const BILLABLE_CLASSES: &[&str] = &[
+        CLASS_DECISION,
+        CLASS_REQUEST,
+        CLASS_INPUT_TOKENS,
+        CLASS_OUTPUT_TOKENS,
     ];
 
     /// The class a success's decision count is billed in: the hosted provider's `/usage/units`, the

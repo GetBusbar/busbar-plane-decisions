@@ -238,16 +238,8 @@ impl Open for Decisions {
             });
         }
         // The things it counts (generic D_LEDGER, SDK rc.2), every one PRICE-REQUIRED (flags 0, fail closed: a
-        // lane whose rate card leaves one unpriced is refused at config apply): the classes, then the micro-unit
-        // things a fractional count is stated in.
-        let micros = tail::BILLABLE_CLASSES
-            .iter()
-            .filter_map(|(_, micros)| *micros);
-        for thing in tail::BILLABLE_CLASSES
-            .iter()
-            .map(|(class, _)| *class)
-            .chain(micros)
-        {
+        // lane whose rate card leaves one unpriced is refused at config apply).
+        for thing in tail::BILLABLE_CLASSES {
             d.ledger(thing, 0);
         }
         d.ledger_sum(tail::TOKENS_SUM, &tail::TOKEN_CLASSES);
@@ -340,11 +332,10 @@ fn envelope_body(id: u32) -> [u8; 8] {
     body
 }
 
-/// The answer's ledger (SDK rc.2, additive per answer; the far end's answer is read and stated once per
-/// request, so each row is the whole count). A whole count is one LEDGER row under its class, a fractional one
-/// one row in micro-units under the class's micros thing; an absent count states no row and is a gap. A gap
-/// (`unread`, or an absent count) states ONE LEDGER_UNREAD: LU_TRUNCATED on a cut answer, LU_UNREADABLE
-/// otherwise.
+/// The answer's ledger (SDK rc.2): each count is one LEDGER row, its total in millionths under its class (a
+/// whole count scaled, a fractional one as read). A zero count and an absent one state no row; an absent count
+/// is a gap. A gap (`unread`, or an absent count) states ONE LEDGER_UNREAD: LU_TRUNCATED on a cut answer,
+/// LU_UNREADABLE otherwise.
 fn state_counts(
     out: &mut impl Writer,
     counts: crate::reading::Counts,
@@ -352,16 +343,18 @@ fn state_counts(
     cut: bool,
 ) -> Result<(), Fail> {
     for units in counts.into_iter().flatten() {
-        let (class, micros) = tail::BILLABLE_CLASSES[units.class as usize];
-        let thing = match (units.source, micros) {
-            (Source::Reported, _) => class,
-            (Source::ReportedMicros, Some(micros)) => micros,
-            (Source::ReportedMicros, None) | (Source::Absent, _) => {
-                unread = true;
-                continue;
-            }
+        let total_micros = match units.source {
+            Source::Reported => units.amount.checked_mul(ledger::MICROS),
+            Source::ReportedMicros => Some(units.amount),
+            Source::Absent => None,
         };
-        ledger::put(out, thing, units.amount)?;
+        match total_micros {
+            Some(0) => {}
+            Some(total_micros) => {
+                out.put_ledger(tail::BILLABLE_CLASSES[units.class as usize], total_micros)?;
+            }
+            None => unread = true,
+        }
     }
     if unread {
         let reason = if cut {
@@ -369,7 +362,7 @@ fn state_counts(
         } else {
             ledger::LU_UNREADABLE
         };
-        ledger::put_unread(out, reason)?;
+        out.put_ledger_unread(reason)?;
     }
     Ok(())
 }
@@ -1191,15 +1184,7 @@ mod tests {
         let names: Vec<&str> = things.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(
             names,
-            [
-                "decision",
-                "request",
-                "input_tokens",
-                "output_tokens",
-                "decision_micros",
-                "input_tokens_micros",
-                "output_tokens_micros",
-            ]
+            ["decision", "request", "input_tokens", "output_tokens",]
         );
         assert!(
             things.iter().all(|(_, flags)| *flags == 0),
@@ -1217,9 +1202,9 @@ mod tests {
         assert_eq!(members, ["input_tokens", "output_tokens"]);
     }
 
-    /// The answer's ledger: a whole count is one LEDGER row under its class, a fractional one is its micro-units
-    /// under the class's micros thing, a zero states no row, and a gap states ONE LEDGER_UNREAD (LU_TRUNCATED on
-    /// a cut answer, else LU_UNREADABLE). No retired USAGE or USAGE_UNREAD is stated.
+    /// The answer's ledger: each count is one LEDGER row, its total in millionths under its class (a fractional count
+    /// too, no second thing), a zero states no row, and a gap states ONE LEDGER_UNREAD (LU_TRUNCATED on a cut
+    /// answer, else LU_UNREADABLE). No retired USAGE or USAGE_UNREAD is stated.
     #[test]
     fn the_counts_are_stated_as_ledger_rows_and_one_unread_mark() {
         use crate::reading::Units;
@@ -1237,8 +1222,8 @@ mod tests {
                 .iter()
                 .filter(|r| r.tag == ledger::LEDGER)
                 .map(|r| {
-                    let (thing, count) = ledger::row(r.body).expect("a LEDGER row");
-                    (thing.to_owned(), count)
+                    let (thing, total) = ledger::row(r.body).expect("a LEDGER row");
+                    (thing.to_owned(), total)
                 })
                 .collect();
             let marks: Vec<u8> = recs
@@ -1264,9 +1249,9 @@ mod tests {
             stated(&out),
             (
                 vec![
-                    ("decision_micros".to_owned(), 2_500_000),
-                    ("request".to_owned(), 1),
-                    ("input_tokens".to_owned(), 31),
+                    ("decision".to_owned(), 2_500_000),
+                    ("request".to_owned(), 1_000_000),
+                    ("input_tokens".to_owned(), 31_000_000),
                 ],
                 vec![]
             )
@@ -1282,13 +1267,19 @@ mod tests {
         state_counts(&mut out, absent, false, false).expect("room");
         assert_eq!(
             stated(&out),
-            (vec![("request".to_owned(), 1)], vec![ledger::LU_UNREADABLE])
+            (
+                vec![("request".to_owned(), 1_000_000)],
+                vec![ledger::LU_UNREADABLE]
+            )
         );
         let mut out = Reply::new();
         state_counts(&mut out, absent, true, true).expect("room");
         assert_eq!(
             stated(&out),
-            (vec![("request".to_owned(), 1)], vec![ledger::LU_TRUNCATED]),
+            (
+                vec![("request".to_owned(), 1_000_000)],
+                vec![ledger::LU_TRUNCATED]
+            ),
             "one mark per answer, never two"
         );
     }
