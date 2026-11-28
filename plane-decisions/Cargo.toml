@@ -26,7 +26,7 @@ crate-type = ["rlib"]
 base64 = { workspace = true }
 percent-encoding = { workspace = true }
 # The ONE busbar crate a plugin names (IF §15.1); default features only (the host side is core's).
-busbar-plugin-abi = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
 # JSON syntax and spans use the fleet's sonic-rs seam. Native relays preserve bodies;
 # hook rewrites, classification and Gemini translation read or render the fields they need.
 # Native opaque numbers retain their original spelling.
@@ -37,5 +37,3 @@ serde = { workspace = true }
 memchr = { workspace = true }
 
 [dev-dependencies]
-# The one test dependency on the busbar tree (IF §15.1b): the safe test host and the conformance suites.
-busbar-plugin-test = { workspace = true }

@@ -1,0 +1,94 @@
+format = "busbar.conformance.cases/1"
+kind = "plane"
+
+[image]
+former_names = ["decisions"]
+
+[describe]
+name = "busbar-plane-decisions"
+
+[[describe.items]]
+tag = 0x01CA
+body = "accept"
+
+[[describe.items]]
+tag = 0x01CA
+body = "content-type"
+
+[[describe.items]]
+tag = 0x01CA
+body = "user-agent"
+
+[[describe.items]]
+tag = 0x01CA
+body = "openai-*"
+
+[[describe.items]]
+tag = 0x01CA
+body = "x-stainless-*"
+
+[[describe.items]]
+tag = 0x01CA
+body = "x-goog-*"
+
+[[describe.items]]
+tag = 0x01CF
+body = "messages"
+
+[[describe.items]]
+tag = 0x4002
+body = "/models/*"
+
+# tests/suites.rs `the_plane_suite`: bodies this plane refuses before core is asked for anything.
+[[plane]]
+name = "the plane refuses unreadable bodies itself"
+settings = { models = { jev = { provider = "typesafe", upstream_model = "jev-1.13.0" } }, hooks = [] }
+
+[[plane.cases]]
+route = 4
+auth = 1
+method = "POST"
+path = "/v1/decisions"
+body = '{"input":"text","questions":[]}'
+status = 400
+
+[[plane.cases]]
+route = 4
+auth = 1
+method = "POST"
+path = "/v1/decisions"
+body = '{"model":"first","model":"second","input":"text"}'
+status = 400
+
+# jev reports a body it cannot read as a validation error.
+[[plane.cases]]
+route = 1
+auth = 1
+method = "POST"
+path = "/v1/systemone"
+body = "not json"
+status = 422
+
+# nanojev keeps the malformed-request status.
+[[plane.cases]]
+route = 2
+auth = 1
+method = "POST"
+path = "/api/evaluate"
+body = "{"
+status = 400
+
+# A `model` that names nothing is refused, not routed.
+[[plane.cases]]
+route = 1
+auth = 1
+method = "POST"
+path = "/v1/systemone"
+body = '{"model":"","state":{}}'
+status = 400
+
+# tests/suites.rs `a_current_section_opens_canonical_with_nothing_to_write_back`
+[[migrate]]
+name = "a current section opens canonical with nothing to write back"
+bag = { models = { jev = { provider = "typesafe", upstream_model = "jev-1.13.0" } }, hooks = [] }
+expect = { settled = {} }

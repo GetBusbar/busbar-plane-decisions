@@ -7,10 +7,10 @@
 
 use std::fmt::Write as _;
 
-use busbar_plugin_abi::fail::{failed, Fail};
-use busbar_plugin_abi::host::{Host, HostExt};
-use busbar_plugin_abi::plane::{self, tag, AuditRec, Respond};
-use busbar_plugin_abi::records::{tag as rtag, Out, Writer};
+use busbar_plugin_sdk::fail::{failed, Fail};
+use busbar_plugin_sdk::host::{Host, HostExt};
+use busbar_plugin_sdk::plane::{self, tag, AuditRec, Respond};
+use busbar_plugin_sdk::records::{tag as rtag, Out, Writer};
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 
@@ -57,7 +57,7 @@ pub(crate) fn rewrite_names_another_model(h: &Host, named: &str) {
          plane refuses the rewrite, never switching the provider",
         named.escape_debug()
     );
-    h.log(busbar_plugin_abi::host::level::WARN, &words);
+    h.log(busbar_plugin_sdk::host::level::WARN, &words);
 }
 
 /// The log line for an answer with no representable count at `pointer`, at `level`, and, where

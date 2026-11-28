@@ -18,22 +18,13 @@ pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 
 /// The plane's static facts, as data.
 pub mod tail {
-    /// The billable classes, in index order, each with its unit (`UNIT_*`) and the amount one
-    /// request is expected to use when none is stated (`NaN`: none): the decision count, the
-    /// request fee (a count of 0 or 1), and the far end's input and output tokens.
-    pub const BILLABLE_CLASSES: &[(&str, u32, f64)] = &[
-        (CLASS_DECISION, busbar_plugin_abi::plane::UNIT_COUNT, 1.0),
-        (CLASS_REQUEST, busbar_plugin_abi::plane::UNIT_COUNT, 1.0),
-        (
-            CLASS_INPUT_TOKENS,
-            busbar_plugin_abi::plane::UNIT_COUNT,
-            f64::NAN,
-        ),
-        (
-            CLASS_OUTPUT_TOKENS,
-            busbar_plugin_abi::plane::UNIT_COUNT,
-            f64::NAN,
-        ),
+    /// The billable classes (the generic ledger's things), in index order: the decision count, the
+    /// request fee (a count of 0 or 1), and the far end's input and output tokens. Each is price-required.
+    pub const BILLABLE_CLASSES: &[&str] = &[
+        CLASS_DECISION,
+        CLASS_REQUEST,
+        CLASS_INPUT_TOKENS,
+        CLASS_OUTPUT_TOKENS,
     ];
 
     /// The class a success's decision count is billed in: the hosted provider's `/usage/units`, the
@@ -67,7 +58,7 @@ pub mod tail {
     /// of the one unit sum this plane declares.
     pub const TOKEN_CLASSES: [&str; 2] = [CLASS_INPUT_TOKENS, CLASS_OUTPUT_TOKENS];
 
-    /// The one unit sum this plane declares (D_UNIT_SUM): the count of its two token classes
+    /// The one unit sum this plane declares (D_LEDGER_SUM): the count of its two token classes
     /// together, a unit in the same list as the classes, priced, limited and budgeted under this
     /// name. `decision` and `request` are units already, as classes.
     pub const TOKENS_SUM: &str = "tokens";

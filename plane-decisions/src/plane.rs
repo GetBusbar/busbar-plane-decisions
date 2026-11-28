@@ -9,16 +9,16 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::host::{level, Host};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plane::{
-    self, tag, AttemptRec, Forward, PlaneReq, RefusalRec, Respond, Target, UsageRec,
+use busbar_plugin_sdk::fail::{fact, failed, refused, Fail};
+use busbar_plugin_sdk::host::{level, Host};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plane::{
+    self, tag, AttemptRec, DescribeExt as _, Forward, PlaneReq, RefusalRec, Respond, Target,
 };
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as rtag, Out, Records, Reply, U32Rec, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::Plane;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{ledger, tag as rtag, Out, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::Plane;
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
@@ -236,10 +236,11 @@ impl Open for Decisions {
                 n.put_text(ML_WORD, word)
             });
         }
-        for (class, unit, expected) in tail::BILLABLE_CLASSES {
-            class_item(d, class, *unit, *expected);
+        // The generic ledger (SDK rc.2): every class is a price-required thing, the token classes sum to `tokens`.
+        for class in tail::BILLABLE_CLASSES {
+            d.ledger(class, 0);
         }
-        d.item(tag::D_UNIT_SUM, &tokens_sum_item());
+        d.ledger_sum(tail::TOKENS_SUM, &tail::TOKEN_CLASSES);
         // D_REWRITE_KEY (SECURITY, PT2b F13G): a hook's REWRITE is read for its `messages` alone
         // (`driven::rewrite_document`); core hands this plane no REWRITE carrying any other key.
         plane::rewrite_key(d, "messages");
@@ -327,32 +328,6 @@ fn envelope_body(id: u32) -> [u8; 8] {
     let mut body = [0u8; 8];
     body[..4].copy_from_slice(&id.to_le_bytes());
     body
-}
-
-/// One D_USAGE_CLASS item:`UsageClassRec` (unit, flags, expected units) then the class text.
-fn class_item(d: &mut Describe<'_>, class: &str, unit: u32, expected: f64) {
-    d.item_parts(
-        tag::D_USAGE_CLASS,
-        &[&class_record(unit, expected), class.as_bytes()],
-    );
-}
-
-/// The body of the `D_UNIT_SUM` item: [`tail::TOKENS_SUM`] over exactly [`tail::TOKEN_CLASSES`].
-fn tokens_sum_item() -> Vec<u8> {
-    busbar_plugin_abi::unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
-        .expect("each text fits one length byte")
-}
-
-/// A D_USAGE_CLASS item's `UsageClassRec`: the unit, the flags and the expected units. INTERFACE-MOVE row 10:
-/// flags 0, every class PRICE-REQUIRED (fail closed: a lane whose rate card leaves one unpriced is refused at
-/// config apply); this plane states no UC_PRICE_OPTIONAL class.
-fn class_record(unit: u32, expected: f64) -> [u8; 16] {
-    const FLAGS: u32 = 0;
-    let mut record = [0u8; 16];
-    record[..4].copy_from_slice(&unit.to_le_bytes());
-    record[4..8].copy_from_slice(&FLAGS.to_le_bytes());
-    record[8..].copy_from_slice(&expected.to_le_bytes());
-    record
 }
 
 impl Plane for Decisions {
@@ -458,17 +433,6 @@ impl Plane for Decisions {
         out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
         if let Some(model) = model {
             out.put_fact_text(plane::W_MEMBER, model)?;
-        }
-        // A dialect that keeps the preselection estimates states them; one that does not (the
-        // Gemini ingress) overrides the declared decision/request defaults to zero. EXPECT's source
-        // is reserved and 0 (INTERFACE-MOVE row 20).
-        for class in [tail::CLASS_DECISION, tail::CLASS_REQUEST] {
-            let estimate = UsageRec {
-                amount: u64::from(rules.estimates),
-                scale: 0,
-                source: 0,
-            };
-            out.put_pod_tail(tag::EXPECT, &estimate, class.as_bytes())?;
         }
         if projected {
             project(out, model, &facts, !has_attachments, &session.encoded)?;
@@ -809,7 +773,7 @@ impl Decisions {
     fn finish(&self, h: &Host, s: &mut Session, cut: bool, out: &mut Out<'_>) -> Result<(), Fail> {
         let mut unreadable = None;
         // INTERFACE-MOVE d1: a cut answer states the counts it read whole and the count the cut hid as
-        // USAGE_UNREAD (UR_TRUNCATED), never a silent zero; a cut non-success states none.
+        // LEDGER_UNREAD (LU_TRUNCATED), never a silent zero; a cut non-success states none.
         let mut hid = false;
         let counts = if cut {
             unreadable = s
@@ -858,36 +822,32 @@ impl Decisions {
             out.put(tag::END, &[])?;
         }
         // INTERFACE-MOVE rows 11 and 20: a count the plane could not read is never billed as a floor. Its row
-        // is dropped and the answer states USAGE_UNREAD (UR_UNREADABLE) once; the rows it read stand.
+        // is dropped and the answer states LEDGER_UNREAD (LU_UNREADABLE) once; the rows it read stand.
         // A count that is present but refused, or absent where the dialect requires it, is the same gap
         // (`unreadable`): usage the plane cannot read is stated unread whatever else of it was read.
         // A cut answer's gap is UR_TRUNCATED, any other UR_UNREADABLE: one record per answer, never two.
         let mut unread = unreadable.is_some() || hid;
         for units in counts.into_iter().flatten() {
-            let (class, ..) = tail::BILLABLE_CLASSES[units.class as usize];
-            let (amount, scale) = match units.source {
-                Source::Reported => (units.amount, 0),
-                Source::ReportedMicros => (units.amount, 6),
+            let class = tail::BILLABLE_CLASSES[units.class as usize];
+            // LEDGER rows are the request's total in millionths of a unit: a whole count is `count * MICROS`,
+            // a count the far end reported in micros is already that.
+            let total_micros = match units.source {
+                Source::Reported => units.amount.saturating_mul(ledger::MICROS),
+                Source::ReportedMicros => units.amount,
                 Source::Absent => {
                     unread = true;
                     continue;
                 }
             };
-            let source = plane::SRC_REPORTED;
-            let usage = UsageRec {
-                amount,
-                scale,
-                source,
-            };
-            out.put_pod_tail(tag::USAGE, &usage, class.as_bytes())?;
+            out.put_ledger(class, total_micros)?;
         }
         if unread {
             let reason = if cut {
-                plane::UR_TRUNCATED
+                ledger::LU_TRUNCATED
             } else {
-                plane::UR_UNREADABLE
+                ledger::LU_UNREADABLE
             };
-            out.put(tag::USAGE_UNREAD, &[reason])?;
+            out.put_ledger_unread(reason)?;
         }
         if let Some((pointer, refused)) = unreadable {
             self.unreadable_count(h, s, pointer, refused, out)?;
@@ -896,7 +856,7 @@ impl Decisions {
     }
 
     /// A present unreadable count: warned once per instance and member, and the audit row that says the
-    /// count was refused (never replaced by a floor) or absent (stated USAGE_UNREAD, never floored).
+    /// count was refused (never replaced by a floor) or absent (stated LEDGER_UNREAD, never floored).
     fn unreadable_count(
         &self,
         h: &Host,
@@ -1159,26 +1119,15 @@ mod tests {
         assert_eq!(&body[16..], b"/api/evaluate");
     }
 
-    #[test]
-    fn a_class_is_its_unit_its_default_and_its_text() {
-        let mut body = class_record(plane::UNIT_COUNT, 1.0).to_vec();
-        body.extend_from_slice(b"decision");
-        assert_eq!(word(&body, 0), plane::UNIT_COUNT);
-        assert_eq!(f64::from_le_bytes(body[8..16].try_into().unwrap()), 1.0);
-        assert_eq!(&body[16..], b"decision");
-        let tokens = class_record(plane::UNIT_COUNT, f64::NAN);
-        assert!(f64::from_le_bytes(tokens[8..16].try_into().unwrap()).is_nan());
-    }
-
-    /// THE PLANE DECLARES ONE UNIT SUM (D_UNIT_SUM 0x01C8): `tokens` over exactly its token classes
+    /// THE PLANE DECLARES ONE LEDGER SUM (D_LEDGER_SUM): `tokens` over exactly its token classes
     /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
     /// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
     #[test]
     fn the_tokens_sum_is_the_token_classes() {
-        use busbar_plugin_abi::unit_sum;
-        assert_eq!(tag::D_UNIT_SUM, 0x01C8);
-        let declared = |class: &str| tail::BILLABLE_CLASSES.iter().any(|(c, ..)| *c == class);
-        let body = tokens_sum_item();
+        use busbar_plugin_sdk::unit_sum;
+        let declared = |class: &str| tail::BILLABLE_CLASSES.contains(&class);
+        let body = unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
+            .expect("each text fits one length byte");
         let sum = unit_sum::read(&body, &declared).expect("a loadable sum");
         assert_eq!(sum.name, "tokens");
         let members = sum
@@ -1188,8 +1137,8 @@ mod tests {
         assert_eq!(members, ["input_tokens", "output_tokens"]);
         let token_classes: Vec<&str> = tail::BILLABLE_CLASSES
             .iter()
-            .filter(|(class, ..)| *class != tail::CLASS_DECISION && *class != tail::CLASS_REQUEST)
-            .map(|(class, ..)| *class)
+            .copied()
+            .filter(|class| *class != tail::CLASS_DECISION && *class != tail::CLASS_REQUEST)
             .collect();
         assert_eq!(
             members, token_classes,

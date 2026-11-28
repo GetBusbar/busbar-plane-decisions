@@ -14,16 +14,13 @@ pub(crate) struct Rules {
     /// The status a body the request schema does not admit (no JSON, or a `model` that is no
     /// string) is refused at; an empty name is an application refusal, 400, in every dialect.
     pub(crate) unadmitted: u16,
-    /// The request keeps the plane's preselection estimate: one decision and one request fee.
-    pub(crate) estimates: bool,
 }
 
 impl Rules {
-    /// The request read alone: every body it refuses is a 400, and the estimates are kept.
+    /// The request read alone: every body it refuses is a 400.
     pub(crate) const PLAIN: Self = Self {
         bound: None,
         unadmitted: 400,
-        estimates: true,
     };
 
     /// The status `unrouted` is refused at.

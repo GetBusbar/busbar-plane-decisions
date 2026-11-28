@@ -5,7 +5,7 @@
 //! names and retains the settings bag to read catalog descriptions and release dates for model
 //! listings. Opening the plane leaves the settings as given.
 
-use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_sdk::fail::{refused, Fail};
 
 use crate::doc;
 

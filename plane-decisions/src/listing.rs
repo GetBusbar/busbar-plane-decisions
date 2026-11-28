@@ -13,8 +13,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use busbar_plugin_abi::plane::tag;
-use busbar_plugin_abi::records::{Full, Writer};
+use busbar_plugin_sdk::plane::tag;
+use busbar_plugin_sdk::records::{Full, Writer};
 
 use crate::{doc, spans};
 
@@ -100,7 +100,7 @@ pub(crate) fn write_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::records::{record_size, Fixed, Records};
+    use busbar_plugin_sdk::records::{record_size, Fixed, Records};
 
     fn assert_body(settings: &[u8], names: &[&str], expected: &[u8]) {
         let size = record_size(expected.len()).unwrap();
