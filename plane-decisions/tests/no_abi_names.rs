@@ -1,64 +1,118 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! LR-185 abi-names (busbar-release LINT-RULES): the plugin's source names no ABI type. The SDK's typed trait and its
-//! adapter own the wire, so an ABI swap changes no line here. The scan is lexical and SDK-rooted: every path that
-//! starts at `busbar_plugin_sdk` (a `use` tree included) may not pass through a wire module or name a wire item, and no
-//! path names the record `tag` table. Comments and string literals are left out; `tests` directories and `*tests.rs`
-//! files are skipped. The plugin's own modules keep their names.
+//! LR-185 abi-names (busbar-release LINT-RULES): the plugin's source names no SDK wire path, so an ABI swap changes no
+//! line here (the SDK's typed trait and adapter own the wire). The scan is busbar-release's `abi_names`: paths rooted
+//! at `busbar_plugin_sdk`, written out or grouped; a plugin's own names are its own. Comments and string literals are
+//! left out, and `tests` directories and `*tests.rs` files are skipped.
 
+/// The SDK's crate name: every banned path starts here.
+const ROOT: &str = "busbar_plugin_sdk";
+
+/// First segments under the root a plugin may not name: the wire modules.
 const MODULES: &[&str] = &[
-    "records",
-    "ffi",
-    "types",
-    "call",
-    "wire",
-    "__wire",
-    "bridge",
-    "tag",
-    "host_side",
-];
-const ITEMS: &[&str] = &[
-    "Call",
-    "RawOut",
-    "Status",
-    "HostFns",
-    "Host",
-    "ChainBytes",
-    "Reply",
+    "__wire", "records", "ffi", "types", "call", "wire", "bridge", "kinds",
 ];
 
-/// One token of the source: an identifier, `::`, or one punctuation character.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// Two-segment paths a plugin may not name: a kind's tags, the host table, the raw NEED surface.
+const PAIRS: &[(&str, &str)] = &[
+    ("need", "need"),
+    ("need", "ChainBytes"),
+    ("host", "Host"),
+    ("host", "HostFns"),
+    ("secret", "tag"),
+    ("auth", "tag"),
+    ("hook", "tag"),
+    ("export", "tag"),
+    ("store", "tag"),
+    ("plane", "tag"),
+    ("transport", "tag"),
+];
+
+/// Items a plugin may not name directly under the root: the call and out shapes, the status, the host table.
+const ITEMS: &[&str] = &["Call", "RawOut", "Status", "HostFns"];
+
+#[derive(PartialEq)]
 enum Tok {
     Word(String),
     Path,
-    Punct(char),
+    Open,
+    Close,
+    Comma,
 }
 
-/// The tokens of `src` with their line, comments and literals left out.
+/// Each banned SDK path in `src`, with its 1-based line (`busbar_plugin_sdk::records`, `..::secret::tag`).
+fn scan(src: &str) -> Vec<(usize, String)> {
+    let toks = tokens(src);
+    let mut found = Vec::new();
+    for i in 0..toks.len() {
+        if toks[i].1 == Tok::Word(ROOT.into()) && toks.get(i + 1).is_some_and(|t| t.1 == Tok::Path)
+        {
+            walk_tree(&toks, i + 2, &mut vec![ROOT.to_owned()], &mut found);
+        }
+    }
+    found
+}
+
+/// The use-tree at `toks[at..]` under `prefix`; returns the index past it.
+fn walk_tree(
+    toks: &[(usize, Tok)],
+    at: usize,
+    prefix: &mut Vec<String>,
+    found: &mut Vec<(usize, String)>,
+) -> usize {
+    match toks.get(at) {
+        Some((line, Tok::Word(seg))) => {
+            prefix.push(seg.clone());
+            if banned(&prefix[1..]) {
+                found.push((*line, prefix.join("::")));
+            }
+            let end = if toks.get(at + 1).is_some_and(|t| t.1 == Tok::Path) {
+                walk_tree(toks, at + 2, prefix, found)
+            } else {
+                at + 1
+            };
+            prefix.pop();
+            end
+        }
+        Some((_, Tok::Open)) => {
+            let mut i = at + 1;
+            while let Some((_, t)) = toks.get(i) {
+                match t {
+                    Tok::Close => return i + 1,
+                    Tok::Comma => i += 1,
+                    _ => {
+                        let next = walk_tree(toks, i, prefix, found);
+                        i = next.max(i + 1);
+                    }
+                }
+            }
+            i
+        }
+        _ => at,
+    }
+}
+
+fn banned(path: &[String]) -> bool {
+    match path {
+        [first] => MODULES.contains(&first.as_str()) || ITEMS.contains(&first.as_str()),
+        [first, second] => PAIRS.contains(&(first.as_str(), second.as_str())),
+        _ => false,
+    }
+}
+
+/// Words, `::`, braces and commas with their line; comments and string, char and raw-string literals left out.
 fn tokens(src: &str) -> Vec<(usize, Tok)> {
-    let (mut out, mut line, mut chars) = (Vec::new(), 1, src.chars().peekable());
+    let mut out = Vec::new();
+    let (mut line, mut chars) = (1, src.chars().peekable());
     while let Some(c) = chars.next() {
         let mut look = chars.clone();
         match (c, look.next(), look.next()) {
             ('\n', _, _) => line += 1,
-            ('/', Some('/'), _) => while chars.next_if(|c| *c != '\n').is_some() {},
-            ('/', Some('*'), _) => {
-                chars.next();
-                let mut prev = ' ';
-                for c in chars.by_ref() {
-                    if c == '\n' {
-                        line += 1;
-                    }
-                    if prev == '*' && c == '/' {
-                        break;
-                    }
-                    prev = c;
-                }
-            }
+            ('/', Some('/'), _) => skip_to(&mut chars, &mut line, "\n"),
+            ('/', Some('*'), _) => skip_to(&mut chars, &mut line, "*/"),
             ('"', _, _) => skip_string(&mut chars, &mut line, 0),
-            ('\'', Some('\\'), _) => while chars.next().is_some_and(|c| c != '\'') {},
+            ('\'', Some('\\'), _) => skip_to(&mut chars, &mut line, "'"),
             ('\'', Some(_), Some('\'')) => {
                 chars.nth(1);
             }
@@ -66,6 +120,9 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                 chars.next();
                 out.push((line, Tok::Path));
             }
+            ('{', _, _) => out.push((line, Tok::Open)),
+            ('}', _, _) => out.push((line, Tok::Close)),
+            (',', _, _) => out.push((line, Tok::Comma)),
             (c, _, _) if c.is_alphabetic() || c == '_' => {
                 let mut word = String::from(c);
                 while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
@@ -82,18 +139,30 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                 }
                 out.push((line, Tok::Word(word)));
             }
-            (c, _, _) if !c.is_whitespace() => out.push((line, Tok::Punct(c))),
             _ => {}
         }
     }
     out
 }
 
-fn skip_string(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-    line: &mut usize,
-    hashes: usize,
-) {
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// Past the next `end` (counting lines).
+fn skip_to(chars: &mut Chars<'_>, line: &mut usize, end: &str) {
+    let mut tail = String::new();
+    for c in chars.by_ref() {
+        if c == '\n' {
+            *line += 1;
+        }
+        tail.push(c);
+        if tail.ends_with(end) {
+            return;
+        }
+    }
+}
+
+/// Past a string literal's closing quote (and `hashes` `#` for a raw one), counting lines.
+fn skip_string(chars: &mut Chars<'_>, line: &mut usize, hashes: usize) {
     while let Some(c) = chars.next() {
         match c {
             '\\' if hashes == 0 => {
@@ -106,44 +175,7 @@ fn skip_string(
     }
 }
 
-/// The segments of the path (or `use` tree) that starts after `toks[at]`'s `::`, each with its line. Returns the
-/// index after the tree.
-fn tree(toks: &[(usize, Tok)], mut at: usize, found: &mut Vec<(usize, String)>) -> usize {
-    loop {
-        match toks.get(at) {
-            Some((line, Tok::Word(w))) => {
-                found.push((*line, w.clone()));
-                at += 1;
-                if toks.get(at).map(|t| &t.1) == Some(&Tok::Word("as".to_owned())) {
-                    at += 2;
-                }
-                if toks.get(at).map(|t| &t.1) == Some(&Tok::Path) {
-                    at += 1;
-                    continue;
-                }
-                return at;
-            }
-            Some((_, Tok::Punct('{'))) => {
-                at += 1;
-                loop {
-                    at = tree(toks, at, found);
-                    match toks.get(at).map(|t| &t.1) {
-                        Some(Tok::Punct(',')) => at += 1,
-                        Some(Tok::Punct('}')) => return at + 1,
-                        _ => return at,
-                    }
-                    if toks.get(at).map(|t| &t.1) == Some(&Tok::Punct('}')) {
-                        return at + 1;
-                    }
-                }
-            }
-            Some((_, Tok::Punct('*'))) => return at + 1,
-            _ => return at,
-        }
-    }
-}
-
-fn scan(dir: &std::path::Path, found: &mut Vec<String>) {
+fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).expect("src is readable") {
         let path = entry.expect("an entry").path();
         let name = path
@@ -153,42 +185,24 @@ fn scan(dir: &std::path::Path, found: &mut Vec<String>) {
             .to_owned();
         if path.is_dir() {
             if name != "tests" {
-                scan(&path, found);
+                scan_dir(&path, found);
             }
-            continue;
-        }
-        if !name.ends_with(".rs") || name.ends_with("tests.rs") {
-            continue;
-        }
-        let toks = tokens(&std::fs::read_to_string(&path).expect("a source file"));
-        for (i, (line, tok)) in toks.iter().enumerate() {
-            let Tok::Word(word) = tok else { continue };
-            let path_next = toks.get(i + 1).map(|t| &t.1) == Some(&Tok::Path);
-            if word == "tag" && path_next {
-                found.push(format!("{}:{line}: names `tag`", path.display()));
-            }
-            if word != "busbar_plugin_sdk" || !path_next {
-                continue;
-            }
-            let mut segments = Vec::new();
-            tree(&toks, i + 2, &mut segments);
-            for (line, segment) in segments {
-                if MODULES.contains(&segment.as_str()) || ITEMS.contains(&segment.as_str()) {
-                    found.push(format!("{}:{line}: names `{segment}`", path.display()));
-                }
+        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+            for (line, sdk_path) in scan(&std::fs::read_to_string(&path).expect("a source file")) {
+                found.push(format!("{}:{line}: names `{sdk_path}`", path.display()));
             }
         }
     }
 }
 
 #[test]
-fn the_source_names_no_abi_type() {
+fn the_source_names_no_sdk_wire_path() {
     let mut found = Vec::new();
     for krate in [
         env!("CARGO_MANIFEST_DIR"),
         concat!(env!("CARGO_MANIFEST_DIR"), "-plugin"),
     ] {
-        scan(&std::path::Path::new(krate).join("src"), &mut found);
+        scan_dir(&std::path::Path::new(krate).join("src"), &mut found);
     }
     assert!(
         found.is_empty(),
