@@ -19,8 +19,8 @@ name = "busbar_plane_decisions"
 path = "src/lib.rs"
 crate-type = ["rlib"]
 
-# NO FEATURES, ON PURPOSE. A plane compiled two ways is two planes, and the kernel would have no way
-# to tell which one it registered.
+# NO PRODUCT FEATURES, ON PURPOSE. A plane compiled two ways is two planes, and the kernel would have no way
+# to tell which one it registered. `golden` is test-only (workspace test-only-features).
 
 [dependencies]
 base64 = { workspace = true }
@@ -35,6 +35,8 @@ serde = { workspace = true }
 # The far-end reading skips the inside of an answer's strings to the next quote or escape.
 memchr = { workspace = true }
 
+[features]
+# Test-only: the wire golden recorder (the plugin crate's tests/golden) drives this image over the SDK host side.
+golden = ["busbar-plugin-sdk/host"]
+
 [dev-dependencies]
-# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
-busbar-plugin-sdk = { workspace = true, features = ["host"] }
