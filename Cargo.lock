@@ -242,6 +242,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-conformance-capabilities"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "busbar-contract"
 version = "1.6.0"
 source = "git+https://github.com/GetBusbar/busbar?rev=af168f1caf232a3f4440610e78be96a66aed4d60#af168f1caf232a3f4440610e78be96a66aed4d60"
