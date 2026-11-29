@@ -13,8 +13,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use busbar_plugin_sdk::plane::tag;
-use busbar_plugin_sdk::records::{Full, Writer};
+use busbar_plugin_sdk::typed::plane::Sink;
+use busbar_plugin_sdk::typed::Full;
 
 use crate::{doc, spans};
 
@@ -59,11 +59,7 @@ fn text<'a>(entry: Option<&'a [u8]>, key: &str) -> Cow<'a, [u8]> {
 
 /// Write one BODY. Repeated grants contribute slice descriptors, so the SDK can check the full
 /// record against the host's limit before any metadata is copied to the output.
-pub(crate) fn write_body(
-    out: &mut impl Writer,
-    settings: &[u8],
-    names: &[&str],
-) -> Result<(), Full> {
+pub(crate) fn write_body(out: &mut impl Sink, settings: &[u8], names: &[&str]) -> Result<(), Full> {
     let mut granted: BTreeMap<&str, Option<&[u8]>> = BTreeMap::new();
     for &name in names {
         granted.insert(name, None);
@@ -96,58 +92,9 @@ pub(crate) fn write_body(
         parts.push(b"}");
     }
     parts.push(b"]}");
-    out.put_parts(tag::BODY, &parts)
+    out.body_parts(&parts)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use busbar_plugin_sdk::records::{record_size, Fixed, Records};
-
-    fn assert_body(settings: &[u8], names: &[&str], expected: &[u8]) {
-        let size = record_size(expected.len()).unwrap();
-        let mut bytes = vec![0; size];
-        let mut short = Fixed::new(&mut bytes[..size - 1]);
-        assert!(write_body(&mut short, settings, names).is_err());
-        assert!(short.is_empty());
-
-        let mut out = Fixed::new(&mut bytes);
-        write_body(&mut out, settings, names).unwrap();
-        let mut records = Records::new(out.as_bytes());
-        let record = records.next().unwrap().unwrap();
-        assert_eq!(record.tag, tag::BODY);
-        assert_eq!(record.body, expected);
-        assert!(records.next().is_none());
-    }
-
-    #[test]
-    fn a_model_is_its_name_description_and_release_date() {
-        let settings =
-            br#"{"catalog":{"m":{"description":"A \"model\".","release_date":"2026-09-15"}}}"#;
-        assert_body(
-            settings,
-            &["m"],
-            br#"{"models":[{"name":"m","description":"A \"model\".","release_date":"2026-09-15"}]}"#,
-        );
-    }
-
-    #[test]
-    fn a_model_with_no_entry_is_listed_with_empty_strings() {
-        assert_body(
-            b"{}",
-            &["m", "n"],
-            br#"{"models":[{"name":"m","description":"","release_date":""},{"name":"n","description":"","release_date":""}]}"#,
-        );
-        assert_body(b"", &[], br#"{"models":[]}"#);
-    }
-
-    #[test]
-    fn repeated_grants_use_the_last_entry_and_canonical_string_spelling() {
-        let settings = br#"{"catalog":{"m\"":{},"\u006d\"":{"description":"old","description":"\u0041\/\u000A","release_date":false}}}"#;
-        assert_body(
-            settings,
-            &["m\"", "z", "m\""],
-            br#"{"models":[{"name":"m\"","description":"A/\n","release_date":""},{"name":"z","description":"","release_date":""},{"name":"m\"","description":"A/\n","release_date":""}]}"#,
-        );
-    }
-}
+#[path = "tests/listing.rs"]
+mod tests;

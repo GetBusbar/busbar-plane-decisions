@@ -9,16 +9,13 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use busbar_plugin_sdk::fail::{fact, failed, refused, Fail};
-use busbar_plugin_sdk::host::{level, Host};
-use busbar_plugin_sdk::need::ChainBytes;
-use busbar_plugin_sdk::plane::{
-    self, tag, AttemptRec, DescribeExt as _, Forward, PlaneReq, RefusalRec, Respond, Target,
+use busbar_plugin_sdk::host::level;
+use busbar_plugin_sdk::plane;
+use busbar_plugin_sdk::typed::plane::{
+    Answer as Rec, Answers, Body, Items, Out, Piece, Plane, Req, Res, Sink, Staged, Target,
+    LU_TRUNCATED, LU_UNREADABLE, MICROS,
 };
-use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_sdk::records::{ledger, tag as rtag, Out, Records, Reply, U32Rec, Writer};
-use busbar_plugin_sdk::types::Bytes;
-use busbar_plugin_sdk::Plane;
+use busbar_plugin_sdk::typed::{fact, failed, refused, Ctx, Describe, Endpoints, Fail, Plugin};
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
@@ -64,26 +61,19 @@ pub struct Decisions {
 impl Decisions {
     /// RENDER_CATALOG: the members core lists (`arg`: one CAT_MEMBER each), as the jev dialect's
     /// `{"models":[...]}`, one answer: RESPOND, the document type, one BODY, END.
-    fn render_listing(&self, arg: &[u8], out: &mut Out<'_>) -> Result<(), Fail> {
+    fn render_listing(&self, arg: &[u8], out: &mut Out) -> Res {
         let mut names = Vec::new();
-        for record in Records::new(arg) {
-            let record = record?;
-            if record.tag == tag::CAT_MEMBER {
-                names.push(record.text()?);
+        for record in Answers::new(arg) {
+            if let Rec::CatMember(name) = record? {
+                names.push(name);
             }
         }
-        out.put_pod(
-            tag::RESPOND,
-            &Respond {
-                status: 200,
-                flags: 0,
-            },
-        )?;
-        out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+        out.respond(200, 0)?;
+        out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
         if listing::write_body(out, &self.settings, &names).is_err() {
             return Err(Fail::failed(failed::F_LIMIT));
         }
-        out.put(tag::END, &[])?;
+        out.end()?;
         Ok(())
     }
 
@@ -140,7 +130,7 @@ pub struct Session {
 
 /// Retained response fields share the SDK size cap for the upstream head.
 #[derive(Default)]
-struct StatusFields(Reply);
+struct StatusFields(Staged);
 
 impl std::fmt::Debug for StatusFields {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -166,79 +156,62 @@ impl CandidatePreparation {
     }
 }
 
-impl Open for Decisions {
-    async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        config.with(settings::judge)?;
-        let settings = config.with(|bytes| {
-            let mut owned = Vec::with_capacity(bytes.len());
-            owned.extend_from_slice(bytes);
-            owned
-        });
+impl Plugin for Decisions {
+    const SCHEMA: &'static str = settings::SCHEMA;
+
+    fn open(_cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail> {
+        settings::judge(settings)?;
+        let mut owned = Vec::with_capacity(settings.len());
+        owned.extend_from_slice(settings);
         Ok(Self {
-            settings,
+            settings: owned,
             ..Self::default()
         })
     }
 
     /// DRY_RUN: the bag is one JSON object. No endpoint: the dial is core's.
-    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        settings::judge(config)
+    fn check(_cx: Ctx<'static>, settings: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        settings::judge(settings)
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.methods(METHODS).schema(settings::SCHEMA);
-        d.item_text(tag::D_ROOT_TERM, ROOT_TERM);
+        d.root_term(ROOT_TERM);
         for (id, path, ..) in crate::dialect::ROUTES {
-            route_item(d, *id, path);
-            d.item(tag::D_ROUTE_CALLER, &caller_body(*id));
+            d.route(*id, METHOD_POST, 0, path, CALLER_HOLDER);
             // The route's record: every route states it, so none can be mounted unadmitted.
-            d.item(crate::route_record::D_ROUTE_ADMISSION, &DECISION.item(*id));
+            DECISION.state(d, *id);
             // Every refusal on the route is rendered in its dialect's error envelope, core's 401 to
             // an unverified caller included (D311; TypeSafe OpenAPI 0.2.0: `authentication_error`).
             // Core keeps the status, the challenge and the words, so every unverified caller of the
             // route still receives one identical answer.
-            d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(*id));
+            d.refusal_envelope(*id);
         }
         // The model listing, at TypeSafe's `GET /v1/models` and at this plane's own prefix, answered by
         // `render` over the members the caller's grant reaches (a listing opens no unit and moves no
         // money). `/v1/models` is also the LLM plane's listing: core arbitrates a path more than one
         // plane lists on by what the caller may see.
         for (id, path) in listing::ROUTES {
-            d.item_parts(
-                tag::D_ROUTE,
-                &[
-                    &route_record(id, METHOD_GET, plane::ROUTE_CATALOG),
-                    path.as_bytes(),
-                ],
-            );
-            d.item(tag::D_ROUTE_CALLER, &caller_body(id));
-            d.item(crate::route_record::D_ROUTE_ADMISSION, &LISTING.item(id));
-            d.item(tag::D_REFUSAL_ENVELOPE, &envelope_body(id));
+            d.route(id, METHOD_GET, plane::ROUTE_CATALOG, path, CALLER_HOLDER);
+            LISTING.state(d, id);
+            d.refusal_envelope(id);
         }
         for word in crate::dialect::DIALECTS {
-            d.item_text(tag::D_PROVIDER_PROTOCOL, word);
+            d.provider_protocol(word);
         }
         // The default outbound binding of a keyed member per protocol word: core binds the style and
         // settings opaquely when a provider entry states a key and no `auth:` (the plane never sees the key).
         for (index, word) in (0u32..).zip(crate::dialect::DIALECTS) {
             let (style, settings) = crate::dialect::protocol_auth(index, word);
-            d.item_nested(tag::D_PROTOCOL_AUTH, |n| {
-                n.put_text(rtag::TEXT, word)?;
-                n.put_text(rtag::TEXT, style)?;
-                n.put_text(rtag::TEXT, &settings)
-            });
+            d.protocol_auth(word, style, &settings);
         }
-        d.item_text(tag::D_PROVIDER_SCHEMA, PROVIDER_SCHEMA);
+        d.provider_schema(PROVIDER_SCHEMA);
         // Where this plane's members sit in its block: every `models` entry is one member, read by
         // core with its member grammar and served on this plane alone (ROOT-TERM-CUT G4).
         d.upstream_path(MEMBER_PATH);
         // The words core publishes its series under and names its members by. No member-set path: no member
         // set sits in the `decisions:` block.
         for &(slot, word) in METRIC_WORDS {
-            d.item_nested(D_METRIC_LABEL, |n| {
-                n.put_text(ML_SLOT, slot)?;
-                n.put_text(ML_WORD, word)
-            });
+            d.metric_label(slot, word);
         }
         // The generic ledger: every billable class is a thing, and the token classes sum to `tokens`.
         for class in tail::BILLABLE_CLASSES {
@@ -273,14 +246,6 @@ pub(crate) const ROOT_TERM: &str = "decisions";
 /// Where this plane's members sit in its `decisions:` block (D_UPSTREAM_PATH).
 const MEMBER_PATH: &str = "/models/*";
 
-/// `D_METRIC_LABEL` (plane kind, 1.6 growth, describe): one metric word the plane owns; nested `ML_SLOT` then
-/// `ML_WORD`. The pinned SDK does not expose these tags yet, so they are stated raw.
-const D_METRIC_LABEL: u16 = 0x01B6;
-/// `ML_SLOT`: the slot core names (TEXT).
-const ML_SLOT: u16 = 0x01B7;
-/// `ML_WORD`: the plane's word for it (TEXT).
-const ML_WORD: u16 = 0x01B8;
-
 /// The `(slot, word)` pairs this plane states: the label keys core publishes a member set and a member under,
 /// and the nouns it speaks its members in. The plane has no member sets of its own (its settings refuse a
 /// `pools` key), so it states no member-set noun.
@@ -301,85 +266,43 @@ const PROVIDER_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"
 /// billed to someone, so every route admits only a holder.
 const CALLER_HOLDER: u32 = 1;
 
-/// One D_ROUTE item: `RouteRec` (route, methods, flags, reserved zero) then the path pattern. Who may
-/// call is the route's D_ROUTE_CALLER item ([`caller_body`]), never a credential mask.
-fn route_item(d: &mut Describe<'_>, id: u32, path: &str) {
-    d.item_parts(
-        tag::D_ROUTE,
-        &[&route_record(id, METHOD_POST, 0), path.as_bytes()],
-    );
-}
-
-/// A D_ROUTE item's `RouteRec`: the route, the methods, the flags and a reserved zero.
-fn route_record(id: u32, methods: u32, flags: u32) -> [u8; 16] {
-    let mut record = [0u8; 16];
-    record[..4].copy_from_slice(&id.to_le_bytes());
-    record[4..8].copy_from_slice(&methods.to_le_bytes());
-    record[8..12].copy_from_slice(&flags.to_le_bytes());
-    record
-}
-
-/// One D_ROUTE_CALLER item: `RouteCallerRec` (route, caller class).
-fn caller_body(id: u32) -> [u8; 8] {
-    let mut body = [0u8; 8];
-    body[..4].copy_from_slice(&id.to_le_bytes());
-    body[4..].copy_from_slice(&CALLER_HOLDER.to_le_bytes());
-    body
-}
-
-/// One D_REFUSAL_ENVELOPE item: `RouteHeaderRec` (route, reserved zero), no tail.
-fn envelope_body(id: u32) -> [u8; 8] {
-    let mut body = [0u8; 8];
-    body[..4].copy_from_slice(&id.to_le_bytes());
-    body
-}
-
 /// The answer's ledger (SDK rc.2): each count is one LEDGER row, its total in millionths under its class (a
 /// whole count scaled, a fractional one as read). A zero count and an absent one state no row; an absent count
 /// is a gap. A gap (`unread`, or an absent count) states ONE LEDGER_UNREAD: LU_TRUNCATED on a cut answer,
 /// LU_UNREADABLE otherwise.
 fn state_counts(
-    out: &mut impl Writer,
+    out: &mut impl Sink,
     counts: crate::reading::Counts,
     mut unread: bool,
     cut: bool,
 ) -> Result<(), Fail> {
     for units in counts.into_iter().flatten() {
         let total_micros = match units.source {
-            Source::Reported => units.amount.checked_mul(ledger::MICROS),
+            Source::Reported => units.amount.checked_mul(MICROS),
             Source::ReportedMicros => Some(units.amount),
             Source::Absent => None,
         };
         match total_micros {
             Some(0) => {}
             Some(total_micros) => {
-                out.put_ledger(tail::BILLABLE_CLASSES[units.class as usize], total_micros)?;
+                out.ledger(tail::BILLABLE_CLASSES[units.class as usize], total_micros)?;
             }
             None => unread = true,
         }
     }
     if unread {
-        let reason = if cut {
-            ledger::LU_TRUNCATED
-        } else {
-            ledger::LU_UNREADABLE
-        };
-        out.put_ledger_unread(reason)?;
+        let reason = if cut { LU_TRUNCATED } else { LU_UNREADABLE };
+        out.ledger_unread(reason)?;
     }
     Ok(())
 }
 
 impl Plane for Decisions {
     type Session = Session;
+    const METHODS: u64 = METHODS;
 
-    fn request(
-        &self,
-        _h: &Host,
-        req: &PlaneReq<'_>,
-        body: Bytes<'_>,
-        out: &mut Out<'_>,
-    ) -> Result<Session, Fail> {
-        let Some((dialect, op)) = driven::route_of(req.route) else {
+    fn request(&self, _cx: Ctx, req: &Req, body: Body, out: &mut Out) -> Res<Session> {
+        let Some((dialect, op)) = driven::route_of(req.route()) else {
             return Err(Fail::refused_because(
                 refused::R_NOT_FOUND,
                 "the request names no route this plane declares",
@@ -396,11 +319,9 @@ impl Plane for Decisions {
         // own classify contract is no dialect's and takes none.
         let has_attachments = if op != ops::OP_CLASSIFY {
             let types = req
-                .headers
-                .get()
-                .iter()
-                .filter(|pair| pair.name.get().eq_ignore_ascii_case(FIELD_CONTENT_TYPE))
-                .map(|pair| pair.value.get());
+                .headers()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(FIELD_CONTENT_TYPE))
+                .map(|(_, value)| value);
             match crate::dialect::read_form(dialect, types, whole) {
                 Ok(Some((form, has_attachments))) => {
                     session.form = Some(form);
@@ -461,7 +382,7 @@ impl Plane for Decisions {
         // The one conversation turn a hook is shown, built before anything is answered: a dialect
         // that bounds its request bounds it too, and refuses a request whose turn outgrows the
         // bound. A form contributes only its request part, so a form with attachments is incomplete.
-        let projected = req.flags & plane::RQ_PROJECT != 0;
+        let projected = req.flags() & plane::RQ_PROJECT != 0;
         if projected {
             let limit = rules.bound.unwrap_or(usize::MAX);
             if let Err(why) = bounded_projection(facts.document, limit, &mut session.encoded) {
@@ -469,20 +390,16 @@ impl Plane for Decisions {
                 return Ok(session);
             }
         }
-        out.put_pod(tag::FORWARD, &Forward { flags: 0, _r: 0 })?;
+        out.forward(0)?;
         if let Some(model) = model {
-            out.put_fact_text(plane::W_MEMBER, model)?;
+            out.fact_text(plane::W_MEMBER, model)?;
         }
         if projected {
             project(out, model, &facts, !has_attachments, &session.encoded)?;
             session.encoded.clear();
         }
-        session.caller = driven::relayed_fields(
-            req.headers
-                .get()
-                .iter()
-                .map(|pair| (pair.name.get().as_bytes(), pair.value.get())),
-        );
+        session.caller =
+            driven::relayed_fields(req.headers().map(|(name, value)| (name.as_bytes(), value)));
         // The model's place is kept in the whole body: in a form, past the request part's start.
         let offset = session.form.as_ref().map_or(0, |form| form.request.start);
         (session.named, session.model_at) = facts
@@ -495,15 +412,9 @@ impl Plane for Decisions {
         Ok(session)
     }
 
-    fn upstream(
-        &self,
-        _h: &Host,
-        s: &mut Session,
-        target: &Target<'_>,
-        out: &mut Out<'_>,
-    ) -> Result<(), Fail> {
+    fn upstream(&self, _cx: Ctx, s: &mut Session, target: &Target, out: &mut Out) -> Res {
         // A dialect no claim of this plane names is declined, never dialled at another dialect's path.
-        let Some((dialect, request)) = driven::dialect_of(target.protocol.get())
+        let Some((dialect, request)) = driven::dialect_of(target.protocol())
             .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
         else {
             return decline(out, FOREIGN_DIALECT);
@@ -521,7 +432,7 @@ impl Plane for Decisions {
             return decline(out, why);
         }
         s.encoded.clear();
-        let upstream = target.member.get();
+        let upstream = target.member();
         let upstream = (!upstream.is_empty()).then_some(upstream);
         // A classification is rendered by the member's dialect writer; any other request, for a
         // member of another dialect, is read into the IR and rendered by that dialect's writer;
@@ -534,7 +445,7 @@ impl Plane for Decisions {
                 &mut s.encoded,
             )),
             None => {
-                crate::dialect::write_request(dialect, &s.body, target.member.get(), &mut s.encoded)
+                crate::dialect::write_request(dialect, &s.body, target.member(), &mut s.encoded)
             }
         };
         if let Some(Err(why)) = translated {
@@ -553,51 +464,47 @@ impl Plane for Decisions {
         s.status_fields = StatusFields::default();
 
         // The path is the member's base and the claim's target, written as the one record's two parts.
-        let base = target.base_path.get().trim_end_matches('/');
-        out.put_text(rtag::H_METHOD, request.verb)?;
-        out.put_parts(rtag::H_PATH, &[base.as_bytes(), request.target.as_bytes()])?;
+        let base = target.base_path().trim_end_matches('/');
+        out.method(request.verb)?;
+        out.path_parts(&[base.as_bytes(), request.target.as_bytes()])?;
         for (name, value) in request.fields {
             // A form goes on under the caller's own document type: its boundary is the form's.
             let value = match &s.form {
                 Some(form) if name == FIELD_CONTENT_TYPE => form.content_type.as_slice(),
                 _ => value,
             };
-            out.put_pair(rtag::PAIR, name, value)?;
+            out.pair(name, value)?;
         }
         for (name, value) in s.caller.iter() {
             if let Ok(name) = core::str::from_utf8(name) {
-                out.put_pair(rtag::PAIR, name, value)?;
+                out.pair(name, value)?;
             }
         }
         if translated.is_some() {
-            out.put(tag::UP_BODY, &s.encoded)?;
+            out.up_body(&s.encoded)?;
         } else if let Some(parts) = request::splice_parts(
             &s.body,
             s.named.as_ref().zip(s.model_at),
             upstream,
             &mut s.encoded,
         ) {
-            out.put_parts(tag::UP_BODY, &parts)?;
+            out.up_body_parts(&parts)?;
         } else {
-            out.put(tag::UP_BODY, &s.body)?;
+            out.up_body(&s.body)?;
         }
         s.candidate_preparation = CandidatePreparation::Prepared;
         Ok(())
     }
 
-    fn piece(
-        &self,
-        h: &Host,
-        s: &mut Session,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: Bytes<'_>,
-        out: &mut Out<'_>,
-    ) -> Result<(), Fail> {
-        let bytes = bytes.get();
+    fn piece(&self, cx: Ctx, s: &mut Session, piece: Piece, out: &mut Out) -> Res {
+        let Piece {
+            from,
+            exchange,
+            flags,
+            bytes,
+        } = piece;
         match from {
-            plane::FROM_UPSTREAM if exchange == 0 => self.far_end(h, s, flags, bytes, out),
+            plane::FROM_UPSTREAM if exchange == 0 => self.far_end(cx, s, flags, bytes, out),
             // Render exhaustion in the caller's dialect. An all-local failure gets its own 400.
             plane::FROM_CORE if flags & plane::P_EXHAUSTED != 0 => {
                 if let CandidatePreparation::Declined(why) = s.candidate_preparation {
@@ -611,19 +518,13 @@ impl Plane for Decisions {
     }
 
     /// The request is over. Usage was stated with the answer's last piece; nothing is owed.
-    fn end(&self, _h: &Host, _s: Session, _out: &mut Out<'_>) -> Result<(), Fail> {
+    fn end(&self, _cx: Ctx, _s: Session, _out: &mut Out) -> Res {
         Ok(())
     }
 
     /// A hook's REWRITE: the request-stage hook's document replaces the request wholesale
     /// ([`driven::rewritten_read`]). A rewrite naming another model is never a switch of provider.
-    fn rewrite(
-        &self,
-        h: &Host,
-        s: &mut Session,
-        conversation: Bytes<'_>,
-        _out: &mut Out<'_>,
-    ) -> Result<(), Fail> {
+    fn rewrite(&self, cx: Ctx, s: &mut Session, conversation: &[u8], _out: &mut Out) -> Res {
         let routed = match &s.named {
             Some(ModelRead::Text(name)) => name.as_str(),
             _ => "",
@@ -637,7 +538,7 @@ impl Plane for Decisions {
         match driven::rewritten_read(
             document,
             s.named.as_ref(),
-            conversation.get(),
+            conversation,
             routed,
             &mut scratch,
         ) {
@@ -685,7 +586,7 @@ impl Plane for Decisions {
                 "the rewrite names no document this plane can apply",
             )),
             Err(driven::NotApplied::Model(other)) => {
-                cold::rewrite_names_another_model(h, &other.named);
+                cold::rewrite_names_another_model(cx, &other.named);
                 Err(Fail::refused_because(
                     refused::R_INVALID,
                     "a rewrite may not name another model than the request's",
@@ -701,36 +602,22 @@ impl Plane for Decisions {
     /// RENDER_REFUSAL: a core decision, its 401 to an unverified caller included (D311), in the
     /// client's dialect, derived from the route's path.
     /// RENDER_CATALOG: the model listing, in the jev dialect's `ModelMetadataList` shape.
-    fn render(
-        &self,
-        _h: &Host,
-        req: &PlaneReq<'_>,
-        what: u32,
-        arg: Bytes<'_>,
-        out: &mut Out<'_>,
-    ) -> Result<(), Fail> {
+    fn render(&self, _cx: Ctx, req: &Req, what: u32, arg: &[u8], out: &mut Out) -> Res {
         if what == plane::RENDER_CATALOG {
-            return self.render_listing(arg.get(), out);
+            return self.render_listing(arg, out);
         }
         if what != plane::RENDER_REFUSAL {
             return Err(Fail::unsupported());
         }
-        let (status, text) = refusal_of(arg.get())?;
-        let dialect = driven::dialect_at(req.path.get()).unwrap_or(crate::dialect::UNROUTED);
+        let (status, text) = refusal_of(arg)?;
+        let dialect = driven::dialect_at(req.path()).unwrap_or(crate::dialect::UNROUTED);
         respond_local(out, dialect, status, text)
     }
 }
 
 impl Decisions {
     /// One FROM_UPSTREAM piece of exchange 0: its head, a body piece, its end or its failure.
-    fn far_end(
-        &self,
-        h: &Host,
-        s: &mut Session,
-        flags: u32,
-        bytes: &[u8],
-        out: &mut Out<'_>,
-    ) -> Result<(), Fail> {
+    fn far_end(&self, cx: Ctx, s: &mut Session, flags: u32, bytes: &[u8], out: &mut Out) -> Res {
         if flags & plane::P_HEAD != 0 {
             let head = Head::of(bytes)?;
             s.status = Some(head.status);
@@ -745,28 +632,17 @@ impl Decisions {
             // A provider non-success ends target selection. Buffered routes still
             // validate or replace that reply before responding to the caller.
             if let Some(class) = failure_class(head.status) {
-                let attempt = AttemptRec {
-                    verdict: plane::ATT_RELAY,
-                    class,
-                    retry_after_s: head.retry_after_s,
-                };
-                out.put_pod_tail(tag::ATTEMPT, &attempt, b"")?;
+                out.attempt(plane::ATT_RELAY, class, head.retry_after_s, "")?;
             }
             if s.classification.is_none() && !s.far_answer.rendered {
-                out.put_pod(
-                    tag::RESPOND,
-                    &Respond {
-                        status: head.status,
-                        flags: 0,
-                    },
-                )?;
+                out.respond(head.status, 0)?;
                 if let Some(content_type) = head.content_type {
-                    out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, content_type)?;
+                    out.pair(FIELD_CONTENT_TYPE, content_type)?;
                 }
                 // A dialect whose wait is relayed hands it to the caller with its answer.
                 if s.far_answer.relays_wait {
                     if let Some(wait) = head.retry_after {
-                        out.put_pair(rtag::PAIR, crate::codec::FIELD_RETRY_AFTER, wait)?;
+                        out.pair(crate::codec::FIELD_RETRY_AFTER, wait)?;
                     }
                 }
                 write_status_fields(head.status, bytes, out)?;
@@ -778,13 +654,13 @@ impl Decisions {
         }
         let cut = flags & plane::P_ERROR != 0;
         if flags & plane::P_END != 0 || cut {
-            self.finish(h, s, cut, out)?;
+            self.finish(cx, s, cut, out)?;
         }
         Ok(())
     }
 
     /// Read billable usage and deliver or buffer the body as the response mode requires.
-    fn far_end_body(s: &mut Session, bytes: &[u8], out: &mut impl Writer) -> Result<(), Fail> {
+    fn far_end_body(s: &mut Session, bytes: &[u8], out: &mut impl Sink) -> Res {
         if s.status.is_none_or(|status| (200..300).contains(&status)) {
             s.reading.piece(bytes);
         }
@@ -803,13 +679,13 @@ impl Decisions {
                 }
             }
         } else if !bytes.is_empty() {
-            out.put(tag::BODY, bytes)?;
+            out.body(bytes)?;
         }
         Ok(())
     }
 
     /// The far end's answer is over (or cut): the client's last record and the usage it bills.
-    fn finish(&self, h: &Host, s: &mut Session, cut: bool, out: &mut Out<'_>) -> Result<(), Fail> {
+    fn finish(&self, cx: Ctx, s: &mut Session, cut: bool, out: &mut Out) -> Res {
         let mut unreadable = None;
         // INTERFACE-MOVE d1: a cut answer states the counts it read whole and the count the cut hid as
         // LEDGER_UNREAD (LU_TRUNCATED), never a silent zero; a cut non-success states none.
@@ -854,18 +730,18 @@ impl Decisions {
                         .extend_from_slice(crate::codec::CLASSIFICATION_UNAVAILABLE);
                     502
                 };
-                out.put_pod(tag::RESPOND, &Respond { status, flags: 0 })?;
-                out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-                out.put(tag::BODY, &s.encoded)?;
+                out.respond(status, 0)?;
+                out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+                out.body(&s.encoded)?;
             }
-            out.put(tag::END, &[])?;
+            out.end()?;
         }
         // INTERFACE-MOVE rows 11 and 20: a count the plane could not read is never billed as a floor. Its row
         // is dropped and the answer states LEDGER_UNREAD once; the rows it read stand. A count that is present but
         // refused, or absent where the dialect requires it, is the same gap (`unreadable`).
         state_counts(out, counts, unreadable.is_some() || hid, cut)?;
         if let Some((pointer, refused)) = unreadable {
-            self.unreadable_count(h, s, pointer, refused, out)?;
+            self.unreadable_count(cx, s, pointer, refused, out)?;
         }
         Ok(())
     }
@@ -874,12 +750,12 @@ impl Decisions {
     /// count was refused (never replaced by a floor) or absent (stated LEDGER_UNREAD, never floored).
     fn unreadable_count(
         &self,
-        h: &Host,
+        cx: Ctx,
         s: &Session,
         pointer: &'static str,
         refused: bool,
-        out: &mut Out<'_>,
-    ) -> Result<(), Fail> {
+        out: &mut Out,
+    ) -> Res {
         let consequence = if s.reading.native() {
             "unknown or inconsistent native token usage remains unknown; no floor is substituted"
         } else if refused {
@@ -889,10 +765,10 @@ impl Decisions {
         };
         let first = self.first_unreadable(s.far_dialect, pointer);
         let at = if first { level::WARN } else { level::DEBUG };
-        cold::unreadable_count(h, at, pointer, consequence, refused, out)
+        cold::unreadable_count(cx, at, pointer, consequence, refused, out)
     }
 
-    fn rendered_reply(&self, s: &mut Session, out: &mut Out<'_>) -> Result<(), Fail> {
+    fn rendered_reply(&self, s: &mut Session, out: &mut Out) -> Res {
         s.encoded.clear();
         let status = s.status.unwrap_or(502);
         let result = if s.overflow {
@@ -916,25 +792,17 @@ impl Decisions {
             crate::dialect::refusal_body(s.dialect, 502, why, &mut |piece| {
                 s.encoded.extend_from_slice(piece)
             });
-            out.put_pod(
-                tag::RESPOND,
-                &Respond {
-                    status: 502,
-                    flags: 0,
-                },
-            )?;
-            out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-            out.put(tag::BODY, &s.encoded)?;
+            out.respond(502, 0)?;
+            out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+            out.body(&s.encoded)?;
         } else {
-            out.put_pod(tag::RESPOND, &Respond { status, flags: 0 })?;
-            out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+            out.respond(status, 0)?;
+            out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
             if !s.retry_after.is_empty() {
-                out.put_pair(rtag::PAIR, "retry-after", &s.retry_after)?;
+                out.pair("retry-after", &s.retry_after)?;
             }
-            for record in Records::new(s.status_fields.0.as_bytes()) {
-                out.put(rtag::PAIR, record?.body)?;
-            }
-            out.put(tag::BODY, &s.encoded)?;
+            out.staged(&s.status_fields.0)?;
+            out.body(&s.encoded)?;
         }
         Ok(())
     }
@@ -959,18 +827,16 @@ fn far_error(reply: &[u8]) -> decision::Result<FarError<'_>> {
 }
 
 /// Relay all delivered challenges on a 401 or method fields on a 405, in provider order.
-fn write_status_fields(status: u32, bytes: &[u8], out: &mut impl Writer) -> Result<(), Fail> {
+fn write_status_fields(status: u32, bytes: &[u8], out: &mut impl Sink) -> Res {
     let field = match status {
         401 => "www-authenticate",
         405 => "allow",
         _ => return Ok(()),
     };
-    for record in Records::new(bytes) {
-        let record = record?;
-        if record.tag == rtag::PAIR {
-            let (name, value) = record.pair()?;
+    for record in Answers::new(bytes) {
+        if let Rec::Pair(name, value) = record? {
             if name.eq_ignore_ascii_case(field) {
-                out.put_pair(rtag::PAIR, field, value)?;
+                out.pair(field, value)?;
             }
         }
     }
@@ -1002,12 +868,10 @@ impl<'a> Head<'a> {
             retry_after_s: 0,
             retry_after: None,
         };
-        for record in Records::new(bytes) {
-            let record = record?;
-            match record.tag {
-                rtag::H_STATUS => head.status = record.pod::<U32Rec>()?.value,
-                rtag::PAIR => {
-                    let (name, value) = record.pair()?;
+        for record in Answers::new(bytes) {
+            match record? {
+                Rec::HeadStatus(status) => head.status = status,
+                Rec::Pair(name, value) => {
                     if name.eq_ignore_ascii_case(FIELD_CONTENT_TYPE) {
                         head.content_type = Some(value);
                     } else if name.eq_ignore_ascii_case(crate::codec::FIELD_RETRY_AFTER) {
@@ -1046,26 +910,19 @@ fn failure_class(status: u32) -> Option<u32> {
 }
 
 /// ATTEMPT(ATT_DECLINE) alone, with the reason this member cannot serve the request.
-fn decline(out: &mut Out<'_>, why: &str) -> Result<(), Fail> {
-    let attempt = AttemptRec {
-        verdict: plane::ATT_DECLINE,
-        class: plane::FC_PROTOCOL,
-        retry_after_s: 0,
-    };
-    out.put_pod_tail(tag::ATTEMPT, &attempt, why.as_bytes())?;
+fn decline(out: &mut Out, why: &str) -> Res {
+    out.attempt(plane::ATT_DECLINE, plane::FC_PROTOCOL, 0, why)?;
     Ok(())
 }
 
 /// The status and text of the one REFUSAL record core handed over (render's arg, or P_EXHAUSTED's).
-fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
-    for record in Records::new(bytes) {
-        let record = record?;
-        if record.tag == tag::REFUSAL {
-            let (head, text) = record.pod_tail::<RefusalRec>()?;
+fn refusal_of(bytes: &[u8]) -> Res<(u16, &str)> {
+    for record in Answers::new(bytes) {
+        if let Rec::Refusal { status, text, .. } = record? {
             let text = core::str::from_utf8(text).map_err(|_| {
                 Fail::refused_because(refused::R_INVALID, "a refusal's text is not UTF-8")
             })?;
-            return Ok((u16::try_from(head.status).unwrap_or(500), text));
+            return Ok((u16::try_from(status).unwrap_or(500), text));
         }
     }
     Err(Fail::refused_because(
@@ -1077,19 +934,19 @@ fn refusal_of(bytes: &[u8]) -> Result<(u16, &str), Fail> {
 /// RQ_PROJECT: the PJ_* facts and the one CONVERSATION `turn` ([`bounded_projection`]).
 /// The plane reads nothing of the content for itself: no fact is minted from it.
 fn project(
-    out: &mut Out<'_>,
+    out: &mut Out,
     model: Option<&str>,
     facts: &decision::RequestFacts<'_>,
     text_complete: bool,
     turn: &[u8],
-) -> Result<(), Fail> {
+) -> Res {
     if let Some(model) = model {
-        out.put_fact_text(fact::PJ_MEMBER, model)?;
+        out.fact_text(fact::PJ_MEMBER, model)?;
     }
-    out.put_fact(fact::PJ_TOTAL_CHARS, facts.chars() as u64)?;
-    out.put_fact(fact::PJ_STREAM, 0)?;
-    out.put_fact(fact::PJ_TEXT_COMPLETE, u64::from(text_complete))?;
-    out.put(rtag::CONVERSATION, turn)?;
+    out.fact(fact::PJ_TOTAL_CHARS, facts.chars() as u64)?;
+    out.fact(fact::PJ_STREAM, 0)?;
+    out.fact(fact::PJ_TEXT_COMPLETE, u64::from(text_complete))?;
+    out.conversation(turn)?;
     Ok(())
 }
 
@@ -1116,200 +973,5 @@ fn bounded_projection(body: &[u8], limit: usize, bytes: &mut Vec<u8>) -> decisio
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn word(body: &[u8], at: usize) -> u32 {
-        u32::from_le_bytes(body[at * 4..at * 4 + 4].try_into().unwrap())
-    }
-
-    #[test]
-    fn a_route_is_its_record_then_its_path() {
-        let mut body = route_record(2, METHOD_POST, 0).to_vec();
-        body.extend_from_slice(b"/api/evaluate");
-        assert_eq!(word(&body, 0), 2);
-        assert_eq!(word(&body, 1), METHOD_POST);
-        assert_eq!(word(&body, 2), 0);
-        assert_eq!(word(&body, 3), 0);
-        assert_eq!(&body[16..], b"/api/evaluate");
-    }
-
-    /// THE PLANE DECLARES ONE LEDGER SUM (D_LEDGER_SUM): `tokens` over exactly its token classes
-    /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
-    /// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
-    #[test]
-    fn the_tokens_sum_is_the_token_classes() {
-        use busbar_plugin_sdk::unit_sum;
-        let declared = |class: &str| tail::BILLABLE_CLASSES.contains(&class);
-        let body = unit_sum::body(tail::TOKENS_SUM, &tail::TOKEN_CLASSES)
-            .expect("each text fits one length byte");
-        let sum = unit_sum::read(&body, &declared).expect("a loadable sum");
-        assert_eq!(sum.name, "tokens");
-        let members = sum
-            .classes
-            .collect::<Result<Vec<_>, _>>()
-            .expect("judged members");
-        assert_eq!(members, ["input_tokens", "output_tokens"]);
-        let token_classes: Vec<&str> = tail::BILLABLE_CLASSES
-            .iter()
-            .copied()
-            .filter(|class| *class != tail::CLASS_DECISION && *class != tail::CLASS_REQUEST)
-            .collect();
-        assert_eq!(
-            members, token_classes,
-            "the sum is every token class, no other"
-        );
-        assert!(!members.contains(&tail::CLASS_DECISION));
-        assert!(!members.contains(&tail::CLASS_REQUEST));
-    }
-
-    #[test]
-    fn every_route_names_a_dialect_and_an_op_class_it_serves() {
-        for (id, path, dialect, op) in crate::dialect::ROUTES {
-            assert_eq!(driven::route_of(*id), Some((*dialect, *op)));
-            assert!(path.starts_with('/'));
-            assert!((*dialect as usize) < crate::dialect::DIALECTS.len());
-        }
-        assert_eq!(driven::route_of(0), None);
-    }
-
-    #[test]
-    fn a_projection_whose_minimum_size_exceeds_the_limit_does_not_reserve() {
-        let body = b"{}";
-        let expected = br#"{"messages":[{"role":"user","content":"{}"}]}"#;
-        let mut bytes = Vec::new();
-        let too_small = expected.len() - 1;
-        let too_large = Err("decision document exceeds byte limit");
-
-        assert_eq!(bounded_projection(body, too_small, &mut bytes), too_large);
-        assert!(bytes.is_empty());
-        assert_eq!(bytes.capacity(), 0);
-
-        bounded_projection(body, expected.len(), &mut bytes).unwrap();
-        assert_eq!(bytes.as_slice(), expected);
-
-        let capacity = bytes.capacity();
-        assert_eq!(bounded_projection(body, too_small, &mut bytes), too_large);
-        assert!(bytes.is_empty());
-        assert_eq!(bytes.capacity(), capacity);
-    }
-
-    #[test]
-    fn the_projection_is_bounded_after_json_escaping() {
-        let mut bytes = Vec::new();
-        bounded_projection(br#"{"input":"a\"b"}"#, decision::REQUEST_LIMIT, &mut bytes).unwrap();
-        assert_eq!(
-            bytes,
-            br#"{"messages":[{"role":"user","content":"{\"input\":\"a\\\"b\"}"}]}"#
-        );
-        let body = format!(r#"{{"input":"{}"}}"#, "\\\\".repeat(8 * 1024 * 1024));
-        assert!(body.len() < decision::REQUEST_LIMIT);
-        assert!(bounded_projection(body.as_bytes(), decision::REQUEST_LIMIT, &mut bytes).is_err());
-        assert!(bytes.is_empty());
-        // The legacy ingress states no bound: the same turn, whatever its size.
-        assert!(bounded_projection(body.as_bytes(), usize::MAX, &mut bytes).is_ok());
-        assert!(bytes.len() > decision::REQUEST_LIMIT);
-    }
-
-    #[test]
-    fn route_ids_are_unique_and_nonzero() {
-        let mut ids: Vec<u32> = crate::dialect::ROUTES.iter().map(|r| r.0).collect();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), crate::dialect::ROUTES.len());
-        assert!(!ids.contains(&0));
-    }
-
-    #[test]
-    fn the_far_ends_head_is_read_for_status_type_and_wait() {
-        let mut head = Reply::new();
-        head.put_pod(rtag::H_STATUS, &U32Rec { value: 429, _r: 0 })
-            .unwrap();
-        head.put_pair(rtag::PAIR, "Content-Type", b"application/json")
-            .unwrap();
-        head.put_pair(rtag::PAIR, "retry-after", b"7").unwrap();
-        let read = Head::of(head.as_bytes()).unwrap();
-        assert_eq!(read.status, 429);
-        assert_eq!(read.content_type, Some(&b"application/json"[..]));
-        assert_eq!(read.retry_after_s, 7);
-    }
-
-    #[test]
-    fn a_head_without_a_status_is_a_protocol_failure() {
-        let mut head = Reply::new();
-        head.put_pair(rtag::PAIR, "content-type", b"x").unwrap();
-        assert!(Head::of(head.as_bytes()).is_err());
-    }
-
-    #[test]
-    fn only_a_non_success_has_a_failure_class() {
-        assert_eq!(failure_class(200), None);
-        assert_eq!(failure_class(302), None);
-        assert_eq!(failure_class(401), Some(plane::FC_AUTH));
-        assert_eq!(failure_class(402), Some(plane::FC_BILLING));
-        assert_eq!(failure_class(422), Some(plane::FC_CLIENT));
-        assert_eq!(failure_class(429), Some(plane::FC_RATE_LIMIT));
-        assert_eq!(failure_class(500), Some(plane::FC_SERVER));
-        assert_eq!(failure_class(503), Some(plane::FC_OVERLOADED));
-        assert_eq!(failure_class(504), Some(plane::FC_TIMEOUT));
-    }
-
-    #[test]
-    fn a_body_with_a_known_non_success_status_skips_only_the_usage_scan() {
-        let body = br#"{"usage":{"units":2}}"#;
-        for (status, scan) in [
-            (None, true),
-            (Some(199), false),
-            (Some(200), true),
-            (Some(299), true),
-            (Some(300), false),
-            (Some(429), false),
-        ] {
-            for rendered in [false, true] {
-                let mut session = Session {
-                    status,
-                    far_answer: Answer {
-                        rendered,
-                        ..Answer::RELAYED
-                    },
-                    ..Session::default()
-                };
-                let mut out = Reply::new();
-                Decisions::far_end_body(&mut session, body, &mut out).unwrap();
-
-                if scan {
-                    let counts = session.reading.counts(Some(200)).unwrap();
-                    assert_eq!(counts[0].map(|units| units.amount), Some(2));
-                } else {
-                    assert_eq!(session.reading, FarEndReading::default());
-                }
-                if rendered {
-                    assert_eq!(session.classified.as_slice(), body);
-                    assert!(out.is_empty());
-                } else {
-                    let mut records = Records::new(out.as_bytes());
-                    let record = records.next().unwrap().unwrap();
-                    assert_eq!(record.tag, tag::BODY);
-                    assert_eq!(record.body, body);
-                    assert!(records.next().is_none());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_refusal_record_is_read_for_its_status_and_words() {
-        let mut arg = Reply::new();
-        arg.put_pod_tail(
-            tag::REFUSAL,
-            &RefusalRec {
-                status: 429,
-                code: refused::R_RATE_LIMITED,
-            },
-            b"slow down",
-        )
-        .unwrap();
-        assert_eq!(refusal_of(arg.as_bytes()).unwrap(), (429, "slow down"));
-        assert!(refusal_of(&[]).is_err());
-    }
-}
+#[path = "tests/plane.rs"]
+mod tests;

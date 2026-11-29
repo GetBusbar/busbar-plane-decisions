@@ -197,7 +197,7 @@ mod spans;
 /// The plane's one public item: the instance type `plugin!` opens.
 pub use plane::Decisions;
 
-busbar_plugin_sdk::plugin!(Plane, Decisions, former_names: "decisions");
+busbar_plugin_sdk::typed_plugin!(Plane, Decisions, former_names: "decisions");
 
 /// Test-only occurrence counters: how many times a per-request derivation ran, per test thread.
 #[cfg(test)]
