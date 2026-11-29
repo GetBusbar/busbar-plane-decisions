@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
+//! image (describe, check, open; the conformance requests it refuses itself; a forwarded decision per dialect through
+//! `upstream`, the upstream's head, body and end, and `end`; a translated decision; a hook's rewrite; a retried and an
+//! exhausted attempt; an upstream that fails mid-response; a cancelled session; and the refusal and catalog renders)
+//! was recorded from the image before its port to the typed interface, and the image must answer exactly it. A changed
+//! byte fails here with the transcript.
+
+#[allow(dead_code)]
+mod golden;
+
+use busbar_plugin_sdk::fail::refused;
+use busbar_plugin_sdk::plane::{
+    P_BODY, P_END, P_ERROR, P_EXHAUSTED, P_HEAD, RENDER_CATALOG, RENDER_REFUSAL,
+};
+use golden::{catalog, core, head, refusal, up, Open, Render, Req, Script, Step, Tgt};
+
+const SETTINGS: &[u8] =
+    br#"{"models":{"jev":{"provider":"typesafe","upstream_model":"jev-1.13.0"}},"hooks":[]}"#;
+
+const JSON: &[(&str, &str)] = &[("content-type", "application/json")];
+
+/// The member every attempt goes to, in `protocol`'s dialect.
+fn member(protocol: &str) -> Tgt<'_> {
+    Tgt {
+        protocol,
+        member: "jev",
+        upstream: "typesafe",
+        ..Tgt::default()
+    }
+}
+
+fn req(route: u32, path: &'static str, body: &'static [u8]) -> Req<'static> {
+    Req {
+        route,
+        path,
+        headers: JSON,
+        body,
+        ..Req::default()
+    }
+}
+
+/// A forwarded request through one attempt answered `status` with `body`, then ended.
+fn relayed(
+    label: &'static str,
+    request: Req<'static>,
+    protocol: &'static str,
+    status: u32,
+    body: &[u8],
+) -> Script<'static> {
+    Script {
+        label,
+        open: Open::Request(request),
+        steps: vec![
+            Step::Upstream(member(protocol)),
+            up(P_HEAD, head(status, JSON)),
+            up(P_BODY, body.to_vec()),
+            up(P_END, Vec::new()),
+            Step::End,
+        ],
+    }
+}
+
+/// A request the plane answers itself, then ended.
+fn local(label: &'static str, request: Req<'static>) -> Script<'static> {
+    Script {
+        label,
+        open: Open::Request(request),
+        steps: vec![Step::End],
+    }
+}
+
+const JEV: &[u8] = br#"{"model":"jev","state":{"amount":12}}"#;
+const JEV_ANSWER: &[u8] =
+    br#"{"request_id":"req_1","usage":{"units":42},"answers":{"decision":"approve"}}"#;
+const CLASSIFY: &[u8] = br#"{"version":1,"model":"jev","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#;
+const CLASSIFY_ANSWER: &[u8] = br#"{"answers":{"complexity":{"type":"choice","choice":"easy","probabilities":{"easy":0.9,"hard":0.1}}},"usage":{"units":2,"input_tokens":12,"output_tokens":5}}"#;
+const GEMINI: &[u8] =
+    br#"{"model":"jev","input":"text","questions":[{"id":"q1","text":"approve?"}]}"#;
+
+#[test]
+fn the_wire_is_the_recorded_golden() {
+    let scripts = vec![
+        // The conformance requests (testing/conformance/cases.toml) the plane refuses itself.
+        local(
+            "conf.unreadable",
+            req(4, "/v1/decisions", br#"{"input":"text","questions":[]}"#),
+        ),
+        local(
+            "conf.two-models",
+            req(
+                4,
+                "/v1/decisions",
+                br#"{"model":"first","model":"second","input":"text"}"#,
+            ),
+        ),
+        local("conf.jev-not-json", req(1, "/v1/systemone", b"not json")),
+        local("conf.nanojev-open", req(2, "/api/evaluate", b"{")),
+        local(
+            "conf.empty-model",
+            req(1, "/v1/systemone", br#"{"model":"","state":{}}"#),
+        ),
+        local("unknown-route", req(99, "/nowhere", JEV)),
+        // A decision per dialect, relayed.
+        relayed("jev", req(1, "/v1/systemone", JEV), "jev", 200, JEV_ANSWER),
+        relayed(
+            "nanojev",
+            req(2, "/api/evaluate", JEV),
+            "nanojev",
+            200,
+            JEV_ANSWER,
+        ),
+        relayed(
+            "classify",
+            req(3, "/busbar/decisions/v1/classify", CLASSIFY),
+            "jev",
+            200,
+            CLASSIFY_ANSWER,
+        ),
+        relayed(
+            "gemini",
+            req(4, "/v1/decisions", GEMINI),
+            "gemini-decisions",
+            200,
+            JEV_ANSWER,
+        ),
+        relayed(
+            "openai",
+            req(4, "/v1/decisions", GEMINI),
+            "openai-decisions",
+            200,
+            JEV_ANSWER,
+        ),
+        // A jev call sent to a Gemini member: translated both ways.
+        relayed(
+            "translated",
+            req(1, "/v1/systemone", JEV),
+            "gemini-decisions",
+            200,
+            JEV_ANSWER,
+        ),
+        // The far end's own failures: the caller's, relayed; a rate limit, retried then exhausted.
+        relayed(
+            "relayed-422",
+            req(1, "/v1/systemone", JEV),
+            "jev",
+            422,
+            br#"{"detail":{"error_type":"invalid_state","message":"no"}}"#,
+        ),
+        Script {
+            label: "exhausted",
+            open: Open::Request(req(1, "/v1/systemone", JEV)),
+            steps: vec![
+                Step::Upstream(member("jev")),
+                up(P_HEAD, head(429, &[("retry-after", "7")])),
+                up(P_BODY, br#"{"error":{"code":"rate_limited"}}"#.to_vec()),
+                up(P_END, Vec::new()),
+                Step::Upstream(Tgt {
+                    attempt: 1,
+                    ..member("jev")
+                }),
+                up(P_HEAD, head(503, JSON)),
+                up(P_END, Vec::new()),
+                core(
+                    P_EXHAUSTED,
+                    refusal(503, refused::R_NO_ROUTE, "every member failed"),
+                ),
+                Step::End,
+            ],
+        },
+        // An upstream that fails after the client response began.
+        Script {
+            label: "cut",
+            open: Open::Request(req(1, "/v1/systemone", JEV)),
+            steps: vec![
+                Step::Upstream(member("jev")),
+                up(P_HEAD, head(200, JSON)),
+                up(P_BODY, br#"{"request_id":"req_1","usage":{"un"#.to_vec()),
+                up(P_ERROR, refusal(502, refused::R_NO_ROUTE, "reset")),
+                Step::End,
+            ],
+        },
+        // A hook's rewrite of the messages, then the attempt.
+        Script {
+            label: "rewrite",
+            open: Open::Request(req(3, "/busbar/decisions/v1/classify", CLASSIFY)),
+            steps: vec![
+                Step::Rewrite(br#"{"messages":[{"role":"user","text":"rewritten"}]}"#),
+                Step::Upstream(member("jev")),
+                up(P_HEAD, head(200, JSON)),
+                up(P_BODY, CLASSIFY_ANSWER.to_vec()),
+                up(P_END, Vec::new()),
+                Step::End,
+            ],
+        },
+        // A session core cancels (no `end`).
+        Script {
+            label: "cancelled",
+            open: Open::Request(req(1, "/v1/systemone", JEV)),
+            steps: vec![Step::Upstream(member("jev"))],
+        },
+    ];
+    let renders = vec![
+        Render {
+            label: "refusal.jev",
+            req: req(1, "/v1/systemone", b""),
+            what: RENDER_REFUSAL,
+            arg: refusal(401, refused::R_AUTH_REQUIRED, "a credential is required"),
+        },
+        Render {
+            label: "refusal.gemini",
+            req: req(4, "/v1/decisions", b""),
+            what: RENDER_REFUSAL,
+            arg: refusal(402, refused::R_BUDGET, "over budget"),
+        },
+        Render {
+            label: "catalog.busbar",
+            req: Req {
+                method: "GET",
+                ..req(5, "/busbar/decisions/v1/models", b"")
+            },
+            what: RENDER_CATALOG,
+            arg: catalog(&["jev"]),
+        },
+        Render {
+            label: "catalog.v1",
+            req: Req {
+                method: "GET",
+                ..req(6, "/v1/models", b"")
+            },
+            what: RENDER_CATALOG,
+            arg: catalog(&["jev"]),
+        },
+    ];
+    let wire = golden::plane(
+        &busbar_plane_decisions::PLUGIN,
+        SETTINGS,
+        &scripts,
+        &renders,
+    );
+    assert!(
+        wire == include_str!("wire_golden.txt"),
+        "the wire moved; this image answers:\n<<<GOLDEN\n{wire}GOLDEN>>>"
+    );
+}
