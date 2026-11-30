@@ -3,8 +3,8 @@
 
 //! The wire golden recorder for a plane image (test code; the engine's busbar-plugin-test `golden`, which this
 //! repository does not link). It drives this plugin's linked image through its real entries, the crossings core
-//! makes (describe, check, open, then each session's `request` or `probe`, `upstream`, `piece`, `rewrite`, `channel`
-//! and `end`, and each sessionless `render`), and records every answer byte for byte, one line per crossing:
+//! makes (describe, check, open, then each session's `request`, `upstream`, `piece`, `rewrite` and
+//! `end`, and each sessionless `render`), and records every answer byte for byte, one line per crossing:
 //! `<label> <status> <hex>`. Equal transcripts are identical wire bytes.
 //!
 //! The host is deterministic: both clocks read fixed values, `random` answers a counter's mix, and the crypto
@@ -27,9 +27,9 @@ use busbar_plugin_sdk::records::{tag, Reply, U32Rec, Writer};
 use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Status, Str};
 
 /// The fixed wall clock: 2026-01-01T00:00:00Z in nanoseconds.
-pub const WALL_NS: u64 = 1_767_225_600_000_000_000;
+const WALL_NS: u64 = 1_767_225_600_000_000_000;
 /// The fixed monotonic clock, and the `mono_ns` every call carries.
-pub const MONO_NS: u64 = 1_000_000_000_000;
+const MONO_NS: u64 = 1_000_000_000_000;
 
 /// FNV-1a 64 over `parts`, seeded by `lane`.
 fn lane(seed: u64, parts: &[&[u8]], lane: usize) -> u64 {
@@ -218,7 +218,7 @@ impl Req<'_> {
     }
 }
 
-/// One upstream attempt (or probe target) as core hands it to `upstream`, `probe` or `channel`.
+/// One upstream attempt as core hands it to `upstream`.
 #[derive(Clone, Copy)]
 pub struct Tgt<'a> {
     pub attempt: u32,
@@ -276,7 +276,6 @@ impl Tgt<'_> {
 /// How a session opens.
 pub enum Open<'a> {
     Request(Req<'a>),
-    Probe(Tgt<'a>),
 }
 
 /// One call on an open session.
@@ -289,7 +288,6 @@ pub enum Step<'a> {
         bytes: Vec<u8>,
     },
     Rewrite(&'a [u8]),
-    Channel(Tgt<'a>),
     End,
 }
 
@@ -323,16 +321,6 @@ pub fn up(flags: u32, bytes: Vec<u8>) -> Step<'static> {
 pub fn core(flags: u32, bytes: Vec<u8>) -> Step<'static> {
     Step::Piece {
         from: wire::FROM_CORE,
-        exchange: 0,
-        flags,
-        bytes,
-    }
-}
-
-/// A client piece on exchange 0.
-pub fn client(flags: u32, bytes: Vec<u8>) -> Step<'static> {
-    Step::Piece {
-        from: wire::FROM_CLIENT,
         exchange: 0,
         flags,
         bytes,
@@ -421,15 +409,6 @@ pub fn plane(
                     })
                 })
             }),
-            Open::Probe(tgt) => cross(&mut log, &format!("{label}.probe"), |lease| {
-                tgt.with(|t| {
-                    wire::pack::probe(MONO_NS, t, |call| {
-                        let (status, opened) = inst.open_session(wire::slot::probe, call, lease);
-                        session = opened;
-                        status
-                    })
-                })
-            }),
         }
         for (n, step) in script.steps.iter().enumerate() {
             let Some(s) = session.as_mut() else { break };
@@ -463,13 +442,6 @@ pub fn plane(
                         })
                     })
                 }
-                Step::Channel(tgt) => cross(&mut log, &format!("{label}.{n}.channel"), |lease| {
-                    tgt.with(|t| {
-                        wire::pack::channel(MONO_NS, t, |call| {
-                            s.call(wire::slot::channel, call, lease)
-                        })
-                    })
-                }),
                 Step::End => {
                     let s = session.take().expect("an open session");
                     cross(&mut log, &format!("{label}.{n}.end"), |lease| {

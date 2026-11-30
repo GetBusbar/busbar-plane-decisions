@@ -10,7 +10,6 @@
 //!
 //! The fixtures are shaped as those tools write them. The driver's code is included here as it is.
 
-#[allow(dead_code)]
 #[path = "../examples/conformance_report/report.rs"]
 mod report;
 
