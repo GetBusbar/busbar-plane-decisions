@@ -218,6 +218,15 @@ pub(crate) const fn usage(far: u32) -> &'static Usage {
     }
 }
 
+/// The header a keyed member of the `dialect` presents its key in, when that is not the
+/// `Authorization: Bearer` default.
+pub(crate) const fn key_header(dialect: u32) -> Option<&'static str> {
+    match dialect {
+        DIALECT_GEMINI => Some(gemini_decisions::KEY_HEADER),
+        _ => None,
+    }
+}
+
 /// The request a classify `request` asks of a member of the `target` dialect, for `upstream`
 /// (else the caller's own model), appended to `out`: the dialect's writer renders the contract,
 /// else names why this request has no request of that dialect.

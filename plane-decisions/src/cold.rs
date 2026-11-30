@@ -82,11 +82,10 @@ pub(crate) fn unreadable_count(
 #[inline(never)]
 pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {
     let mut settings = String::new();
-    let style = if dialect == crate::dialect::DIALECT_GEMINI {
+    let style = if let Some(header) = crate::dialect::key_header(dialect) {
         let _ = write!(
             settings,
-            "{{\"header\":\"{}\",\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}",
-            crate::dialect::gemini_decisions::KEY_HEADER
+            "{{\"header\":\"{header}\",\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}",
         );
         STYLE_API_KEY
     } else {
