@@ -29,7 +29,11 @@
     {"id": "tiers", "on": "request", "at": {"classify": "/body/tiers", "jev": "/body/questions"}, "value": {"jev": {"complexity": {"criteria": {"easy": "{\"description\":\"A short factual answer\",\"examples\":[]}", "hard": "{\"description\":\"Multi-step reasoning across sources\",\"examples\":[\"Plan a migration\"]}"}, "instructions": "Select the tier that best describes the complexity of the latest user request, using preceding messages only as context.", "type": "choice"}}}},
     {"id": "label", "on": "answer", "at": {"jev": "/body/answers/complexity/choice", "classify": "/body/label"}},
     {"id": "confidence", "on": "answer", "at": {"jev": "/body/answers/complexity/confidence", "classify": "/body/confidence"}},
-    {"id": "probabilities", "on": "answer", "at": {"jev": "/body/answers/complexity/probabilities", "classify": "/body/probabilities"}}
+    {"id": "probabilities", "on": "answer", "at": {"jev": "/body/answers/complexity/probabilities", "classify": "/body/probabilities"}},
+    {"id": "usage", "on": "answer", "at": {"jev": "/body/usage"}}
+  ],
+  "dropped": [
+    {"fact": "usage", "caller": "classify", "upstream": "jev", "doc": "docs/decisions.md", "says": "decision: the answer is marked usage-unread (no floor, no estimate)", "audit": "plane-usage-unread"}
   ],
   "units": {"input_tokens": 40, "output_tokens": 2, "request": 1}
 }
