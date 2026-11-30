@@ -1,0 +1,36 @@
+# What this plane supports, as claimed (busbar.plane.features/1; busbar-release docs/CONFORMANCE-FEATURES.md).
+# busbar-conformance runs third-party conformance cases for exactly these features. A case judging an unclaimed
+# feature does not count and is published as unclaimed.
+# DRAFT, PENDING OWNER REVIEW: ids and claims follow the claimed-surface proposal of 30 Nov (W9X-C). Ambiguous and
+# contradicted claims are commented out below, each naming the owner decision it waits on.
+schema = "busbar.plane.features/1"
+plane = "decisions"
+
+[[feature]]
+id = "decisions.jev.systemone"
+description = "POST /v1/systemone, JSON and multipart, relayed"
+claimed_in = ["docs/decisions.md:39", "docs/decisions.md:46-49", "marketing:website/src/pages/planes/decisions.astro:228"]
+
+[[feature]]
+id = "decisions.jev.models_list"
+description = "GET /v1/models in the jev shape"
+claimed_in = ["docs/decisions.md:44"]
+
+[[feature]]
+id = "decisions.openai.decisions"
+description = "POST /v1/decisions relayed to OpenAI"
+claimed_in = ["docs/decisions.md:40-42", "marketing:website/src/pages/planes/decisions.astro:228"]
+
+[[feature]]
+id = "decisions.gemini.decisions"
+description = "POST /v1/decisions translated to Google POST /v1beta/decisions"
+claimed_in = ["docs/decisions.md:40", "docs/decisions.md:62-75"]
+
+[[feature]]
+id = "decisions.nanojev.evaluate"
+description = "POST /api/evaluate (NanoJev)"
+claimed_in = ["docs/decisions.md:39", "marketing:website/src/pages/planes/decisions.astro:228"]
+
+# Waiting on owner decision D9: the named jev hosts (Liquid, Upstage, OpenRouter, Ollama, Strands Decider, CLM)
+# at decisions.astro:232-234; no third-party case covers a named vendor.
+# [[feature]] id = "decisions.jev.named_hosts"
