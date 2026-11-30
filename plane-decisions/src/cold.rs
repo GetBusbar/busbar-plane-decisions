@@ -74,3 +74,42 @@ pub(crate) fn unreadable_count(
     }
     Ok(())
 }
+
+/// The default outbound binding a keyed member of the `dialect` (index) states when it names no
+/// `auth:` (D_PROTOCOL_AUTH): the style word and its settings JSON. Core binds both opaquely. Built
+/// once per protocol word at describe, never on a request's way.
+#[cold]
+#[inline(never)]
+pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {
+    let mut settings = String::new();
+    let style = if dialect == crate::dialect::DIALECT_GEMINI {
+        let _ = write!(
+            settings,
+            "{{\"header\":\"{}\",\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}",
+            crate::dialect::gemini_decisions::KEY_HEADER
+        );
+        STYLE_API_KEY
+    } else {
+        let _ = write!(
+            settings,
+            "{{\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
+        );
+        STYLE_BEARER
+    };
+    (style, settings)
+}
+
+/// The style word of a key presented in a named header.
+const STYLE_API_KEY: &str = "api-key";
+
+/// The style word of a key presented as `Authorization: Bearer`.
+const STYLE_BEARER: &str = "bearer";
+
+/// The settings an opened instance retains, copied once at open (never on a request's way).
+#[cold]
+#[inline(never)]
+pub(crate) fn retained_settings(settings: &[u8]) -> Vec<u8> {
+    let mut owned = Vec::with_capacity(settings.len());
+    owned.extend_from_slice(settings);
+    owned
+}

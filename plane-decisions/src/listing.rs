@@ -10,7 +10,6 @@
 //! are the operator's `catalog:` entry for it in the `decisions:` block this plane was opened with;
 //! a member with no entry is listed with empty strings, never left out.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use busbar_plugin_sdk::typed::plane::Sink;
@@ -21,47 +20,31 @@ use crate::{doc, spans};
 /// The listing routes, `(route id, path)`: this plane's own prefix, and TypeSafe's path.
 pub(crate) const ROUTES: [(u32, &str); 2] = [(5, "/busbar/decisions/v1/models"), (6, "/v1/models")];
 
-/// A granted model's escaped name and the two JSON strings the operator states for it.
-struct Model<'a> {
-    head: Vec<u8>,
-    description: Cow<'a, [u8]>,
-    release_date: Cow<'a, [u8]>,
-}
-
-impl<'a> Model<'a> {
-    fn new(name: &str, entry: Option<&'a [u8]>) -> Self {
-        let mut head = Vec::new();
-        head.extend_from_slice(br#"{"name":"#);
-        doc::push_string(&mut head, name.bytes());
-        head.extend_from_slice(br#","description":"#);
-        Self {
-            head,
-            description: text(entry, "description"),
-            release_date: text(entry, "release_date"),
-        }
-    }
-}
-
-/// Borrow plain JSON strings in place. Re-spell escaped metadata once per distinct granted name.
-fn text<'a>(entry: Option<&'a [u8]>, key: &str) -> Cow<'a, [u8]> {
+/// Write one of a granted model's JSON strings the operator states for it: a plain JSON string in
+/// place, escaped metadata re-spelled.
+fn text(body: &mut Vec<u8>, entry: Option<&[u8]>, key: &str) {
     let stated = entry
         .and_then(|entry| doc::member(entry, key))
         .and_then(doc::trimmed)
         .filter(|value| value.first() == Some(&b'"'));
     let value = stated.unwrap_or(br#""""#);
-    if !value.contains(&b'\\') {
-        return Cow::Borrowed(value);
+    if value.contains(&b'\\') {
+        doc::push_string(body, doc::Unescaped::of(value));
+    } else {
+        body.extend_from_slice(value);
     }
-    let mut escaped = Vec::new();
-    doc::push_string(&mut escaped, doc::Unescaped::of(value));
-    Cow::Owned(escaped)
 }
 
-/// Write one BODY. Repeated grants contribute slice descriptors, so the SDK can check the full
-/// record against the host's limit before any metadata is copied to the output.
-pub(crate) fn write_body(out: &mut impl Sink, settings: &[u8], names: &[&str]) -> Result<(), Full> {
+/// Write one BODY, built in `body` (the instance's reused listing buffer, cleared here). The SDK
+/// checks the full record against the host's limit before it is copied to the output.
+pub(crate) fn write_body<'n>(
+    out: &mut impl Sink,
+    settings: &[u8],
+    names: impl Iterator<Item = &'n str> + Clone,
+    body: &mut Vec<u8>,
+) -> Result<(), Full> {
     let mut granted: BTreeMap<&str, Option<&[u8]>> = BTreeMap::new();
-    for &name in names {
+    for name in names.clone() {
         granted.insert(name, None);
     }
     if !granted.is_empty() {
@@ -75,24 +58,25 @@ pub(crate) fn write_body(out: &mut impl Sink, settings: &[u8], names: &[&str]) -
             });
         }
     }
-    let mut models = BTreeMap::new();
-    for (name, entry) in granted {
-        models.insert(name, Model::new(name, entry));
-    }
-    let mut parts: Vec<&[u8]> = vec![br#"{"models":["#];
-    for (i, name) in names.iter().enumerate() {
+    body.clear();
+    body.extend_from_slice(br#"{"models":["#);
+    for (i, name) in names.enumerate() {
         if i != 0 {
-            parts.push(b",");
+            body.push(b',');
         }
-        let model = &models[name];
-        parts.push(&model.head);
-        parts.push(&model.description);
-        parts.push(br#","release_date":"#);
-        parts.push(&model.release_date);
-        parts.push(b"}");
+        let entry = granted.get(name).copied().flatten();
+        body.extend_from_slice(br#"{"name":"#);
+        doc::push_string(body, name.bytes());
+        body.extend_from_slice(br#","description":"#);
+        text(body, entry, "description");
+        body.extend_from_slice(br#","release_date":"#);
+        text(body, entry, "release_date");
+        body.push(b'}');
     }
-    parts.push(b"]}");
-    out.body_parts(&parts)
+    body.extend_from_slice(b"]}");
+    let written = out.body(body);
+    body.clear();
+    written
 }
 
 #[cfg(test)]

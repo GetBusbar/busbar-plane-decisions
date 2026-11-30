@@ -21,11 +21,11 @@ fn assert_body(settings: &[u8], names: &[&str], expected: &[u8]) {
     let size = record_size(expected.len()).unwrap();
     let mut bytes = vec![0; size];
     let mut short = Block(Fixed::new(&mut bytes[..size - 1]));
-    assert!(write_body(&mut short, settings, names).is_err());
+    assert!(write_body(&mut short, settings, names.iter().copied(), &mut Vec::new()).is_err());
     assert!(short.0.is_empty());
 
     let mut out = Block(Fixed::new(&mut bytes));
-    write_body(&mut out, settings, names).unwrap();
+    write_body(&mut out, settings, names.iter().copied(), &mut Vec::new()).unwrap();
     let mut records = Records::new(out.0.as_bytes());
     let record = records.next().unwrap().unwrap();
     assert_eq!(record.tag, tag::BODY);

@@ -56,21 +56,33 @@ pub struct Decisions {
     /// Each `(dialect, member)` whose unreadable count this instance has warned of: unreadable usage is
     /// benign-recurring, warned once per instance and member, and logged at debug after that.
     unreadable: Mutex<BTreeSet<(u32, &'static str)>>,
+    /// The model listing's body, reused by every render and cleared per use.
+    listing: Mutex<Vec<u8>>,
 }
 
 impl Decisions {
     /// RENDER_CATALOG: the members core lists (`arg`: one CAT_MEMBER each), as the jev dialect's
     /// `{"models":[...]}`, one answer: RESPOND, the document type, one BODY, END.
     fn render_listing(&self, arg: &[u8], out: &mut Out) -> Res {
-        let mut names = Vec::new();
         for record in Answers::new(arg) {
-            if let Rec::CatMember(name) = record? {
-                names.push(name);
-            }
+            record?;
         }
+        let names = Answers::new(arg).filter_map(|record| match record {
+            Ok(Rec::CatMember(name)) => Some(name),
+            _ => None,
+        });
         out.respond(200, 0)?;
         out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-        if listing::write_body(out, &self.settings, &names).is_err() {
+        let written = listing::write_body(
+            out,
+            &self.settings,
+            names,
+            &mut self
+                .listing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if written.is_err() {
             return Err(Fail::failed(failed::F_LIMIT));
         }
         out.end()?;
@@ -161,10 +173,8 @@ impl Plugin for Decisions {
 
     fn open(_cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail> {
         settings::judge(settings)?;
-        let mut owned = Vec::with_capacity(settings.len());
-        owned.extend_from_slice(settings);
         Ok(Self {
-            settings: owned,
+            settings: cold::retained_settings(settings),
             ..Self::default()
         })
     }
@@ -201,7 +211,7 @@ impl Plugin for Decisions {
         // The default outbound binding of a keyed member per protocol word: core binds the style and
         // settings opaquely when a provider entry states a key and no `auth:` (the plane never sees the key).
         for (index, word) in (0u32..).zip(crate::dialect::DIALECTS) {
-            let (style, settings) = crate::dialect::protocol_auth(index, word);
+            let (style, settings) = cold::protocol_auth(index, word);
             d.protocol_auth(word, style, &settings);
         }
         d.provider_schema(PROVIDER_SCHEMA);

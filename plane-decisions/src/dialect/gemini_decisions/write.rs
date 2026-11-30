@@ -45,6 +45,7 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     input(request, &mut out)?;
     out.raw(b"],\"questions\":{");
     for (at, question) in request.questions().enumerate() {
+        let question = question?;
         if at != 0 {
             out.raw(b",");
         }
