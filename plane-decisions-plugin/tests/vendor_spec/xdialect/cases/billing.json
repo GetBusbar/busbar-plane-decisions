@@ -217,6 +217,13 @@
           }
         }
       }
+    },
+    {
+      "id": "usage",
+      "on": "answer",
+      "at": {
+        "jev": "/body/usage"
+      }
     }
   ],
   "set": {
@@ -228,6 +235,16 @@
       }
     ]
   },
+  "dropped": [
+    {
+      "fact": "usage",
+      "caller": "jev",
+      "upstream": "jev",
+      "doc": "docs/decisions.md",
+      "says": "decision: the answer is marked usage-unread (no floor, no estimate)",
+      "audit": "plane-usage-unread"
+    }
+  ],
   "units": {},
   "units_by_upstream": {
     "jev": {
