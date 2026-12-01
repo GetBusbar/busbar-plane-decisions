@@ -1,7 +1,7 @@
 //! The plane's decision IR: a typed-question request (its input, its media, its ordered questions,
 //! each a predicate, a choice or a score with its options) that a dialect's reader states and a
 //! dialect's writer renders. Nothing is copied out of the caller's document: the IR borrows the
-//! bytes it was read from. The request retains bounded question descriptors; options borrow their
+//! bytes it was read from. Questions and options are read again, as they are reached, from their
 //! original arrays. JSON syntax, escaping and spans use the plane's codec seam.
 
 use super::request;
@@ -61,30 +61,41 @@ pub(crate) struct Request<'a> {
     /// The caller's audio and videos, where the request has them.
     pub(crate) audio: Option<&'a [u8]>,
     pub(crate) videos: Option<&'a [u8]>,
-    /// Validated questions, carrying spans into the caller's document.
-    questions: Vec<Question<'a>>,
+    /// The validated questions array, read again as it is reached.
+    questions: &'a [u8],
+    /// How many questions it holds.
+    len: usize,
+    /// The reader that judged the array, stating each question as it is reached.
+    question: for<'b> fn(&'b [u8]) -> Result<Question<'b>>,
 }
 
 impl<'a> Request<'a> {
     pub(crate) fn new(
         input: &'a [u8],
         (audio, videos): (Option<&'a [u8]>, Option<&'a [u8]>),
-        questions: Vec<Question<'a>>,
+        (questions, len): (&'a [u8], usize),
+        question: for<'b> fn(&'b [u8]) -> Result<Question<'b>>,
     ) -> Self {
         Self {
             input,
             audio,
             videos,
             questions,
+            len,
+            question,
         }
     }
 
     pub(crate) fn question_count(&self) -> usize {
-        self.questions.len()
+        self.len
     }
 
-    pub(crate) fn questions(&self) -> impl Iterator<Item = &Question<'a>> {
-        self.questions.iter()
+    /// The questions, in order.
+    pub(crate) fn questions(&self) -> impl Iterator<Item = Result<Question<'a>>> {
+        doc::Elems::new(self.questions)
+            .into_iter()
+            .flatten()
+            .map(self.question)
     }
 }
 

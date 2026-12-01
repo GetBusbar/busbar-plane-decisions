@@ -1970,7 +1970,7 @@ fn the_plane_never_searches_a_body_it_already_read() {
 
     let plane = include_str!("../plane.rs");
     assert!(plane.contains("request::splice_parts("));
-    assert!(plane.contains("out.put_parts(tag::UP_BODY, &parts)"));
+    assert!(plane.contains("out.up_body_parts(&parts)"));
     assert_eq!(
         plane.matches("crate::dialect::read_facts(").count(),
         2,

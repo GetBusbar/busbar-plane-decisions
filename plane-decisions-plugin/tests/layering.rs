@@ -965,7 +965,7 @@ fn the_scanner_reads_identifiers_and_literals_not_comments() {
 fn dialect_words_skip_test_items_and_count_adjacent_production_code() {
     let sample = r##"
         //! Gemini docs
-        #[allow(dead_code)]
+        #[doc(hidden)]
         #[cfg(test)]
         pub(crate) mod gemini_tests { const VENDOR: &str = "openai"; }
         #[cfg(not(test))]

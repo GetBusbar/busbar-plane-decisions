@@ -29,8 +29,8 @@ busbar-plane-decisions = { path = "../plane-decisions" }
 busbar-plugin-sdk = { workspace = true }
 
 [dev-dependencies]
-# The suites open this crate's own cdylib WITH the entry on.
-busbar-plane-decisions-plugin = { path = ".", features = ["dropped-in"] }
+# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
+busbar-plane-decisions = { path = "../plane-decisions", features = ["golden"] }
 # Parse Rust scopes and preserve source token spelling for the layering guard.
 proc-macro2 = { workspace = true }
 syn = { workspace = true }

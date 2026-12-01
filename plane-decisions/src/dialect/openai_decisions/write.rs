@@ -16,10 +16,11 @@ pub(crate) fn answer(
     out.string(answer.model);
     out.raw(b",\"answers\":[");
     for (at, question) in request.questions().enumerate() {
+        let question = question?;
         if at != 0 {
             out.raw(b",");
         }
-        let verdict = answer.verdict(at, question)?;
+        let verdict = answer.verdict(at, &question)?;
         out.raw(b"{");
         if let Some(name) = question.name {
             out.raw(b"\"name\":");

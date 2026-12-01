@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # RENDERED by `busbar-release plugin heal`, in part: the busbar-plugin-sdk row and the block between the BEGIN
-# and END RENDERED markers in [patch.crates-io]. The row names the engine on the forge by the sdk tag of the
-# `.busbar-ref` revision (git, tag, and version = the tag's version). The block is core's root
-# [patch.crates-io] at that revision, the rows this Cargo.lock reaches, only while the sdk's json or memio
-# feature is on (a patch applies only at the consuming root). Heal rewrites both, so a hand edit is overwritten.
-# Everything else in this file is this repository's own.
+# and END RENDERED markers in [patch.crates-io]. The row names the engine on the forge at the `.busbar-ref`
+# revision: by that commit (rev, the default) or, with `heal --sdk-tag`, by its sdk-v tag; version = the sdk's
+# version there. The block is core's root [patch.crates-io] at that revision, the rows this Cargo.lock reaches,
+# only while the sdk's json or memio feature is on (a patch applies only at the consuming root). Heal rewrites
+# both, so a hand edit is overwritten. Everything else in this file is this repository's own.
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
 # busbar build links) and the thin cdylib that packages it as a droppable `kind: plane` plugin
@@ -31,7 +31,7 @@ members = [
 [workspace.metadata.busbar]
 # No feature of this workspace starts `test` or forwards to the contract's test-support, abi-scan or
 # test-seal, or to a loader or facade feature: the honest list is empty.
-test-only-features = []
+test-only-features = ["golden"]
 
 [workspace.package]
 edition = "2021"
@@ -63,7 +63,7 @@ large_futures = "deny"
 
 [workspace.dependencies]
 # THE ONE busbar crate a plugin names: the plugin SDK, from the engine on the forge (heal renders this row by tag `sdk-v1.6.0-rc.2`).
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "d329b994962b962dee9b107020902841f4bbeaab", version = "=1.6.0-rc.2" }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "e0ff7d50526e80547e53be81129f4bdaaa46ff68", version = "=1.6.0-rc.2" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -166,7 +166,7 @@ ulid = "1"
 
 
 [patch.crates-io]
-# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar e94a9cf2e6e09ac2c9c295547648ac9016c7d908 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
+# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 407f4613352ef2960984e4876fde31ce5a633e15 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }

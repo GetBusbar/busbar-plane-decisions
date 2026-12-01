@@ -9,8 +9,6 @@ pub(crate) mod jev;
 pub(crate) mod nanojev;
 pub(crate) mod openai_decisions;
 
-use std::fmt::Write as _;
-
 use crate::doc::Put;
 use crate::ir::answer::Answer;
 use crate::ir::classify;
@@ -70,33 +68,6 @@ pub(crate) const HEAD_READ: &[&str] = &[
     "x-stainless-*",
     "x-goog-*",
 ];
-
-/// The default outbound binding a keyed member of the `dialect` (index) states when it names no
-/// `auth:` (D_PROTOCOL_AUTH): the style word and its settings JSON. Core binds both opaquely.
-pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {
-    let mut settings = String::new();
-    let style = if dialect == DIALECT_GEMINI {
-        let _ = write!(
-            settings,
-            "{{\"header\":\"{}\",\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}",
-            gemini_decisions::KEY_HEADER
-        );
-        STYLE_API_KEY
-    } else {
-        let _ = write!(
-            settings,
-            "{{\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
-        );
-        STYLE_BEARER
-    };
-    (style, settings)
-}
-
-/// The style word of a key presented in a named header.
-const STYLE_API_KEY: &str = "api-key";
-
-/// The style word of a key presented as `Authorization: Bearer`.
-const STYLE_BEARER: &str = "bearer";
 
 /// How the core carries an answer of a member of the `far` dialect to the caller ([`Answer`]).
 pub(crate) const fn answer(far: u32) -> Answer {
@@ -244,6 +215,15 @@ pub(crate) const fn usage(far: u32) -> &'static Usage {
         DIALECT_GEMINI => &gemini_decisions::USAGE,
         DIALECT_OPENAI => &openai_decisions::USAGE,
         _ => &jev::USAGE,
+    }
+}
+
+/// The header a keyed member of the `dialect` presents its key in, when that is not the
+/// `Authorization: Bearer` default.
+pub(crate) const fn key_header(dialect: u32) -> Option<&'static str> {
+    match dialect {
+        DIALECT_GEMINI => Some(gemini_decisions::KEY_HEADER),
+        _ => None,
     }
 }
 
