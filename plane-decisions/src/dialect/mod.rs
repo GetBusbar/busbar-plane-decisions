@@ -69,36 +69,6 @@ pub(crate) const HEAD_READ: &[&str] = &[
     "x-goog-*",
 ];
 
-/// The head fields this plane's upstream protocols carry a credential in (D_UPSTREAM_CARRIER): Gemini's
-/// `x-goog-api-key` (`gemini_decisions::KEY_HEADER`; the others present `authorization`, core's own carrier).
-/// Core adds them to its declared carrier set, so a caller's copy is never lent to this plane, labelled or seen
-/// by a hook, even under the `x-goog-*` read prefix above.
-pub(crate) const UPSTREAM_CARRIERS: &[&str] = &[gemini_decisions::KEY_HEADER];
-
-/// The default outbound binding a keyed member of the `dialect` (index) states when it names no
-/// `auth:` (D_PROTOCOL_AUTH): the style word and its settings JSON. Core binds both opaquely.
-pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {
-    match dialect {
-        DIALECT_GEMINI => (
-            STYLE_API_KEY,
-            format!(
-                "{{\"header\":\"{}\",\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}",
-                gemini_decisions::KEY_HEADER
-            ),
-        ),
-        _ => (
-            STYLE_BEARER,
-            format!("{{\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"),
-        ),
-    }
-}
-
-/// The style word of a key presented in a named header.
-const STYLE_API_KEY: &str = "api-key";
-
-/// The style word of a key presented as `Authorization: Bearer`.
-const STYLE_BEARER: &str = "bearer";
-
 /// How the core carries an answer of a member of the `far` dialect to the caller ([`Answer`]).
 pub(crate) const fn answer(far: u32) -> Answer {
     match far {
@@ -245,6 +215,15 @@ pub(crate) const fn usage(far: u32) -> &'static Usage {
         DIALECT_GEMINI => &gemini_decisions::USAGE,
         DIALECT_OPENAI => &openai_decisions::USAGE,
         _ => &jev::USAGE,
+    }
+}
+
+/// The header a keyed member of the `dialect` presents its key in, when that is not the
+/// `Authorization: Bearer` default.
+pub(crate) const fn key_header(dialect: u32) -> Option<&'static str> {
+    match dialect {
+        DIALECT_GEMINI => Some(gemini_decisions::KEY_HEADER),
+        _ => None,
     }
 }
 

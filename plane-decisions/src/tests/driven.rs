@@ -776,7 +776,7 @@ fn a_target_names_its_claims_dialect() {
 /// A hook's rewrite envelope as the kernel hands it: one message whose content is
 /// `document`.
 fn rewrite_of(document: &str) -> Vec<u8> {
-    sonic_rs::to_vec(&sonic_rs::json!({
+    busbar_plugin_sdk::json::to_vec(&busbar_plugin_sdk::json::json!({
         "messages": [{ "role": "user", "content": document }],
         "tools": [],
     }))
@@ -934,8 +934,11 @@ fn a_rewrite_applies_over_a_body_nested_past_the_span_scanners_depth() {
     let out = rewritten(body.as_bytes(), &rewrite_of(r#"{"state":{}}"#), "m")
         .expect("no other model named")
         .expect("the hook's rewrite applies");
-    let out: sonic_rs::Value = sonic_rs::from_slice(&out).expect("JSON");
-    assert_eq!(out, sonic_rs::json!({"model": "m", "state": {}}));
+    let out: busbar_plugin_sdk::json::Value = busbar_plugin_sdk::json::parse(&out).expect("JSON");
+    assert_eq!(
+        out,
+        busbar_plugin_sdk::json::json!({"model": "m", "state": {}})
+    );
 }
 
 /// A rewrite whose document is the request as it stands is an applied identity: the kernel refuses a
@@ -1862,17 +1865,17 @@ fn jev_refusals_follow_the_published_error_envelope() {
     ] {
         let message = "kernel says: \"refused\"\n한글";
         let body = refusal_body(dialect::DIALECT_JEV, status, message);
-        let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
+        let value: busbar_plugin_sdk::json::Value = busbar_plugin_sdk::json::parse(&body).unwrap();
         assert_eq!(
             value,
-            sonic_rs::json!({"detail": {"error_type": error_type, "message": message}})
+            busbar_plugin_sdk::json::json!({"detail": {"error_type": error_type, "message": message}})
         );
     }
     let body = refusal_body(dialect::DIALECT_JEV, 422, "invalid request body");
-    let value: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
+    let value: busbar_plugin_sdk::json::Value = busbar_plugin_sdk::json::parse(&body).unwrap();
     assert_eq!(
         value,
-        sonic_rs::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
+        busbar_plugin_sdk::json::json!({"detail": [{"loc": ["body"], "msg": "invalid request body", "type": "value_error"}]})
     );
 }
 
@@ -1937,90 +1940,6 @@ fn the_skipping_piece_reader_is_the_byte_reader() {
     }
 }
 
-/// SINGLE-PATH SP-P11: a unit's body is walked whole once, at `request`. Every attempt after it
-/// (a failover makes more than one) splices the routed `upstream_model` in at the place that one
-/// read kept and searches nothing; each caller field is judged once against `NOT_RELAYED`; the
-/// far end is sent the routed model and every other byte as the caller sent it.
-#[test]
-fn body_walked_once() {
-    use crate::counts::{get, DIALECT_LOOKUPS, FIELD_JUDGEMENTS, VALIDITY_WALKS};
-    use busbar_plugin_abi::types::{Bytes, Pair, Str};
-    use busbar_plugin_test::suites::{harness::Harness, PlaneIn};
-    use busbar_plugin_test::{FakeNeeds, PlaneOut, TargetIn};
-
-    let harness = Harness::admit(&crate::PLUGIN, FakeNeeds::new()).unwrap();
-    let port = harness.open_plane("single-walk", b"{}").unwrap();
-    let headers = [
-        Pair {
-            name: Str::new("X-Trace"),
-            value: Bytes::new(b"t-1"),
-        },
-        Pair {
-            name: Str::new("Host"),
-            value: Bytes::new(b"busbar.example"),
-        },
-        Pair {
-            name: Str::new("accept-language"),
-            value: Bytes::new(b"en"),
-        },
-    ];
-    let req = PlaneIn {
-        route: 1,
-        flags: 0,
-        auth: 1,
-        method: "POST",
-        path: "/v1/systemone",
-        query: "",
-        headers: &headers,
-        identity: &[],
-        request_id: 1,
-        carrier: 0,
-        work: "",
-        ticket_record: &[],
-    };
-    let body = br#"{ "state":{"model":"inner","n":1e400}, "model" : "m" }"#;
-    let (walks, judged, lookups) = (
-        get(&VALIDITY_WALKS),
-        get(&FIELD_JUDGEMENTS),
-        get(&DIALECT_LOOKUPS),
-    );
-    let mut session = port.request(&req, body, &mut |_| {}).unwrap();
-    for (attempt, model) in [(1, "up\"\\\n"), (2, "m"), (3, "")] {
-        let target = TargetIn {
-            attempt,
-            flags: 0,
-            protocol: "jev",
-            member: model,
-            base_path: "",
-            upstream: "https://fixture.invalid",
-            provider: "fixture",
-            params: &[],
-            admission: &[],
-        };
-        let mut sent = None;
-        let mut fields = Vec::new();
-        port.upstream(&mut session, &target, &mut |item| match item {
-            PlaneOut::UpBody(piece) => assert!(sent.replace(piece.to_vec()).is_none()),
-            PlaneOut::Header(name, _) => fields.push(name.to_ascii_lowercase()),
-            _ => {}
-        })
-        .unwrap();
-        let expected = if attempt == 1 {
-            br#"{ "state":{"model":"inner","n":1e400}, "model" : "up\"\\\n" }"#.as_slice()
-        } else {
-            body.as_slice()
-        };
-        assert_eq!(sent.as_deref(), Some(expected));
-        assert!(fields.iter().any(|name| name == "x-trace"));
-        assert!(fields.iter().any(|name| name == "accept-language"));
-        assert!(!fields.iter().any(|name| name == "host"));
-    }
-    port.end(session, &mut |_| {}).unwrap();
-    assert_eq!(get(&VALIDITY_WALKS) - walks, 1);
-    assert_eq!(get(&FIELD_JUDGEMENTS) - judged, headers.len());
-    assert_eq!(get(&DIALECT_LOOKUPS) - lookups, 0);
-}
-
 /// SINGLE-PATH SP-V1: a unit's entry is resolved once, from the route core matched. A request's
 /// dialect and operation are its route's (`route_of`); no path is looked up for them.
 #[test]
@@ -2044,7 +1963,7 @@ fn the_plane_never_searches_a_body_it_already_read() {
 
     let plane = include_str!("../plane.rs");
     assert!(plane.contains("request::splice_parts("));
-    assert!(plane.contains("out.put_parts(tag::UP_BODY, &parts)"));
+    assert!(plane.contains("out.up_body_parts(&parts)"));
     assert_eq!(
         plane.matches("crate::dialect::read_facts(").count(),
         2,

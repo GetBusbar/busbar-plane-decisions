@@ -168,7 +168,9 @@ pub(crate) fn text(raw: &[u8]) -> Option<Cow<'_, str>> {
         return None;
     };
     if content.contains(&b'\\') {
-        sonic_rs::from_slice::<String>(raw).ok().map(Cow::Owned)
+        busbar_plugin_sdk::json::parse::<String>(raw)
+            .ok()
+            .map(Cow::Owned)
     } else {
         core::str::from_utf8(content).ok().map(Cow::Borrowed)
     }

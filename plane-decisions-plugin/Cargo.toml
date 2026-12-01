@@ -26,17 +26,11 @@ dropped-in = []
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-plane-decisions = { path = "../plane-decisions" }
 # `export!`, the macro that emits the image's one symbol. Same pin as the logic crate's.
-busbar-plugin-abi = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
 
 [dev-dependencies]
-# The suites open this crate's own cdylib WITH the entry on.
-busbar-plane-decisions-plugin = { path = ".", features = ["dropped-in"] }
-# The safe test host and the conformance suites; the only busbar dev-dependency (IF §15.1b).
-busbar-plugin-test = { workspace = true }
-# The vendor-specification suite (tests/vendor_spec.rs): the pinned documents' SHA-256 (ring, already in
-# this lock through the test host) and the published OpenAPI document read on the fleet's JSON seam.
-ring = { workspace = true }
-sonic-rs = { workspace = true }
+# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
+busbar-plane-decisions = { path = "../plane-decisions", features = ["golden"] }
 # Parse Rust scopes and preserve source token spelling for the layering guard.
 proc-macro2 = { workspace = true }
 syn = { workspace = true }

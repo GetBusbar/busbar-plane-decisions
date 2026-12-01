@@ -60,8 +60,9 @@ fn the_error_body_is_the_dialects_shape() {
     );
     let message = "a\\b\nline\u{1}ctl \"q\"";
     let body = error_body("not_found", message);
-    use sonic_rs::JsonValueTrait;
-    let parsed: sonic_rs::Value = sonic_rs::from_slice(&body).expect("valid JSON");
+    use busbar_plugin_sdk::json::JsonValueTrait;
+    let parsed: busbar_plugin_sdk::json::Value =
+        busbar_plugin_sdk::json::parse(&body).expect("valid JSON");
     assert_eq!(parsed["detail"]["message"].as_str(), Some(message));
 }
 

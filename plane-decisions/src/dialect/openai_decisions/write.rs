@@ -16,10 +16,11 @@ pub(crate) fn answer(
     out.string(answer.model);
     out.raw(b",\"answers\":[");
     for (at, question) in request.questions().enumerate() {
+        let question = question?;
         if at != 0 {
             out.raw(b",");
         }
-        let verdict = answer.verdict(at, question)?;
+        let verdict = answer.verdict(at, &question)?;
         out.raw(b"{");
         if let Some(name) = question.name {
             out.raw(b"\"name\":");
@@ -132,7 +133,7 @@ pub(crate) fn classification(request: &ClassifyRequest, upstream: Option<&str>, 
         put(br#","type":"message"}"#);
     }
     put(br#"],"model":"#);
-    doc::put_string(upstream.unwrap_or(request.model()), &mut put);
+    doc::put_string(upstream.unwrap_or_else(|| request.model()), &mut put);
     put(br#","questions":[{"choices":["#);
     for (at, tier) in request.tiers().iter().enumerate() {
         if at != 0 {

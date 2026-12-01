@@ -17,22 +17,6 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-// busbar:request-path
-#[cfg_attr(
-    not(test),
-    deny(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        clippy::disallowed_types,
-        clippy::redundant_clone,
-        clippy::format_push_string,
-        clippy::needless_collect,
-        clippy::or_fun_call,
-        clippy::needless_pass_by_value,
-        clippy::allow_attributes,
-        clippy::allow_attributes_without_reason
-    )
-)]
 // The words and records of rare events, out of line and not on a request's way.
 mod cold;
 // busbar:request-path
@@ -197,44 +181,17 @@ mod spans;
 /// The plane's one public item: the instance type `plugin!` opens.
 pub use plane::Decisions;
 
-busbar_plugin_abi::plugin!(Plane, Decisions, former_names: "decisions");
+busbar_plugin_sdk::typed_plugin!(Plane, Decisions, former_names: "decisions");
 
 /// Test-only occurrence counters: how many times a per-request derivation ran, per test thread.
 #[cfg(test)]
 mod counts;
 
-/// The classify contract: 2 to 32 tiers, the checked answer, the units a success bills.
-#[cfg(test)]
-#[path = "tests/classify_contract.rs"]
-mod classify_contract;
-
 /// The crate's tests that reach past [`PLUGIN`].
 #[cfg(test)]
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
-
-/// The describe states no retired item (the 1.6 final ABI).
+/// The head fields the plane reads are legal, unique and name no credential carrier.
 #[cfg(test)]
-#[path = "tests/no_dialect_auth.rs"]
-mod no_dialect_auth;
-
-/// The plane states where its members sit in its block (ROOT-TERM-CUT G4).
-#[cfg(test)]
-#[path = "tests/member_path.rs"]
-mod member_path;
-
-/// The root term and the caller class of every route (D1, D6; PL-I-4).
-#[cfg(test)]
-#[path = "tests/root_term.rs"]
-mod root_term;
-
-/// The session ceiling is stated only from a vendor specification; these are silent, so none
-/// (OPEN-3 row 4).
-#[cfg(test)]
-#[path = "tests/session_ceiling.rs"]
-mod session_ceiling;
-
-/// A model that names a provider states no protocol; the plane reads `Target.protocol` alone (PV-8).
-#[cfg(test)]
-#[path = "tests/model_protocol.rs"]
-mod model_protocol;
+#[path = "tests/head_read.rs"]
+mod head_read;

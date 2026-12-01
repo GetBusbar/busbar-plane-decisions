@@ -10,62 +10,43 @@
 //! are the operator's `catalog:` entry for it in the `decisions:` block this plane was opened with;
 //! a member with no entry is listed with empty strings, never left out.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use busbar_plugin_abi::plane::tag;
-use busbar_plugin_abi::records::{Full, Writer};
+use busbar_plugin_sdk::typed::plane::Sink;
+use busbar_plugin_sdk::typed::Full;
 
 use crate::{doc, spans};
 
 /// The listing routes, `(route id, path)`: this plane's own prefix, and TypeSafe's path.
 pub(crate) const ROUTES: [(u32, &str); 2] = [(5, "/busbar/decisions/v1/models"), (6, "/v1/models")];
 
-/// A granted model's escaped name and the two JSON strings the operator states for it.
-struct Model<'a> {
-    head: Vec<u8>,
-    description: Cow<'a, [u8]>,
-    release_date: Cow<'a, [u8]>,
-}
-
-impl<'a> Model<'a> {
-    fn new(name: &str, entry: Option<&'a [u8]>) -> Self {
-        let mut head = Vec::new();
-        head.extend_from_slice(br#"{"name":"#);
-        doc::push_string(&mut head, name.bytes());
-        head.extend_from_slice(br#","description":"#);
-        Self {
-            head,
-            description: text(entry, "description"),
-            release_date: text(entry, "release_date"),
-        }
-    }
-}
-
-/// Borrow plain JSON strings in place. Re-spell escaped metadata once per distinct granted name.
-fn text<'a>(entry: Option<&'a [u8]>, key: &str) -> Cow<'a, [u8]> {
+/// Write one of a granted model's JSON strings the operator states for it: a plain JSON string in
+/// place, escaped metadata re-spelled.
+fn text(body: &mut Vec<u8>, entry: Option<&[u8]>, key: &str) {
     let stated = entry
         .and_then(|entry| doc::member(entry, key))
         .and_then(doc::trimmed)
         .filter(|value| value.first() == Some(&b'"'));
     let value = stated.unwrap_or(br#""""#);
-    if !value.contains(&b'\\') {
-        return Cow::Borrowed(value);
+    if value.contains(&b'\\') {
+        doc::push_string(body, doc::Unescaped::of(value));
+    } else {
+        body.extend_from_slice(value);
     }
-    let mut escaped = Vec::new();
-    doc::push_string(&mut escaped, doc::Unescaped::of(value));
-    Cow::Owned(escaped)
 }
 
-/// Write one BODY. Repeated grants contribute slice descriptors, so the SDK can check the full
-/// record against the host's limit before any metadata is copied to the output.
-pub(crate) fn write_body(
-    out: &mut impl Writer,
+/// Write one BODY, built in `body` (the instance's reused listing buffer, cleared here). The SDK
+/// checks the full record against the host's limit before it is copied to the output.
+pub(crate) fn write_body<'n>(
+    out: &mut impl Sink,
     settings: &[u8],
-    names: &[&str],
+    names: impl Iterator<Item = &'n str> + Clone,
+    body: &mut Vec<u8>,
 ) -> Result<(), Full> {
-    let mut granted: BTreeMap<&str, Option<&[u8]>> =
-        names.iter().map(|&name| (name, None)).collect();
+    let mut granted: BTreeMap<&str, Option<&[u8]>> = BTreeMap::new();
+    for name in names.clone() {
+        granted.insert(name, None);
+    }
     if !granted.is_empty() {
         if let Some(catalog) = doc::member(settings, "catalog") {
             let _ = spans::scan(catalog, 0, |field| {
@@ -77,75 +58,27 @@ pub(crate) fn write_body(
             });
         }
     }
-    let models: BTreeMap<_, _> = granted
-        .into_iter()
-        .map(|(name, entry)| (name, Model::new(name, entry)))
-        .collect();
-    let mut parts: Vec<&[u8]> = vec![br#"{"models":["#];
-    for (i, name) in names.iter().enumerate() {
+    body.clear();
+    body.extend_from_slice(br#"{"models":["#);
+    for (i, name) in names.enumerate() {
         if i != 0 {
-            parts.push(b",");
+            body.push(b',');
         }
-        let model = &models[name];
-        parts.push(&model.head);
-        parts.push(&model.description);
-        parts.push(br#","release_date":"#);
-        parts.push(&model.release_date);
-        parts.push(b"}");
+        let entry = granted.get(name).copied().flatten();
+        body.extend_from_slice(br#"{"name":"#);
+        doc::push_string(body, name.bytes());
+        body.extend_from_slice(br#","description":"#);
+        text(body, entry, "description");
+        body.extend_from_slice(br#","release_date":"#);
+        text(body, entry, "release_date");
+        body.push(b'}');
     }
-    parts.push(b"]}");
-    out.put_parts(tag::BODY, &parts)
+    body.extend_from_slice(b"]}");
+    let written = out.body(body);
+    body.clear();
+    written
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use busbar_plugin_abi::records::{record_size, Fixed, Records};
-
-    fn assert_body(settings: &[u8], names: &[&str], expected: &[u8]) {
-        let size = record_size(expected.len()).unwrap();
-        let mut bytes = vec![0; size];
-        let mut short = Fixed::new(&mut bytes[..size - 1]);
-        assert!(write_body(&mut short, settings, names).is_err());
-        assert!(short.is_empty());
-
-        let mut out = Fixed::new(&mut bytes);
-        write_body(&mut out, settings, names).unwrap();
-        let mut records = Records::new(out.as_bytes());
-        let record = records.next().unwrap().unwrap();
-        assert_eq!(record.tag, tag::BODY);
-        assert_eq!(record.body, expected);
-        assert!(records.next().is_none());
-    }
-
-    #[test]
-    fn a_model_is_its_name_description_and_release_date() {
-        let settings =
-            br#"{"catalog":{"m":{"description":"A \"model\".","release_date":"2026-09-15"}}}"#;
-        assert_body(
-            settings,
-            &["m"],
-            br#"{"models":[{"name":"m","description":"A \"model\".","release_date":"2026-09-15"}]}"#,
-        );
-    }
-
-    #[test]
-    fn a_model_with_no_entry_is_listed_with_empty_strings() {
-        assert_body(
-            b"{}",
-            &["m", "n"],
-            br#"{"models":[{"name":"m","description":"","release_date":""},{"name":"n","description":"","release_date":""}]}"#,
-        );
-        assert_body(b"", &[], br#"{"models":[]}"#);
-    }
-
-    #[test]
-    fn repeated_grants_use_the_last_entry_and_canonical_string_spelling() {
-        let settings = br#"{"catalog":{"m\"":{},"\u006d\"":{"description":"old","description":"\u0041\/\u000A","release_date":false}}}"#;
-        assert_body(
-            settings,
-            &["m\"", "z", "m\""],
-            br#"{"models":[{"name":"m\"","description":"A/\n","release_date":""},{"name":"z","description":"","release_date":""},{"name":"m\"","description":"A/\n","release_date":""}]}"#,
-        );
-    }
-}
+#[path = "tests/listing.rs"]
+mod tests;

@@ -1,7 +1,11 @@
 # The other plugins this repository's conformance suites boot core's published binary with
 # (busbar-release ci/conformance.yml: the companion packs, packed and signed with the job's throwaway key
 # (HARNESS-SIGN), admitted by core at .busbar-ref, exported as BUSBAR_CONFORMANCE_PACK_<REPO>). Core alone links no
-# store and no secret module.
-busbar-secret-env          # { env: ... } secrets: auth.signing_key (the product subject's jev config)
-busbar-store-memory        # store: { module: memory }
-busbar-auth-admin-tokens   # identity-providers admin-tokens: the admin API that mints the caller key
+# store and no secret module. One repository per line; the gate (busbar-conformance, companions) reads only
+# whole-line `#` comments, so each note sits on the line above its repository.
+# busbar-secret-env: { env: ... } secrets: auth.signing_key (the product subject's jev config)
+busbar-secret-env
+# busbar-store-memory: store { module: memory }
+busbar-store-memory
+# busbar-auth-admin-tokens: identity-providers admin-tokens, the admin API that mints the caller key
+busbar-auth-admin-tokens

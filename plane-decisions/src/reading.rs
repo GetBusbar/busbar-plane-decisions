@@ -27,7 +27,7 @@ const COUNT_MAX_MICROS: u128 = i64::MAX as u128;
 
 /// Where a count the plane reports comes from: the far end's own counts are kept apart from a count
 /// it did not state. Only the far end's counts bill: an absent row is never billed, the plane states
-/// USAGE_UNREAD for it instead (INTERFACE-MOVE rows 11 and 20, d2).
+/// LEDGER_UNREAD for it instead (INTERFACE-MOVE rows 11 and 20, d2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// The far end's answer states it (`UNITS_REPORTED`); the request fee is reported so too, as
@@ -36,7 +36,7 @@ pub enum Source {
     /// The far end reports a fractional count; `amount` carries exact micro-units.
     ReportedMicros,
     /// A success whose answer states no decision count: it carries no amount (its `amount` is 0 and
-    /// nothing reads it), is stated as USAGE_UNREAD on the wire and is never billed.
+    /// nothing reads it), is stated as LEDGER_UNREAD on the wire and is never billed.
     Absent,
 }
 
@@ -517,7 +517,7 @@ impl FarEndReading {
 
     /// Readable sibling counts after [`Self::counts`] reports [`UnreadableUsage`].
     /// A present unreadable decision count is refused, never replaced by a floor.
-    /// Only an absent count is marked [`Source::Absent`], which the plane states as USAGE_UNREAD and never bills.
+    /// Only an absent count is marked [`Source::Absent`], which the plane states as LEDGER_UNREAD and never bills.
     #[must_use]
     pub fn floored(&self, status: Option<u32>) -> Counts {
         if !self.success(status) {
