@@ -10,7 +10,7 @@
 //!                         cell, carried by the product tool's verdict as `cases.not_applicable`) is outside
 //!                         the total; every other skip is a skip and every failure a failure. Nothing is
 //!                         dropped or set aside here (NO-SUITE-HIDE).
-//!   decisions-openai-sdk  the SDK's pytest summary line (`=== 3 failed, 17 passed in 9.1s ===`).
+//!   decisions-openai-sdk  the SDK's pytest summary line of every session (`=== 3 failed, 17 passed in 9.1s ===`).
 //!
 //! The controls are read, not decided: jev's from the product tool's verdict, the SDK's from its control and
 //! negative legs. Neither judge has a baseline, so `controls.baseline` is null.
@@ -194,10 +194,12 @@ fn plain(line: &str) -> String {
     out
 }
 
-/// `(passed, failed, skipped, errors, other)` of the session's final `=== ... in 9.1s ===` line. `other` is
-/// xfailed + xpassed: they ran, so they are in the total. Deselected cases did not run and are not.
-fn pytest_line(log: &str) -> Option<(u64, u64, u64, u64, u64)> {
-    let mut found = None;
+/// `(passed, failed, skipped, errors, other)` of EVERY pytest session in the log, in order: each session's final
+/// `=== ... in 9.1s ===` line. The SDK's own `./scripts/test` prints two (Pydantic v2, then Pydantic v1), and every
+/// one is the judge's. `other` is xfailed + xpassed: they ran, so they are in the total. Deselected cases did not
+/// run and are not.
+fn pytest_sessions(log: &str) -> Vec<(u64, u64, u64, u64, u64)> {
+    let mut found = Vec::new();
     for raw in log.lines() {
         let line = plain(raw);
         let line = line.trim();
@@ -232,15 +234,22 @@ fn pytest_line(log: &str) -> Option<(u64, u64, u64, u64, u64)> {
             }
         }
         if ok {
-            found = Some((p, f, s, e, x));
+            found.push((p, f, s, e, x));
         }
     }
     found
 }
 
-/// The counts of a pytest session: failures and errors are failed, as the judge's own summary says.
+/// The counts of every pytest session of a leg, summed: failures and errors are failed, as the judge's own
+/// summaries say.
 pub fn pytest_counts(log: &str) -> Result<Counts, String> {
-    let (p, f, s, e, x) = pytest_line(log).ok_or("the log has no pytest summary line")?;
+    let sessions = pytest_sessions(log);
+    if sessions.is_empty() {
+        return Err("the log has no pytest summary line".into());
+    }
+    let (p, f, s, e, x) = sessions.iter().fold((0, 0, 0, 0, 0), |a, b| {
+        (a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3 + b.3, a.4 + b.4)
+    });
     Ok(Counts {
         passed: p,
         total: p + f + s + e + x,
@@ -255,18 +264,16 @@ pub struct Leg<'a> {
     pub exit: i32,
 }
 
-/// The two controls of the SDK row. The control holds when the judge passed every one of `expect` cases
-/// against its own mock. The negative control is graded red when the judge failed every case against the
-/// 404 peer (exit 1) and every failure carried the peer's marker (`saw_peer`).
+/// The two controls of the SDK row. The control holds when, in every session the judge printed, it passed every one
+/// of `expect` cases against its own mock. The negative control is graded red when, in every session, the judge failed
+/// every case against the 404 peer (exit 1) and every failure carried the peer's marker (`saw_peer`).
 pub fn pytest_controls(expect: u64, control: &Leg, negative: &Leg, saw_peer: bool) -> Controls {
-    let control_holds = match (control.exit, pytest_line(control.log)) {
-        (0, Some((p, 0, 0, 0, 0))) => p == expect,
-        _ => false,
+    let every = |log: &str, want: (u64, u64, u64, u64, u64)| {
+        let sessions = pytest_sessions(log);
+        !sessions.is_empty() && sessions.iter().all(|s| *s == want)
     };
-    let negative_red = match (negative.exit, pytest_line(negative.log)) {
-        (1, Some((0, f, 0, 0, 0))) => f == expect && saw_peer,
-        _ => false,
-    };
+    let control_holds = control.exit == 0 && every(control.log, (expect, 0, 0, 0, 0));
+    let negative_red = negative.exit == 1 && saw_peer && every(negative.log, (0, expect, 0, 0, 0));
     Controls {
         control: if control_holds { "pass" } else { "fail" },
         negative_control: if negative_red {
