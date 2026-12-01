@@ -183,3 +183,103 @@ fn a_refusal_record_is_read_for_its_status_and_words() {
     assert_eq!(refusal_of(arg.as_bytes()).unwrap(), (429, "slow down"));
     assert!(refusal_of(&[]).is_err());
 }
+
+/// What `finish` states of a far end's 200 answer `body` in `dialect`, read as `finish` reads
+/// it: the LEDGER_UNREAD reasons on the wire (core audits a unit that states one
+/// `plane-usage-unread`, BUSBAR-5046), and whether the plane raised its usage diagnostic.
+fn unread_of(dialect: u32, body: &[u8], cut: bool) -> (Vec<Vec<u8>>, bool) {
+    let mut reading = FarEndReading::for_dialect(dialect);
+    reading.piece(body);
+    let (counts, diagnosed, hid) = if cut {
+        let refused = reading.cut_refused(Some(200)).is_some();
+        let hid = reading.cut_hid(Some(200));
+        (reading.cut(Some(200)), refused, hid)
+    } else {
+        match reading.counts(Some(200)) {
+            Ok(counts) => (counts, false, false),
+            Err(UnreadableUsage(_)) => (reading.floored(Some(200)), true, false),
+        }
+    };
+    let mut out = Staged::new();
+    state_counts(&mut out, counts, diagnosed || hid, cut).unwrap();
+    let unread = busbar_plugin_sdk::records::Records::new(out.as_bytes())
+        .map(|record| record.unwrap())
+        .filter(|record| record.tag == rtag::LEDGER_UNREAD)
+        .map(|record| record.body.to_vec())
+        .collect();
+    (unread, diagnosed)
+}
+
+/// OWNER RULING (supersedes D330 on this point): TypeSafe's published System One `Usage`
+/// declares only `input_tokens` and `output_tokens`. A jev far end that states both and no
+/// `/usage/units` is a far end that declares no decision count: a capability, not a gap. Its
+/// success bills its tokens and request fee, states no LEDGER_UNREAD (so core writes no
+/// `plane-usage-unread` row and no BUSBAR-5046) and raises no usage diagnostic.
+#[test]
+fn a_jev_success_stating_its_declared_tokens_states_no_unread() {
+    for body in [
+        &br#"{"model":"jev-latest","answers":{"billing":{"type":"noul","noul":0.98}},"usage":{"input_tokens":120,"output_tokens":12}}"#[..],
+        br#"{"answers":{},"usage":{"input_tokens":0,"output_tokens":0}}"#,
+        br#"{"answers":{},"usage":{"units":null,"input_tokens":40,"output_tokens":2}}"#,
+    ] {
+        let (unread, diagnosed) = unread_of(crate::dialect::DIALECT_JEV, body, false);
+        let text = String::from_utf8_lossy(body);
+        assert_eq!(unread, Vec::<Vec<u8>>::new(), "{text}: no LEDGER_UNREAD");
+        assert!(!diagnosed, "{text}: no usage diagnostic");
+    }
+}
+
+/// A usage source the far end declares and the plane fails to read still degrades: one
+/// LEDGER_UNREAD (LU_UNREADABLE whole, LU_TRUNCATED cut), so core audits the unit
+/// `plane-usage-unread`. The declared-capability rule spares only a success that states
+/// every count its far end declares.
+#[test]
+fn a_usage_read_failure_still_states_unread() {
+    use crate::dialect::{DIALECT_JEV, DIALECT_NANOJEV};
+    let unreadable = vec![vec![LU_UNREADABLE]];
+    for (dialect, body, diagnosed) in [
+        // A jev success that states no usage at all: neither source read.
+        (DIALECT_JEV, &br#"{"answers":{}}"#[..], false),
+        // A declared token count missing, and no decision count.
+        (DIALECT_JEV, br#"{"usage":{"input_tokens":120}}"#, false),
+        (
+            DIALECT_JEV,
+            br#"{"usage":{"input_tokens":120,"output_tokens":null}}"#,
+            false,
+        ),
+        // A declared count present and unreadable: refused, never a floor.
+        (
+            DIALECT_JEV,
+            br#"{"usage":{"input_tokens":10000000000000,"output_tokens":12}}"#,
+            true,
+        ),
+        (
+            DIALECT_JEV,
+            br#"{"usage":{"input_tokens":-1,"output_tokens":12}}"#,
+            true,
+        ),
+        (
+            DIALECT_JEV,
+            br#"{"usage":{"units":"bad","input_tokens":1,"output_tokens":1}}"#,
+            true,
+        ),
+        // An answer that is no object states no usage a reading can find.
+        (DIALECT_JEV, br#"[]"#, true),
+        // NanoJev declares its count: a success without it failed to read.
+        (DIALECT_NANOJEV, br#"{"execution":{}}"#, true),
+    ] {
+        let text = String::from_utf8_lossy(body);
+        assert_eq!(
+            unread_of(dialect, body, false),
+            (unreadable.clone(), diagnosed),
+            "{text}"
+        );
+    }
+    // A cut answer hid what followed: truncated, however much it read whole.
+    let (unread, _) = unread_of(
+        DIALECT_JEV,
+        br#"{"answers":{},"usage":{"input_tokens":120,"output_tokens":12}"#,
+        true,
+    );
+    assert_eq!(unread, vec![vec![LU_TRUNCATED]]);
+}
