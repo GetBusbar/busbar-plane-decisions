@@ -54,10 +54,10 @@ its `decisions-jev` subdirectory.
 
 The verdict mapping is covered by `plane-decisions-plugin/tests/third_party_reports.rs`.
 
-Known at the time of restoring: the shared `GET /v1/models` is served by the LLM plane's
-model catalogue in its OpenAI envelope, while Jev expects its own envelope. The suite's
-`http.models` SHOULD therefore fails until the route can tell the two apart. The runner
-neither rewrites the response nor adds a conflicting route.
+`GET /v1/models` is shared with the LLM plane. Core arbitrates a shared listing path by what the key may see
+(crates/busbar listener_native_unbilled.rs `listing`): a key granted only decision models reads this plane's jev
+listing. The subject's caller key is granted `allowed_decisions` only and the subject runs no LLM pool, so `http.models`
+is expected to pass. The runner neither rewrites the response nor adds a conflicting route.
 
 The provider behind busbar is the suite's deterministic reference model. This assesses
 the gateway's API contract; it does not claim inference quality, live TypeSafe service
