@@ -47,7 +47,8 @@ fn jstr(value: &str) -> String {
     busbar_plugin_sdk::json::to_string(value).unwrap_or_else(|_| String::from("\"\""))
 }
 
-/// The report document.
+/// The report document without extra fields, used by the report parser tests.
+#[cfg(test)]
 pub fn render(suite: &Suite, counts: Counts, controls: Controls) -> String {
     render_with(suite, counts, controls, "")
 }
@@ -70,9 +71,6 @@ pub fn render_with(suite: &Suite, counts: Counts, controls: Controls, extra: &st
         extra,
     )
 }
-
-/// The `origin` field of a row whose judge is Busbar's own check (`decisions-openai-sdk`).
-pub const ORIGIN_OURS: &str = ",\"origin\":\"ours\"";
 
 /// A level's counts as the kit states them (`summary.MUST` / `summary.SHOULD`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

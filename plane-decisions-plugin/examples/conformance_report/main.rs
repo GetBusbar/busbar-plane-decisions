@@ -90,7 +90,7 @@ fn pytest(args: &[String]) -> Result<(), String> {
     };
     write(
         Path::new(out),
-        &report::render_with(&suite, subject, controls, report::ORIGIN_OURS),
+        &report::render_with(&suite, subject, controls, ",\"origin\":\"ours\""),
     )
 }
 
