@@ -1,4 +1,4 @@
-use sonic_rs::{json, JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
 
 use super::{
     gemini_decisions::{read, write},
@@ -182,8 +182,8 @@ fn multiple_user_messages_keep_distinct_boundaries_when_the_text_joins_identical
             "model": "alias", "input": input,
             "questions": [{"type": "predicate", "instructions": instructions}]
         });
-        let wire = encoded(&sonic_rs::to_vec(&body).unwrap()).unwrap();
-        let sent: Value = sonic_rs::from_slice(&wire).unwrap();
+        let wire = encoded(&busbar_plugin_sdk::json::to_vec(&body).unwrap()).unwrap();
+        let sent: Value = busbar_plugin_sdk::json::parse(&wire).unwrap();
         // Simulate Gemini's concatenation of adjacent parts, then parse each record independently.
         let joined: String = sent["input"]
             .as_array()
@@ -196,7 +196,7 @@ fn multiple_user_messages_keep_distinct_boundaries_when_the_text_joins_identical
             .collect();
         let records: Vec<Value> = joined
             .lines()
-            .map(|line| sonic_rs::from_str(line).unwrap())
+            .map(|line| busbar_plugin_sdk::json::parse_str(line).unwrap())
             .collect();
         assert_eq!(records.as_slice(), expected.as_slice());
         assert_eq!(

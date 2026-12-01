@@ -36,14 +36,13 @@ pub(crate) const USAGE: Usage = Usage {
     required: true,
     native: true,
     input_only: true,
+    tokens_suffice: false,
 };
 
 /// What a caller's request at the Gemini ingress (route 4) asks beyond the plane's read: its
 /// document is judged to the decision IR's request bound (sound and within it, its keys distinct
-/// and a model named, the hook's projection and any rewrite within it too), and it keeps no
-/// preselection estimate: its input-token reservation remains host policy.
+/// and a model named, the hook's projection and any rewrite within it too).
 pub(crate) const REQUEST: Rules = Rules {
     bound: Some(crate::ir::decision::REQUEST_LIMIT),
-    estimates: false,
     ..Rules::PLAIN
 };

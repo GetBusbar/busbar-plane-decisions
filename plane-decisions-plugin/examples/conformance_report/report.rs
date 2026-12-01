@@ -17,7 +17,7 @@
 
 use std::collections::BTreeSet;
 
-use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
 
 pub const SCHEMA: &str = "busbar.conformance.report/1";
 
@@ -44,7 +44,7 @@ pub struct Suite<'a> {
 }
 
 fn jstr(value: &str) -> String {
-    sonic_rs::to_string(value).unwrap_or_else(|_| String::from("\"\""))
+    busbar_plugin_sdk::json::to_string(value).unwrap_or_else(|_| String::from("\"\""))
 }
 
 /// The report document.
@@ -97,7 +97,8 @@ fn negative_word(value: Option<&str>) -> Result<&'static str, String> {
 }
 
 pub fn jev_verdict(text: &str) -> Result<JevVerdict, String> {
-    let v: Value = sonic_rs::from_str(text).map_err(|e| format!("the verdict is not JSON: {e}"))?;
+    let v: Value = busbar_plugin_sdk::json::parse_str(text)
+        .map_err(|e| format!("the verdict is not JSON: {e}"))?;
     let spec = |key: &str| {
         v.get("spec")
             .and_then(|s| s.get(key))
@@ -139,8 +140,8 @@ pub fn jev_verdict(text: &str) -> Result<JevVerdict, String> {
 /// The counts of jevcompat's own results file. An unreadable file, a row with an unknown status, a missing
 /// or repeated id is an error: a count is never guessed.
 pub fn jev_counts(text: &str, not_applicable: &[String]) -> Result<Counts, String> {
-    let v: Value =
-        sonic_rs::from_str(text).map_err(|e| format!("the results are not JSON: {e}"))?;
+    let v: Value = busbar_plugin_sdk::json::parse_str(text)
+        .map_err(|e| format!("the results are not JSON: {e}"))?;
     let rows = v
         .get("results")
         .and_then(|r| r.as_array())

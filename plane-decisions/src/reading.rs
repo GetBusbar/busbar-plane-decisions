@@ -27,7 +27,7 @@ const COUNT_MAX_MICROS: u128 = i64::MAX as u128;
 
 /// Where a count the plane reports comes from: the far end's own counts are kept apart from a count
 /// it did not state. Only the far end's counts bill: an absent row is never billed, the plane states
-/// USAGE_UNREAD for it instead (INTERFACE-MOVE rows 11 and 20, d2).
+/// LEDGER_UNREAD for it instead (INTERFACE-MOVE rows 11 and 20, d2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// The far end's answer states it (`UNITS_REPORTED`); the request fee is reported so too, as
@@ -35,8 +35,10 @@ pub enum Source {
     Reported,
     /// The far end reports a fractional count; `amount` carries exact micro-units.
     ReportedMicros,
-    /// A success whose answer states no decision count: it carries no amount (its `amount` is 0 and
-    /// nothing reads it), is stated as USAGE_UNREAD on the wire and is never billed.
+    /// A success whose answer states no decision count where its far end declares one (or states
+    /// no usage at all): it carries no amount (its `amount` is 0 and nothing reads it), is stated
+    /// as LEDGER_UNREAD on the wire and is never billed. A far end that declares none
+    /// (`Usage::tokens_suffice`) and states its tokens whole has no such row.
     Absent,
 }
 
@@ -476,8 +478,11 @@ impl FarEndReading {
     }
 
     /// What the completed answer bills. Upstream failures bill nothing. Legacy successes bill a
-    /// reported decision count (an [`Source::Absent`] row, never billed, when it is absent), one [`tail::CLASS_REQUEST`]
-    /// fee unit, and any reported tokens. Native-token successes bill only reported tokens.
+    /// reported decision count, one [`tail::CLASS_REQUEST`] fee unit, and any reported tokens. An
+    /// absent decision count is an [`Source::Absent`] row (never billed, stated unread) unless the
+    /// far end declares none and the answer states every token count (`Usage::tokens_suffice`):
+    /// that is its declared capability, and it states no decision row. Native-token successes bill
+    /// only reported tokens.
     pub fn counts(&self, status: Option<u32>) -> Result<Counts, UnreadableUsage> {
         if !self.success(status) {
             return Ok([None; 4]);
@@ -512,12 +517,14 @@ impl FarEndReading {
                 Member::Unreadable | Member::Integer(_) => return Err(UnreadableUsage(pointer)),
             };
         }
-        Ok(Self::billed(whole))
+        // A far end that declares no decision count states its usage whole in its tokens.
+        let declared_whole = usage.tokens_suffice && whole[1].is_some() && whole[2].is_some();
+        Ok(Self::billed(whole, !declared_whole))
     }
 
     /// Readable sibling counts after [`Self::counts`] reports [`UnreadableUsage`].
     /// A present unreadable decision count is refused, never replaced by a floor.
-    /// Only an absent count is marked [`Source::Absent`], which the plane states as USAGE_UNREAD and never bills.
+    /// Only an absent count is marked [`Source::Absent`], which the plane states as LEDGER_UNREAD and never bills.
     #[must_use]
     pub fn floored(&self, status: Option<u32>) -> Counts {
         if !self.success(status) {
@@ -535,7 +542,7 @@ impl FarEndReading {
                 Member::Absent | Member::Unreadable | Member::Integer(_) => None,
             };
         }
-        let mut billed = Self::billed(whole);
+        let mut billed = Self::billed(whole, true);
         if matches!(members[0], Member::Unreadable) {
             billed[0] = None;
         }
@@ -610,17 +617,18 @@ impl FarEndReading {
     }
 
     /// The counts of a success whose whole counts are `whole` (decision, input and output tokens).
-    fn billed(whole: [Option<Count>; 3]) -> Counts {
-        let decisions = whole[0].map_or(
-            Units {
+    /// An absent decision count is an [`Source::Absent`] row where `absent_is_gap`, else no row.
+    fn billed(whole: [Option<Count>; 3], absent_is_gap: bool) -> Counts {
+        let decisions = match whole[0] {
+            Some(n) => Some(reported(tail::CLASS_DECISION_INDEX, n)),
+            None => absent_is_gap.then_some(Units {
                 class: tail::CLASS_DECISION_INDEX,
                 source: Source::Absent,
                 amount: 0,
-            },
-            |n| reported(tail::CLASS_DECISION_INDEX, n),
-        );
+            }),
+        };
         [
-            Some(decisions),
+            decisions,
             whole[1].map(|n| reported(tail::CLASS_INPUT_TOKENS_INDEX, n)),
             whole[2].map(|n| reported(tail::CLASS_OUTPUT_TOKENS_INDEX, n)),
             Some(reported(tail::CLASS_FEE_INDEX, Count::ONE)),

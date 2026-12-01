@@ -45,6 +45,7 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     input(request, &mut out)?;
     out.raw(b"],\"questions\":{");
     for (at, question) in request.questions().enumerate() {
+        let question = question?;
         if at != 0 {
             out.raw(b",");
         }
@@ -102,7 +103,7 @@ pub(crate) fn classification(
     upstream: Option<&str>,
     out: &mut Vec<u8>,
 ) -> classify::Result<()> {
-    let model = upstream.unwrap_or(request.model());
+    let model = upstream.unwrap_or_else(|| request.model());
     if model != super::MODEL {
         return Err(MODEL_REQUIRED);
     }
@@ -331,7 +332,7 @@ fn escaped_media_url_parts(raw: &[u8]) -> Option<(String, &str)> {
     }
     let mut quoted = [b'"'; MEDIA_URL_HEADER_LIMIT + 2];
     quoted[1..header_len + 1].copy_from_slice(header);
-    let header = sonic_rs::from_slice::<String>(&quoted[..header_len + 2]).ok()?;
+    let header = busbar_plugin_sdk::json::parse::<String>(&quoted[..header_len + 2]).ok()?;
     Some((header, core::str::from_utf8(data).ok()?))
 }
 

@@ -7,30 +7,19 @@
 
 use std::fmt::Write as _;
 
-use busbar_plugin_abi::fail::{failed, Fail};
-use busbar_plugin_abi::host::{Host, HostExt};
-use busbar_plugin_abi::plane::{self, tag, AuditRec, Respond};
-use busbar_plugin_abi::records::{tag as rtag, Out, Writer};
+use busbar_plugin_sdk::host::HostExt;
+use busbar_plugin_sdk::plane;
+use busbar_plugin_sdk::typed::plane::{Res, Sink};
+use busbar_plugin_sdk::typed::{failed, Ctx, Fail};
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 
 /// RESPOND, the document type, the dialect's error envelope and END: this plane's own answer.
 #[cold]
 #[inline(never)]
-pub(crate) fn respond_local(
-    out: &mut Out<'_>,
-    dialect: u32,
-    status: u16,
-    text: &str,
-) -> Result<(), Fail> {
-    out.put_pod(
-        tag::RESPOND,
-        &Respond {
-            status: u32::from(status),
-            flags: 0,
-        },
-    )?;
-    out.put_pair(rtag::PAIR, FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
+pub(crate) fn respond_local(out: &mut impl Sink, dialect: u32, status: u16, text: &str) -> Res {
+    out.respond(u32::from(status), 0)?;
+    out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
     // The envelope goes out as ONE BODY record: `render`'s answer is RESPOND PAIR* BODY? (TRAILERS PAIR*)?
     // END (busbar-plugin-abi kinds/plane.rs `render`; core's plane adapter faults a second BODY), so it is
     // built whole first, in a buffer this refusal makes and releases.
@@ -38,10 +27,10 @@ pub(crate) fn respond_local(
     crate::dialect::refusal_body(dialect, status, text, &mut |piece: &[u8]| {
         body.extend_from_slice(piece);
     });
-    if out.put(tag::BODY, &body).is_err() {
+    if out.body(&body).is_err() {
         return Err(Fail::failed(failed::F_LIMIT));
     }
-    out.put(tag::END, &[])?;
+    out.end()?;
     Ok(())
 }
 
@@ -49,7 +38,7 @@ pub(crate) fn respond_local(
 /// `named` is the first of the model it named.
 #[cold]
 #[inline(never)]
-pub(crate) fn rewrite_names_another_model(h: &Host, named: &str) {
+pub(crate) fn rewrite_names_another_model(cx: Ctx, named: &str) {
     let mut words = String::new();
     let _ = write!(
         words,
@@ -57,7 +46,8 @@ pub(crate) fn rewrite_names_another_model(h: &Host, named: &str) {
          plane refuses the rewrite, never switching the provider",
         named.escape_debug()
     );
-    h.log(busbar_plugin_abi::host::level::WARN, &words);
+    cx.services()
+        .log(busbar_plugin_sdk::host::level::WARN, &words);
 }
 
 /// The log line for an answer with no representable count at `pointer`, at `level`, and, where
@@ -65,30 +55,60 @@ pub(crate) fn rewrite_names_another_model(h: &Host, named: &str) {
 #[cold]
 #[inline(never)]
 pub(crate) fn unreadable_count(
-    h: &Host,
+    cx: Ctx,
     level: u32,
     pointer: &str,
     consequence: &str,
     refused: bool,
-    out: &mut Out<'_>,
-) -> Result<(), Fail> {
+    out: &mut impl Sink,
+) -> Res {
     let mut words = String::new();
     let _ = write!(
         words,
         "the far end's answer has no representable count at `{pointer}`: usage is unreadable; \
          {consequence}"
     );
-    h.log(level, &words);
+    cx.services().log(level, &words);
     if refused {
-        const ACTION: &str = "usage.count_refused";
-        let audit = AuditRec {
-            verdict: plane::AUDIT_REJECTED,
-            action_len: ACTION.len() as u32,
-        };
-        let mut tail = Vec::with_capacity(ACTION.len() + pointer.len());
-        tail.extend_from_slice(ACTION.as_bytes());
-        tail.extend_from_slice(pointer.as_bytes());
-        out.put_pod_tail(tag::AUDIT, &audit, &tail)?;
+        out.audit(plane::AUDIT_REJECTED, "usage.count_refused", pointer)?;
     }
     Ok(())
+}
+
+/// The default outbound binding a keyed member of the `dialect` (index) states when it names no
+/// `auth:` (D_PROTOCOL_AUTH): the style word and its settings JSON. Core binds both opaquely. Built
+/// once per protocol word at describe, never on a request's way.
+#[cold]
+#[inline(never)]
+pub(crate) fn protocol_auth(dialect: u32, word: &str) -> (&'static str, String) {
+    let mut settings = String::new();
+    let style = if let Some(header) = crate::dialect::key_header(dialect) {
+        let _ = write!(
+            settings,
+            "{{\"header\":\"{header}\",\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}",
+        );
+        STYLE_API_KEY
+    } else {
+        let _ = write!(
+            settings,
+            "{{\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
+        );
+        STYLE_BEARER
+    };
+    (style, settings)
+}
+
+/// The style word of a key presented in a named header.
+const STYLE_API_KEY: &str = "api-key";
+
+/// The style word of a key presented as `Authorization: Bearer`.
+const STYLE_BEARER: &str = "bearer";
+
+/// The settings an opened instance retains, copied once at open (never on a request's way).
+#[cold]
+#[inline(never)]
+pub(crate) fn retained_settings(settings: &[u8]) -> Vec<u8> {
+    let mut owned = Vec::with_capacity(settings.len());
+    owned.extend_from_slice(settings);
+    owned
 }

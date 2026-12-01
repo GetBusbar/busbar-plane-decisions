@@ -10,9 +10,8 @@
 //! calls open a billable unit. Model listings use the same walk without opening a unit.
 //! Neither admission stores state per caller.
 
-/// `D_ROUTE_ADMISSION`: four little-endian words (route, scope, money, callers), then the walk
-/// kind as text.
-pub(crate) const D_ROUTE_ADMISSION: u16 = 0x019A;
+use busbar_plugin_sdk::typed::plane::Items;
+use busbar_plugin_sdk::typed::Describe;
 
 const SCOPE_WALK: u32 = 2;
 const MONEY_NONE: u32 = 1;
@@ -44,28 +43,8 @@ impl Admission {
         }
     }
 
-    /// The body of this route's `D_ROUTE_ADMISSION` item.
-    pub(crate) fn item(&self, route: u32) -> Vec<u8> {
-        let mut body = Vec::with_capacity(16 + self.kind.len());
-        for word in [route, SCOPE_WALK, self.money, CALLERS_SHARED] {
-            body.extend_from_slice(&word.to_le_bytes());
-        }
-        body.extend_from_slice(self.kind.as_bytes());
-        body
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_admission_item_is_four_words_and_the_walk_kind() {
-        let body = Admission::walk("pool").item(7);
-        assert_eq!(&body[..4], &7u32.to_le_bytes());
-        assert_eq!(&body[4..8], &SCOPE_WALK.to_le_bytes());
-        assert_eq!(&body[8..12], &MONEY_UNIT.to_le_bytes());
-        assert_eq!(&body[12..16], &CALLERS_SHARED.to_le_bytes());
-        assert_eq!(&body[16..], b"pool");
+    /// State this admission as `route`'s D_ROUTE_ADMISSION item.
+    pub(crate) fn state(&self, d: &mut Describe<'_>, route: u32) {
+        d.route_admission(route, SCOPE_WALK, self.money, CALLERS_SHARED, self.kind);
     }
 }
