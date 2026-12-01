@@ -8,6 +8,7 @@
 #   plane-llm's llm-openai-sdk stages (testing/external-compatibility/roster.json `openai_python` here; judges.json there):
 #   no second copy of the SDK. Its own
 #     ./scripts/test tests/api_resources/test_decisions.py -rA
+# exactly as upstream defines it: its two sessions (Pydantic v2, then scripts/test-pydantic-v1) are both read and counted,
 # with TEST_API_BASE_URL at the address under test. The file (sha256
 # 1a8f859704d9399c4f94da8fd48f5007ee3224f286a7f6688ad125ac4e566970, the same bytes at v3.56.0 and v3.57.0) holds 20 cases:
 # 4 calls (create, create with all params, raw response, streaming response) in 2 sync and 3 async client modes. It was
@@ -74,9 +75,9 @@ leg() { # leg <name> <base url>: the judge's own command, one run
     report_args=(--junitxml="$NEGATIVE_REPORT")
   fi
   ( cd "$SDK" && TEST_API_BASE_URL="$2" ./scripts/test "$JUDGE" -rA "${report_args[@]}" ) > "$CONFORMANCE_OUT/$1.log" 2>&1 || rc=$?
-  read -r P F S T E <<< "$(tp_pytest_count "$CONFORMANCE_OUT/$1.log")"
+  read -r P F S T E N <<< "$(tp_pytest_count "$CONFORMANCE_OUT/$1.log")"
   tp_result "$1" "$P" "$((F + E))" "$T" "$CONFORMANCE_OUT/$1.log" "$PATH_MAP_NOTE"
-  eval "$1_P=$P $1_F=$F $1_S=$S $1_T=$T $1_E=$E $1_RC=$rc"
+  eval "$1_P=$P $1_F=$F $1_S=$S $1_T=$T $1_E=$E $1_N=$N $1_RC=$rc"
 }
 
 leg control "http://127.0.0.1:$MOCK"
@@ -194,15 +195,17 @@ tp_report pytest "$CONFORMANCE_OUT" openai/openai-python v3.56.0 de5720ee96e6b8d
   "$CONFORMANCE_OUT/control.log" "$control_RC" "$CONFORMANCE_OUT/negative.log" "$negative_RC" "$negative_404" \
   "$CONFORMANCE_OUT/subject.log"
 
-# Published as run: control 20 of 20, negative 0 of 20, subject passed/failed/total. A red is a NEEDS row for DD-1.
-if [ "$control_RC" -ne 0 ] || [ "$control_P" -ne 20 ] || [ "$control_T" -ne 20 ] \
+# Published as run: 20 cases in every session the judge's script printed (Pydantic v2, then Pydantic v1; it stops at its
+# first red session): control all passed, negative all failed, subject passed/failed/total over the same sessions as
+# the control. A red is a NEEDS row for DD-1.
+if [ "$control_RC" -ne 0 ] || [ "$control_N" -lt 1 ] || [ "$control_P" -ne $((20 * control_N)) ] || [ "$control_T" -ne $((20 * control_N)) ] \
   || [ "$control_F" -ne 0 ] || [ "$control_S" -ne 0 ] || [ "$control_E" -ne 0 ]; then
   tp_verdict fail true "control: $control_P of $control_T passed ($control_F failed, $control_S skipped, $control_E errors), judge exit $control_RC; $PATH_MAP_NOTE"
 # Pytest exits 1 when tests ran and some failed.
-elif [ "$negative_RC" -ne 1 ] || [ "$negative_F" -ne 20 ] || [ "$negative_T" -ne 20 ] \
+elif [ "$negative_RC" -ne 1 ] || [ "$negative_N" -lt 1 ] || [ "$negative_F" -ne $((20 * negative_N)) ] || [ "$negative_T" -ne $((20 * negative_N)) ] \
   || [ "$negative_P" -ne 0 ] || [ "$negative_S" -ne 0 ] || [ "$negative_E" -ne 0 ] || [ "$negative_404" -ne 1 ]; then
   tp_verdict fail true "negative control: $negative_F of $negative_T failed ($negative_P passed, $negative_S skipped, $negative_E errors), all cases saw the 404 peer=$negative_404, judge exit $negative_RC; $PATH_MAP_NOTE"
-elif [ "$subject_RC" -ne 0 ] || [ "$subject_P" -ne 20 ] || [ "$subject_T" -ne 20 ] \
+elif [ "$subject_RC" -ne 0 ] || [ "$subject_P" -ne "$control_T" ] || [ "$subject_T" -ne "$control_T" ] \
   || [ "$subject_F" -ne 0 ] || [ "$subject_S" -ne 0 ] || [ "$subject_E" -ne 0 ]; then
   tp_verdict fail true "subject: $subject_P of $subject_T passed ($subject_F failed, $subject_S skipped, $subject_E errors), judge exit $subject_RC; $PATH_MAP_NOTE"
 else

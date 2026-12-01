@@ -259,3 +259,54 @@ fn sdk_report_carries_the_subjects_counts() {
     assert_eq!(v["skipped"].as_u64(), Some(2));
     assert!(v["controls"]["baseline"].is_null());
 }
+
+/// The SDK's own `./scripts/test` runs two sessions: `==> Running tests` (Pydantic v2), then
+/// `==> Running Pydantic v1 tests` (scripts/test-pydantic-v1). Both are the judge's; both are read.
+const SDK_TWO_SESSIONS_V1_RED: &str = "\
+==> Running tests
+=========================== short test summary info ============================
+============================== 20 passed in 3.41s ==============================
+==> Running Pydantic v1 tests
+=========================== short test summary info ============================
+==== 3 failed, 17 passed in 4.10s ====
+";
+
+const SDK_TWO_SESSIONS_V2_RED: &str = "\
+==> Running tests
+=========================== short test summary info ============================
+==== 1 failed, 19 passed in 3.41s ====
+==> Running Pydantic v1 tests
+=========================== short test summary info ============================
+============================== 20 passed in 4.10s ==============================
+";
+
+#[test]
+fn every_session_the_sdk_script_prints_is_counted() {
+    let c = report::pytest_counts(SDK_TWO_SESSIONS_V1_RED).expect("counts");
+    assert_eq!(
+        c,
+        Counts {
+            passed: 37,
+            total: 40,
+            failed: 3,
+            skipped: 0
+        }
+    );
+    let c = report::pytest_counts(SDK_TWO_SESSIONS_V2_RED).expect("counts");
+    assert_eq!((c.passed, c.failed, c.total), (39, 1, 40));
+}
+
+#[test]
+fn a_control_holds_only_when_every_session_passed_every_case() {
+    let red = Leg {
+        log: SDK_NEGATIVE,
+        exit: 1,
+    };
+    for log in [SDK_TWO_SESSIONS_V1_RED, SDK_TWO_SESSIONS_V2_RED] {
+        assert_eq!(
+            report::pytest_controls(20, &Leg { log, exit: 0 }, &red, true).control,
+            "fail",
+            "a red session of the control is not hidden by another session"
+        );
+    }
+}
