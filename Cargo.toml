@@ -24,6 +24,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "testing/conformance/capabilities",
     "plane-decisions",
     "plane-decisions-plugin",
 ]
