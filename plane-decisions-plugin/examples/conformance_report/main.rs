@@ -223,10 +223,10 @@ fn main() -> ExitCode {
 
 /// Exercise the same file-to-report path without spawning a second compiler in tests.
 #[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "used by the integration test that includes this CLI source"
-)]
 pub(crate) fn test_jev(args: &[String]) -> Result<(), String> {
     jev(args)
 }
+
+#[cfg(test)]
+#[path = "../../tests/conformance_cli.rs"]
+mod conformance_cli;

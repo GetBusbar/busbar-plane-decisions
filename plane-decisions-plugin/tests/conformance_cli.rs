@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-#[allow(dead_code)]
-#[path = "../examples/conformance_report/main.rs"]
-mod cli;
+use super as cli;
 
 use busbar_plugin_sdk::json::{JsonValueTrait, Value};
 

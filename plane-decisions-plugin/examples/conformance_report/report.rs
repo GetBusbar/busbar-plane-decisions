@@ -47,12 +47,6 @@ fn jstr(value: &str) -> String {
     busbar_plugin_sdk::json::to_string(value).unwrap_or_else(|_| String::from("\"\""))
 }
 
-/// The report document without extra fields, used by the report parser tests.
-#[cfg(test)]
-pub fn render(suite: &Suite, counts: Counts, controls: Controls) -> String {
-    render_with(suite, counts, controls, "")
-}
-
 /// The report document with `extra` fields (each starting with a comma) before the closing brace.
 pub fn render_with(suite: &Suite, counts: Counts, controls: Controls, extra: &str) -> String {
     format!(

@@ -16,6 +16,11 @@ workspace = true
 # cdylib artifact the suites open through admit (`BUSBAR_PLUGIN_CDYLIB`).
 crate-type = ["cdylib", "rlib"]
 
+# Exercise the CLI as the test crate root so every command keeps its normal entry path.
+[[test]]
+name = "conformance_cli"
+path = "examples/conformance_report/main.rs"
+
 [features]
 # THE DROPPED-IN ENTRY: `export!` emits the one C symbol `busbar_plugin`, and ONLY the dropped-in cdylib may
 # export it (a busbar build that links this crate as a row must carry no entry symbol). OFF by default; CI's

@@ -109,7 +109,7 @@ fn jev_report_is_readable_by_the_gate() {
         version: &verdict.revision,
         commit: &verdict.revision,
     };
-    let text = report::render(&suite, counts, verdict.controls);
+    let text = report::render_with(&suite, counts, verdict.controls, "");
     let v = verdict_value(&text);
     assert_eq!(v["schema"].as_str(), Some("busbar.conformance.report/1"));
     assert_eq!(v["suite"]["name"].as_str(), Some("mandu5/jevcompat"));
@@ -251,7 +251,7 @@ fn sdk_report_carries_the_subjects_counts() {
         control: "pass",
         negative_control: "graded-red",
     };
-    let v = verdict_value(&report::render(&suite, counts, controls));
+    let v = verdict_value(&report::render_with(&suite, counts, controls, ""));
     assert_eq!(v["suite"]["version"].as_str(), Some("v3.56.0"));
     assert_eq!(v["passed"].as_u64(), Some(15));
     assert_eq!(v["total"].as_u64(), Some(20));
