@@ -147,8 +147,7 @@ tp_wait_http "http://127.0.0.1:$MAPPED/" 30 || tp_die "the provider-side path ma
 tp_engine decisions "$DATA" "$ADMIN" \
   "openai-decisions:
   protocol: openai-decisions
-  base_url: \"http://127.0.0.1:$MAPPED\"
-  error_map: {}" \
+  base_url: \"http://127.0.0.1:$MAPPED\"" \
   "providers:
   openai-decisions:
     api_key: none
