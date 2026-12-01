@@ -97,3 +97,9 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// Exercise the same file-to-report path without spawning a second compiler in tests.
+#[cfg(test)]
+pub(crate) fn test_jev(args: &[String]) -> Result<(), String> {
+    jev(args)
+}
