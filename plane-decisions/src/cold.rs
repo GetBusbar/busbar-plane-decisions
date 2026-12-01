@@ -112,3 +112,10 @@ pub(crate) fn retained_settings(settings: &[u8]) -> Vec<u8> {
     owned.extend_from_slice(settings);
     owned
 }
+
+/// Whether an escaped member name decodes to `key`; decoding takes one allocation.
+#[cold]
+#[inline(never)]
+pub(crate) fn escaped_key_decodes_to(raw_key: &[u8], key: &str) -> bool {
+    busbar_plugin_sdk::json::parse::<String>(raw_key).is_ok_and(|k| k == key)
+}

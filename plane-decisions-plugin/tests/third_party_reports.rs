@@ -310,3 +310,93 @@ fn a_control_holds_only_when_every_session_passed_every_case() {
         );
     }
 }
+
+const JEV_KIT_SUMMARY: &str = r#"{
+  "results": [],
+  "summary": {
+    "verdict": "conformant", "conformant": true, "untested_musts": [],
+    "MUST": { "passed": 33, "failed": 0, "skipped": 1, "tested": 33 },
+    "SHOULD": { "passed": 13, "failed": 2, "skipped": 0, "tested": 15 }
+  }
+}"#;
+
+#[test]
+fn jev_report_carries_the_kits_verdict_verbatim_and_our_stricter_rule_as_ours() {
+    let kit = report::jev_kit(JEV_KIT_SUMMARY).expect("kit");
+    // A failed SHOULD leaves the kit's own verdict "conformant"; it is not rewritten.
+    assert_eq!(kit.verdict, "conformant");
+    assert_eq!((kit.should.passed, kit.should.failed), (13, 2));
+    let counts = Counts {
+        passed: 46,
+        total: 48,
+        failed: 2,
+        skipped: 0,
+    };
+    assert!(!report::ours_all_owed_pass(counts));
+    let verdict = report::jev_verdict(JEV_VERDICT).expect("verdict");
+    let suite = Suite {
+        name: &verdict.name,
+        version: &verdict.revision,
+        commit: &verdict.revision,
+    };
+    let text = report::render_with(
+        &suite,
+        counts,
+        verdict.controls,
+        &report::jev_extra(&kit, counts),
+    );
+    let v = verdict_value(&text);
+    assert_eq!(v["origin"].as_str(), Some("third-party"));
+    assert_eq!(v["kit"]["verdict"].as_str(), Some("conformant"));
+    assert_eq!(v["kit"]["SHOULD"]["failed"].as_u64(), Some(2));
+    assert_eq!(v["ours"][0]["origin"].as_str(), Some("ours"));
+    assert_eq!(v["ours"][0]["passed"].as_bool(), Some(false));
+}
+
+#[test]
+fn jev_refuses_a_results_file_without_the_kits_summary() {
+    assert!(report::jev_kit(r#"{"results":[]}"#).is_err());
+    assert!(report::jev_kit(r#"{"summary":{"conformant":false}}"#).is_err());
+}
+
+const V2: &str = r#""schema":"busbar.conformance.verdict/2","suite":"decisions-jev""#;
+
+#[test]
+fn the_product_verdict_translates_as_the_registered_suites_judge_reads_it() {
+    let t = report::translate_verdict;
+    let pass = format!(r#"{{{V2},"status":"pass","reason":"","counts":{{"total":24}}}}"#);
+    assert_eq!(t(&pass, 0), Ok(("pass", String::new())));
+    assert!(t(&pass, 7).unwrap_err().contains("exited 7"));
+    let partial = format!(r#"{{{V2},"status":"partial","reason":"first: http.models"}}"#);
+    assert_eq!(t(&partial, 1), Ok(("fail", "first: http.models".into())));
+    let failed = format!(r#"{{{V2},"status":"failed","reason":"the control leg failed"}}"#);
+    assert_eq!(t(&failed, 0).map(|r| r.0), Ok("fail"));
+    let not_run = format!(r#"{{{V2},"status":"not-run","reason":"suite disabled"}}"#);
+    assert_eq!(t(&not_run, 0), Ok(("not-run", "suite disabled".into())));
+    let blank = format!(r#"{{{V2},"status":"not-run","reason":" "}}"#);
+    assert!(t(&blank, 1)
+        .unwrap_err()
+        .contains("expected a reason for not-run"));
+    let unknown = format!(r#"{{{V2},"status":"unknown","reason":""}}"#);
+    assert!(t(&unknown, 0).unwrap_err().contains("expected status"));
+    assert!(t(&pass.replace("decisions-jev", "wrong-suite"), 0)
+        .unwrap_err()
+        .contains("expected suite decisions-jev"));
+    assert!(t(&pass.replace("verdict/2", "verdict/1"), 0)
+        .unwrap_err()
+        .contains("expected busbar.conformance.verdict/2"));
+    assert!(t("{", 0).is_err());
+    let big = format!("{pass}{}", " ".repeat(report::MAX_VERDICT_BYTES));
+    assert!(t(&big, 0)
+        .unwrap_err()
+        .contains("exceeds the 1048576-byte limit"));
+}
+
+#[test]
+fn the_registered_verdict_is_armed_unless_not_run() {
+    let v = verdict_value(&report::registered_verdict("fail", "why"));
+    assert_eq!(v["suite"].as_str(), Some("jev"));
+    assert_eq!(v["armed"].as_bool(), Some(true));
+    let v = verdict_value(&report::registered_verdict("not-run", "why"));
+    assert_eq!(v["armed"].as_bool(), Some(false));
+}

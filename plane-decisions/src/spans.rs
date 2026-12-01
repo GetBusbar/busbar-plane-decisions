@@ -101,8 +101,7 @@ impl RawMember<'_> {
             .get(1..self.raw_key.len().saturating_sub(1))
             .unwrap_or_default();
         if inner.contains(&b'\\') {
-            self.validated_is(key)
-                && busbar_plugin_sdk::json::parse::<String>(self.raw_key).is_ok_and(|k| k == key)
+            self.validated_is(key) && crate::cold::escaped_key_decodes_to(self.raw_key, key)
         } else {
             inner == key.as_bytes()
         }

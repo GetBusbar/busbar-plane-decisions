@@ -49,9 +49,14 @@ fn jstr(value: &str) -> String {
 
 /// The report document.
 pub fn render(suite: &Suite, counts: Counts, controls: Controls) -> String {
+    render_with(suite, counts, controls, "")
+}
+
+/// The report document with `extra` fields (each starting with a comma) before the closing brace.
+pub fn render_with(suite: &Suite, counts: Counts, controls: Controls, extra: &str) -> String {
     format!(
         "{{\"schema\":{},\"suite\":{{\"name\":{},\"version\":{},\"commit\":{}}},\"passed\":{},\"total\":{},\
-         \"failed\":{},\"skipped\":{},\"controls\":{{\"control\":{},\"negative_control\":{},\"baseline\":null}}}}\n",
+         \"failed\":{},\"skipped\":{},\"controls\":{{\"control\":{},\"negative_control\":{},\"baseline\":null}}{}}}\n",
         jstr(SCHEMA),
         jstr(suite.name),
         jstr(suite.version),
@@ -62,6 +67,88 @@ pub fn render(suite: &Suite, counts: Counts, controls: Controls) -> String {
         counts.skipped,
         jstr(controls.control),
         jstr(controls.negative_control),
+        extra,
+    )
+}
+
+/// The `origin` field of a row whose judge is Busbar's own check (`decisions-openai-sdk`).
+pub const ORIGIN_OURS: &str = ",\"origin\":\"ours\"";
+
+/// A level's counts as the kit states them (`summary.MUST` / `summary.SHOULD`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KitLevel {
+    pub passed: u64,
+    pub failed: u64,
+    pub skipped: u64,
+    pub tested: u64,
+}
+
+/// The kit's own summary, carried verbatim as the third-party result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kit {
+    /// `summary.verdict`: conformant, not conformant, incomplete or not tested.
+    pub verdict: String,
+    pub must: KitLevel,
+    pub should: KitLevel,
+}
+
+fn kit_level(summary: &Value, level: &str) -> Result<KitLevel, String> {
+    let node = summary
+        .get(level)
+        .ok_or_else(|| format!("the results summary has no {level}"))?;
+    let n = |key: &str| {
+        node.get(key)
+            .and_then(JsonValueTrait::as_u64)
+            .ok_or_else(|| format!("summary.{level}.{key} is not a count"))
+    };
+    Ok(KitLevel {
+        passed: n("passed")?,
+        failed: n("failed")?,
+        skipped: n("skipped")?,
+        tested: n("tested")?,
+    })
+}
+
+/// jevcompat's own `summary` of its results file, unrecomputed. An absent or malformed summary is an error.
+pub fn jev_kit(text: &str) -> Result<Kit, String> {
+    let v: Value = busbar_plugin_sdk::json::parse_str(text)
+        .map_err(|e| format!("the results are not JSON: {e}"))?;
+    let summary = v.get("summary").ok_or("the results file has no summary")?;
+    let verdict = summary
+        .get("verdict")
+        .and_then(JsonValueTrait::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("the results summary has no verdict")?;
+    Ok(Kit {
+        verdict: String::from(verdict),
+        must: kit_level(summary, "MUST")?,
+        should: kit_level(summary, "SHOULD")?,
+    })
+}
+
+/// Our own assertion on the same rows, never the kit's: every owed requirement, MUST and SHOULD, passes
+/// (no failure and no skip outside the kit's declared profile).
+pub fn ours_all_owed_pass(counts: Counts) -> bool {
+    counts.failed == 0 && counts.skipped == 0 && counts.passed == counts.total
+}
+
+/// The jev row's extra fields: its origin, the kit's verdict verbatim as the third-party result, and our
+/// stricter assertion labelled OURS (it fails the job; the kit's verdict is not rewritten).
+pub fn jev_extra(kit: &Kit, counts: Counts) -> String {
+    let level = |l: &KitLevel| {
+        format!(
+            "{{\"passed\":{},\"failed\":{},\"skipped\":{},\"tested\":{}}}",
+            l.passed, l.failed, l.skipped, l.tested
+        )
+    };
+    format!(
+        ",\"origin\":\"third-party\",\"kit\":{{\"verdict\":{},\"MUST\":{},\"SHOULD\":{}}},\
+         \"ours\":[{{\"id\":\"jev.every-owed-requirement-passes\",\"origin\":\"ours\",\"passed\":{},\
+         \"text\":\"every owed requirement, MUST and SHOULD, passes\"}}]",
+        jstr(&kit.verdict),
+        level(&kit.must),
+        level(&kit.should),
+        ours_all_owed_pass(counts),
     )
 }
 
@@ -283,4 +370,63 @@ pub fn pytest_controls(expect: u64, control: &Leg, negative: &Leg, saw_peer: boo
             "not-red"
         },
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// the product tool's verdict, as the registered `jev` suite's judge reads it
+
+/// The largest product verdict file that is read.
+pub const MAX_VERDICT_BYTES: usize = 1024 * 1024;
+
+/// `busbar.conformance.verdict/2` of `decisions-jev` into the `(status, reason)` of the registered suite's
+/// `busbar.conformance.verdict/1`: product `pass` is `pass` (only when the command exited 0), `not-run` stays
+/// `not-run`, `partial` and `failed` become `fail` with the product's reason.
+pub fn translate_verdict(text: &str, command_exit: i32) -> Result<(&'static str, String), String> {
+    if text.len() > MAX_VERDICT_BYTES {
+        return Err(format!(
+            "product verdict exceeds the {MAX_VERDICT_BYTES}-byte limit"
+        ));
+    }
+    let v: Value = busbar_plugin_sdk::json::parse_str(text).map_err(|e| format!("{e}"))?;
+    if v.get("schema").and_then(JsonValueTrait::as_str) != Some("busbar.conformance.verdict/2") {
+        return Err(String::from("expected busbar.conformance.verdict/2"));
+    }
+    if v.get("suite").and_then(JsonValueTrait::as_str) != Some("decisions-jev") {
+        return Err(String::from("expected suite decisions-jev"));
+    }
+    let status = v.get("status").and_then(JsonValueTrait::as_str);
+    let reason = v.get("reason").and_then(JsonValueTrait::as_str);
+    let status = match status {
+        Some("pass") => "pass",
+        Some("partial") => "partial",
+        Some("failed") => "failed",
+        Some("not-run") => "not-run",
+        _ => {
+            return Err(String::from(
+                "expected status pass, partial, failed or not-run",
+            ))
+        }
+    };
+    let reason = match reason {
+        Some(r) if status == "pass" || !r.trim().is_empty() => r,
+        _ => return Err(format!("expected a reason for {status}")),
+    };
+    match status {
+        "pass" if command_exit != 0 => Err(format!(
+            "the verdict says pass but the product command exited {command_exit}"
+        )),
+        "pass" => Ok(("pass", String::from(reason))),
+        "not-run" => Ok(("not-run", String::from(reason))),
+        _ => Ok(("fail", String::from(reason))),
+    }
+}
+
+/// The registered suite's verdict document.
+pub fn registered_verdict(status: &str, reason: &str) -> String {
+    format!(
+        "{{\"schema\":\"busbar.conformance.verdict/1\",\"suite\":\"jev\",\"status\":{},\"armed\":{},\"reason\":{}}}\n",
+        jstr(status),
+        status != "not-run",
+        jstr(reason),
+    )
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Suite decisions-openai-sdk: the official OpenAI SDK's own test of the Decisions API as a third-party judge, run AS ITS
+# Suite decisions-openai-sdk: Busbar's own check (ours), built from the official OpenAI SDK's own test of the Decisions API and run AS ITS
 # AUTHORS PROVIDE IT from the CI job's staged openai-python bundle (busbar-release ci/instruments.tsv). Third-party suites are exempt
 # from the no-Python rule only there; this launcher is never run on a developer's Mac.
 #
