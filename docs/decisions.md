@@ -128,8 +128,12 @@ See [provider connections](https://github.com/GetBusbar/busbar/blob/main/docs/pr
 Jev and NanoJev report `decision` and one `request` fee unit per completed, successful
 upstream answer. Jev also reports `input_tokens` and `output_tokens` when supplied. Valid fractional counts retain
 micro-unit precision: every count is stated as a total in millionths under its own class (`decision`,
-`input_tokens`, `output_tokens`), which a rate card prices per whole unit. A missing or `null` decision count on an upstream success bills no
-decision: the answer is marked usage-unread (no floor, no estimate). For NanoJev that also raises a usage warning. Malformed or negative counts
+`input_tokens`, `output_tokens`), which a rate card prices per whole unit. TypeSafe's published System One
+`Usage` declares only `input_tokens` and `output_tokens`: a Jev success that states both and no decision
+count is a far end that declares no decision count. It bills its tokens and the `request` fee, no
+decision, and is not marked: the far end's lack of a decision count is its declared capability, not a
+degradation. Otherwise a missing or `null` decision count on an upstream success bills no
+decision: the answer is marked usage-unread (no floor, no estimate). For NanoJev, which declares its count, that also raises a usage warning. Malformed or negative counts
 are excluded from billing.
 
 An upstream answer cut before its end (its connection failed or its deadline passed) bills only the counts

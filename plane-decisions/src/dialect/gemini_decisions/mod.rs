@@ -36,6 +36,7 @@ pub(crate) const USAGE: Usage = Usage {
     required: true,
     native: true,
     input_only: true,
+    tokens_suffice: false,
 };
 
 /// What a caller's request at the Gemini ingress (route 4) asks beyond the plane's read: its

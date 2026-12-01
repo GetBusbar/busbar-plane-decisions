@@ -17,4 +17,5 @@ pub(crate) const USAGE: Usage = Usage {
     required: true,
     native: false,
     input_only: false,
+    tokens_suffice: false,
 };

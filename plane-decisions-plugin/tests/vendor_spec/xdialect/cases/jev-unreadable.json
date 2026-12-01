@@ -34,7 +34,7 @@
     {"id": "usage", "on": "answer", "at": {"jev": "/body/usage"}}
   ],
   "dropped": [
-    {"fact": "usage", "caller": "jev", "upstream": "jev", "doc": "docs/decisions.md", "says": "decision: the answer is marked usage-unread (no floor, no estimate)", "audit": "plane-usage-unread"}
+    {"fact": "usage", "caller": "jev", "upstream": "jev", "doc": "docs/decisions.md", "says": "Malformed or negative counts are excluded from billing.", "audit": "plane-usage-unread"}
   ],
   "units": {"output_tokens": 12, "request": 1}
 }
