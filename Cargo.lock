@@ -70,7 +70,6 @@ name = "busbar-plane-decisions-plugin"
 version = "1.6.0"
 dependencies = [
  "busbar-plane-decisions",
- "busbar-plane-decisions-plugin",
  "busbar-plugin-sdk",
  "proc-macro2",
  "syn 2.0.117",
