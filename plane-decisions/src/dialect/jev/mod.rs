@@ -19,8 +19,10 @@ pub(crate) const PATH: &str = "/v1/systemone";
 use crate::codec::{PTR_USAGE_INPUT_TOKENS, PTR_USAGE_OUTPUT_TOKENS, PTR_USAGE_UNITS};
 use crate::ir::usage::Usage;
 
-/// Where a System One answer states what it bills: `/usage/units` (absent: stated usage-unread, never billed) and
-/// its tokens.
+/// Where a System One answer states what it bills: `/usage/units` and its tokens. TypeSafe's published
+/// `Usage` declares only `input_tokens` and `output_tokens`: an answer that states both and no
+/// `/usage/units` is a far end declaring no decision count (it bills no decision and states no gap);
+/// one that states neither is stated usage-unread, never billed.
 pub(crate) const USAGE: Usage = Usage {
     parent: b"usage",
     counted: &[
@@ -31,4 +33,5 @@ pub(crate) const USAGE: Usage = Usage {
     required: false,
     native: false,
     input_only: false,
+    tokens_suffice: true,
 };

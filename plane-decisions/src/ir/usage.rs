@@ -19,4 +19,10 @@ pub(crate) struct Usage {
     /// its tokens (an exact integer equal to the input tokens), and its output tokens settle only
     /// as a stated zero.
     pub(crate) input_only: bool,
+    /// For legacy usage: the far end may declare no decision count, stating its usage as tokens
+    /// alone (its published usage declares only the input and output token counts). A success
+    /// that states every token count and no decision count is that declared capability: it bills
+    /// its tokens and states no gap. A success that states neither read no usage source the far
+    /// end declares: its decision is stated unread (LEDGER_UNREAD).
+    pub(crate) tokens_suffice: bool,
 }

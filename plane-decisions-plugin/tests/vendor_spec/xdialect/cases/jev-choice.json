@@ -33,8 +33,5 @@
     {"id": "answers", "on": "answer", "at": {"jev": "/body/answers"}},
     {"id": "usage", "on": "answer", "at": {"jev": "/body/usage"}}
   ],
-  "dropped": [
-    {"fact": "usage", "caller": "jev", "upstream": "jev", "doc": "docs/decisions.md", "says": "decision: the answer is marked usage-unread (no floor, no estimate)", "audit": "plane-usage-unread"}
-  ],
   "units": {"input_tokens": 120, "output_tokens": 12, "request": 1}
 }

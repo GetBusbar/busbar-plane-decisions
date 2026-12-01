@@ -360,8 +360,9 @@ fn a_success_bills_the_tokens_it_reports() {
     );
     assert_eq!(
         billed(200, br#"{"usage":{"input_tokens":0,"output_tokens":0}}"#),
-        Ok(vec![(DECISION, ABSENT), (INPUT, 0), (OUTPUT, 0), (FEE, 1)]),
-        "a stated zero token count is reported, not absent"
+        Ok(vec![(INPUT, 0), (OUTPUT, 0), (FEE, 1)]),
+        "a stated zero token count is reported, not absent; both tokens stated and no decision \
+         count is the far end declaring none (no gap)"
     );
 }
 
@@ -535,14 +536,20 @@ fn by_pointer(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsa
             .map(|n| Some(reported(0, n).amount))
             .ok_or(UnreadableUsage(p)),
     };
-    let mut out = vec![(
-        DECISION,
-        count(crate::codec::PTR_USAGE_UNITS)?.unwrap_or(ABSENT),
-    )];
-    if let Some(n) = count(crate::codec::PTR_USAGE_INPUT_TOKENS)? {
+    let units = count(crate::codec::PTR_USAGE_UNITS)?;
+    let input = count(crate::codec::PTR_USAGE_INPUT_TOKENS)?;
+    let output = count(crate::codec::PTR_USAGE_OUTPUT_TOKENS)?;
+    let mut out = Vec::new();
+    match units {
+        Some(n) => out.push((DECISION, n)),
+        // A jev far end that declares no decision count states its usage whole in its tokens.
+        None if input.is_some() && output.is_some() => {}
+        None => out.push((DECISION, ABSENT)),
+    }
+    if let Some(n) = input {
         out.push((INPUT, n));
     }
-    if let Some(n) = count(crate::codec::PTR_USAGE_OUTPUT_TOKENS)? {
+    if let Some(n) = output {
         out.push((OUTPUT, n));
     }
     out.push((FEE, 1));
