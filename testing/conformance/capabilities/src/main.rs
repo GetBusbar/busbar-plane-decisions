@@ -9,6 +9,7 @@
 //! Usage: `busbar-conformance-capabilities <suite> <verdict.json>` with
 //! `CONFORMANCE_CAPABILITIES`, `CONF_REPO` and `CONF_HEAD` in the environment.
 //! Exit 0 when the suite may execute; otherwise write a failing verdict and exit 1.
+#![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 use std::env;

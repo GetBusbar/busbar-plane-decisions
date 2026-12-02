@@ -13,8 +13,8 @@
 //! supported decisions, and the versioned classifier encodes its message window and tiers for the selected
 //! dialect. `piece` relays a native response or renders the translated or classified result and reports usage. One `plugin!` line; the thin
 //! `busbar-plane-decisions-plugin` cdylib carries the `export!` line.
-
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
 
 // The words and records of rare events, out of line and not on a request's way.
