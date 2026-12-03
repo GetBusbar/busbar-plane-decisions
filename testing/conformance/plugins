@@ -9,3 +9,7 @@ busbar-secret-env
 busbar-store-memory
 # busbar-auth-admin-tokens: identity-providers admin-tokens, the admin API that mints the caller key
 busbar-auth-admin-tokens
+# busbar-transport-http: the http transport core's admin plane and the jev providers' http carrier need (BUSBAR-9201, dev conformance-linux job 333526)
+busbar-transport-http
+# busbar-auth-header: the outbound bearer style auth.typesafe-outbound names (BUSBAR-9007, conformance-linux job 340502)
+busbar-auth-header

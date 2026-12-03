@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Suite decisions-openai-sdk: the official OpenAI SDK's own test of the Decisions API as a third-party judge, run AS ITS
+# Suite decisions-openai-sdk: Busbar's own check (ours), built from the official OpenAI SDK's own test of the Decisions API and run AS ITS
 # AUTHORS PROVIDE IT from the CI job's staged openai-python bundle (busbar-release ci/instruments.tsv). Third-party suites are exempt
 # from the no-Python rule only there; this launcher is never run on a developer's Mac.
 #
@@ -147,8 +147,7 @@ tp_wait_http "http://127.0.0.1:$MAPPED/" 30 || tp_die "the provider-side path ma
 tp_engine decisions "$DATA" "$ADMIN" \
   "openai-decisions:
   protocol: openai-decisions
-  base_url: \"http://127.0.0.1:$MAPPED\"
-  error_map: {}" \
+  base_url: \"http://127.0.0.1:$MAPPED\"" \
   "providers:
   openai-decisions:
     api_key: none
