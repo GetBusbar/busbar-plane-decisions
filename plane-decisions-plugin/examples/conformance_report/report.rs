@@ -370,7 +370,7 @@ pub fn pytest_controls(expect: u64, control: &Leg, negative: &Leg, saw_peer: boo
 /// The largest product verdict file that is read.
 pub const MAX_VERDICT_BYTES: usize = 1024 * 1024;
 
-/// `busbar.conformance.verdict/2` of `decisions-jev` into the `(status, reason)` of the registered suite's
+/// `busbar.conformance.verdict/2` (or `/3`) of `decisions-jev` into the `(status, reason)` of the registered suite's
 /// `busbar.conformance.verdict/1`: product `pass` is `pass` (only when the command exited 0), `not-run` stays
 /// `not-run`, `partial` and `failed` become `fail` with the product's reason.
 pub fn translate_verdict(text: &str, command_exit: i32) -> Result<(&'static str, String), String> {
@@ -380,8 +380,12 @@ pub fn translate_verdict(text: &str, command_exit: i32) -> Result<(&'static str,
         ));
     }
     let v: Value = busbar_plugin_sdk::json::parse_str(text).map_err(|e| format!("{e}"))?;
-    if v.get("schema").and_then(JsonValueTrait::as_str) != Some("busbar.conformance.verdict/2") {
-        return Err(String::from("expected busbar.conformance.verdict/2"));
+    // verdict/3 (busbar-conformance since conformance-linux job 340848) keeps verdict/2's suite, status and reason.
+    if !matches!(
+        v.get("schema").and_then(JsonValueTrait::as_str),
+        Some("busbar.conformance.verdict/2" | "busbar.conformance.verdict/3")
+    ) {
+        return Err(String::from("expected busbar.conformance.verdict/2 or /3"));
     }
     if v.get("suite").and_then(JsonValueTrait::as_str) != Some("decisions-jev") {
         return Err(String::from("expected suite decisions-jev"));
