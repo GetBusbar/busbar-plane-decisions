@@ -392,6 +392,19 @@ fn the_product_verdict_translates_as_the_registered_suites_judge_reads_it() {
         .contains("exceeds the 1048576-byte limit"));
 }
 
+/// The product tool (busbar-conformance) now writes `busbar.conformance.verdict/3` for decisions-jev (conformance-linux
+/// job 340848: 47 of 47 passed, judged "expected busbar.conformance.verdict/2"). Its suite, status and reason members
+/// are verdict/2's, so it translates the same way.
+#[test]
+fn the_product_verdict_3_translates_as_verdict_2_does() {
+    let t = report::translate_verdict;
+    let v3 = r#""schema":"busbar.conformance.verdict/3","suite":"decisions-jev""#;
+    let pass = format!(r#"{{{v3},"status":"pass","reason":"","counts":{{"total":47}}}}"#);
+    assert_eq!(t(&pass, 0), Ok(("pass", String::new())));
+    let partial = format!(r#"{{{v3},"status":"partial","reason":"first: http.models"}}"#);
+    assert_eq!(t(&partial, 1), Ok(("fail", "first: http.models".into())));
+}
+
 #[test]
 fn the_registered_verdict_is_armed_unless_not_run() {
     let v = verdict_value(&report::registered_verdict("fail", "why"));
