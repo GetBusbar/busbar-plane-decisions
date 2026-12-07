@@ -79,6 +79,8 @@ the origin or credential in the request.
 Before selecting a provider for `POST /v1/decisions`, Busbar requires valid JSON within
 32 MiB and a maximum nesting depth of 100, with unique keys in every object and a nonempty
 top-level `model` string. These checks apply to both Gemini translation and the native OpenAI relay.
+The legacy `jev` and `nanojev` ingresses state no byte bound: their JSON document is read to a nesting depth
+of 128, and a body nested deeper is refused as one that does not parse.
 
 For an `openai-decisions` member (provider origin `https://api.openai.com`), Busbar relays the
 request to OpenAI's own `POST /v1/decisions`. The relay preserves the request body apart from
