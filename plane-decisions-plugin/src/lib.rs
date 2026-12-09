@@ -6,6 +6,8 @@
 //! `openai-decisions`). The logic crate holds the plugin (`busbar_plane_decisions::PLUGIN`).
 //! This crate exports it as the image's one symbol, `busbar_plugin` (`export!`).
 //! A build that links the logic crate registers `PLUGIN` and carries no symbol.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub use busbar_plane_decisions::{Decisions, PLUGIN};
 
