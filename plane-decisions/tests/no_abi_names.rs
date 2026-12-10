@@ -213,6 +213,29 @@ fn the_source_names_no_sdk_wire_path() {
     );
 }
 
+/// The scanner reports a written-out and a grouped SDK wire path, and leaves comments and string
+/// literals alone.
+#[test]
+fn the_scanner_reports_code_paths_and_ignores_comments_and_strings() {
+    let code = "use busbar_plugin_sdk::records::Reply;\n\
+                use busbar_plugin_sdk::{plane::tag, ffi};\n";
+    assert_eq!(
+        scan(code),
+        [
+            (1, "busbar_plugin_sdk::records".to_owned()),
+            (2, "busbar_plugin_sdk::plane::tag".to_owned()),
+            (2, "busbar_plugin_sdk::ffi".to_owned()),
+        ]
+    );
+    let quiet = "// use busbar_plugin_sdk::records::Reply;\n\
+                 /* use busbar_plugin_sdk::{plane::tag, ffi}; */\n\
+                 let a = \"busbar_plugin_sdk::records::Reply\";\n\
+                 let b = \"use busbar_plugin_sdk::{plane::tag, ffi};\";\n";
+    assert_eq!(scan(quiet), Vec::new());
+    // A path that is not a wire module is not reported.
+    assert_eq!(scan("use busbar_plugin_sdk::json::Value;\n"), Vec::new());
+}
+
 /// A raw string has no escapes: one ending in a backslash closes at its quote, and what follows it
 /// is read as code (`r"data:\"` in `src/dialect/gemini_decisions/write.rs`).
 #[test]

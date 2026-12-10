@@ -519,6 +519,28 @@ fn only_the_planes_own_fields_are_judged_unrelayed() {
     );
 }
 
+/// Each caller field is judged exactly once, the dropped ones too, however many fields the host
+/// lends: sizing the buffers does not judge a field a second time.
+#[test]
+fn relayed_fields_judges_each_caller_field_exactly_once() {
+    use crate::counts::{get, FIELD_JUDGEMENTS};
+    let caller: [(&[u8], &[u8]); 6] = [
+        (b"X-Trace", b"a"),
+        (b"content-type", b"text/plain"),
+        (b"Host", b"busbar.example"),
+        (b"x-trace", b"b"),
+        (b"Accept-Encoding", b"gzip"),
+        (b"accept-language", b"en"),
+    ];
+    let before = get(&FIELD_JUDGEMENTS);
+    let kept = relayed_fields(caller);
+    assert_eq!(get(&FIELD_JUDGEMENTS) - before, caller.len());
+    assert_eq!(kept.iter().count(), 3);
+    let before = get(&FIELD_JUDGEMENTS);
+    drop(relayed_fields(std::iter::empty()));
+    assert_eq!(get(&FIELD_JUDGEMENTS) - before, 0);
+}
+
 /// The money rule's reading of a whole answer by its declared pointers, as the body would be read
 /// kept whole: the reference the piece-by-piece reading is held to.
 fn by_pointer(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsage> {
@@ -634,9 +656,8 @@ fn malformed_bodies_are_split_consistent() {
     }
 }
 
-/// An answer of any size is read whole, its count found past a megabyte of other bytes. That the
-/// reading keeps nothing of it (no allocation, however long the answer runs) is held by
-/// `tests/door_alloc.rs`, under a counting allocator.
+/// An answer of any size is read whole, its count found past a megabyte of other bytes. This test
+/// only checks that the count is found; it does not check allocation.
 #[test]
 fn a_large_answer_is_read_without_keeping_it() {
     let mut reading = FarEndReading::default();

@@ -208,13 +208,30 @@ fn pytest_controls_hold_only_when_the_control_passes_every_case_and_the_peer_gra
     );
     // The peer failed every case but not one saw the 404 marker: the failures are not the peer's.
     assert_eq!(
-        report::pytest_controls(20, &ok, &red, true).negative_control,
-        "graded-red"
-    );
-    assert_eq!(
         report::pytest_controls(20, &ok, &red, false).negative_control,
         "not-red"
     );
+    // Exit 1 with the peer's marker seen, but only some cases failed: not graded red.
+    let some = Leg {
+        log: "==== 3 failed, 17 passed in 4.02s ====\n",
+        exit: 1,
+    };
+    assert_eq!(
+        report::pytest_controls(20, &ok, &some, true).negative_control,
+        "not-red"
+    );
+    // Every case failed and the marker was seen, but the judge's exit was not 1.
+    for exit in [2, 0] {
+        let wrong_exit = Leg {
+            log: SDK_NEGATIVE,
+            exit,
+        };
+        assert_eq!(
+            report::pytest_controls(20, &ok, &wrong_exit, true).negative_control,
+            "not-red",
+            "exit {exit}"
+        );
+    }
     // A negative control that passes grades nothing red.
     assert_eq!(
         report::pytest_controls(20, &ok, &ok, true).negative_control,

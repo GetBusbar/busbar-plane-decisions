@@ -45,3 +45,104 @@ fn the_jev_cli_rejects_a_result_without_native_summary() {
         "unreadable native result has no published report"
     );
 }
+
+/// A fresh scratch directory under the system temp directory, named for `tag` and this process.
+#[cfg(unix)]
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("decisions-jev-run-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("scratch");
+    root
+}
+
+/// `jev_run` over `out` with the product command `command`, and the exit it returns as `ExitCode`
+/// spells it (it has no equality to compare by).
+#[cfg(unix)]
+fn jev_run(out: &std::path::Path, command: &[&str]) -> String {
+    let mut args = vec![out.to_str().expect("path").to_owned(), "--".to_owned()];
+    args.extend(command.iter().map(|part| (*part).to_owned()));
+    format!("{:?}", cli::jev_run(&args))
+}
+
+#[cfg(unix)]
+fn exit_code(code: u8) -> String {
+    format!("{:?}", std::process::ExitCode::from(code))
+}
+
+#[cfg(unix)]
+#[test]
+fn jev_run_clears_stale_verdicts_before_the_product_runs() {
+    let root = scratch("stale");
+    let out = root.join("evidence");
+    let suite = out.join("decisions-jev");
+    std::fs::create_dir_all(&suite).expect("suite dir");
+    let stale = r#"{"schema":"busbar.conformance.verdict/1","suite":"jev","status":"pass","armed":true,"reason":"STALE"}"#;
+    for file in [
+        out.join("report.json"),
+        out.join("verdict.json"),
+        suite.join("verdict.json"),
+    ] {
+        std::fs::write(file, stale).expect("stale fixture");
+    }
+    // The product exits 0 and writes nothing: the old pass must not stand for this run.
+    let exit = jev_run(&out, &["true"]);
+    assert_eq!(exit, exit_code(1), "a run with no verdict is not a pass");
+    assert!(!out.join("report.json").exists(), "no report is guessed");
+    assert!(!suite.join("verdict.json").exists());
+    let verdict = std::fs::read_to_string(out.join("verdict.json")).expect("verdict written");
+    assert!(!verdict.contains("STALE"), "{verdict}");
+    assert!(verdict.contains(r#""status":"fail""#), "{verdict}");
+    assert!(
+        verdict.contains("no verdict file (product command exit 0)"),
+        "{verdict}"
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn jev_run_returns_the_products_own_failing_exit() {
+    let root = scratch("exit");
+    let out = root.join("evidence");
+    let exit = jev_run(&out, &["sh", "-c", "exit 3"]);
+    assert_eq!(exit, exit_code(3));
+    let verdict = std::fs::read_to_string(out.join("verdict.json")).expect("verdict written");
+    assert!(verdict.contains(r#""status":"fail""#), "{verdict}");
+    assert!(verdict.contains("(product command exit 3)"), "{verdict}");
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn jev_run_refuses_a_symbolic_link_as_the_evidence_directory() {
+    let root = scratch("symlink");
+    let target = root.join("target");
+    std::fs::create_dir_all(&target).expect("target");
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+    let marker = root.join("ran");
+    let exit = jev_run(&link, &["sh", "-c", &format!("touch {}", marker.display())]);
+    assert_eq!(exit, exit_code(2));
+    assert!(!marker.exists(), "the product must not run");
+    assert_eq!(
+        std::fs::read_dir(&target).expect("target").count(),
+        0,
+        "nothing is written through the link"
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn jev_run_refuses_a_suite_directory_that_is_not_a_directory() {
+    let root = scratch("suite-file");
+    let out = root.join("evidence");
+    std::fs::create_dir_all(&out).expect("out");
+    std::fs::write(out.join("decisions-jev"), "x").expect("file in the suite's place");
+    let marker = root.join("ran");
+    let exit = jev_run(&out, &["sh", "-c", &format!("touch {}", marker.display())]);
+    assert_eq!(exit, exit_code(2));
+    assert!(!marker.exists(), "the product must not run");
+    assert!(!out.join("verdict.json").exists());
+    std::fs::remove_dir_all(root).expect("cleanup");
+}

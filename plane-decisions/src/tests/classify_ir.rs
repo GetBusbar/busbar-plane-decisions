@@ -276,3 +276,201 @@ fn classification_bytes_are_the_documents_serialization() {
         r#"{"confidence":1.0,"label":"easy","probabilities":{"easy":9e-1,"hard":0.1e+0},"schema":"jev-choice-v1","source":"jev","version":1}"#
     );
 }
+
+const INVALID_REQUEST: &str = "invalid classification version, tiers, or text window";
+
+fn tiers_json(labels: impl Iterator<Item = String>) -> String {
+    let tiers: Vec<String> = labels
+        .map(|label| format!(r#"{{"label":"{label}","description":"d"}}"#))
+        .collect();
+    tiers.join(",")
+}
+
+fn n_tiers(n: usize) -> String {
+    tiers_json((0..n).map(|at| format!("t{at:03}")))
+}
+
+fn body_with(version: u32, messages: &str, tiers: &str) -> String {
+    format!(
+        r#"{{"version":{version},"model":"classifier","messages":[{messages}],"tiers":[{tiers}]}}"#
+    )
+}
+
+fn user(text: &str) -> String {
+    format!(r#"{{"role":"user","text":"{text}"}}"#)
+}
+
+fn parse_str(body: &str) -> core::result::Result<Request, &'static str> {
+    Request::parse(body.as_bytes())
+}
+
+#[test]
+fn classify_request_document_is_bounded_at_65536_bytes() {
+    let at = |n: usize| body_with(1, &user(&"x".repeat(n)), &n_tiers(2));
+    let base = at(1).len();
+    let fits = at(MAX_BYTES - base + 1);
+    assert_eq!(fits.len(), MAX_BYTES);
+    assert!(parse_str(&fits).is_ok());
+    let over = at(MAX_BYTES - base + 2);
+    assert_eq!(over.len(), MAX_BYTES + 1);
+    assert_eq!(
+        parse_str(&over).unwrap_err(),
+        "classification input exceeds byte limit"
+    );
+}
+
+#[test]
+fn classify_request_tier_count_is_two_to_thirty_two_distinct() {
+    let ok = |tiers: &str| parse_str(&body_with(1, &user("hi"), tiers));
+    assert_eq!(ok(&n_tiers(1)).unwrap_err(), INVALID_REQUEST);
+    assert_eq!(ok(&n_tiers(0)).unwrap_err(), INVALID_REQUEST);
+    assert_eq!(ok(&n_tiers(2)).unwrap().tiers().len(), 2);
+    assert_eq!(ok(&n_tiers(32)).unwrap().tiers().len(), 32);
+    assert_eq!(ok(&n_tiers(33)).unwrap_err(), INVALID_REQUEST);
+    let twice = tiers_json(["a", "b", "a"].into_iter().map(String::from));
+    assert_eq!(ok(&twice).unwrap_err(), INVALID_REQUEST);
+}
+
+#[test]
+fn classify_request_tier_label_is_one_to_128_bytes() {
+    let ok = |label: String| {
+        parse_str(&body_with(
+            1,
+            &user("hi"),
+            &tiers_json([label, "other".to_string()].into_iter()),
+        ))
+    };
+    assert_eq!(ok(String::new()).unwrap_err(), INVALID_REQUEST);
+    assert!(ok("a".into()).is_ok());
+    assert!(ok("a".repeat(128)).is_ok());
+    assert_eq!(ok("a".repeat(129)).unwrap_err(), INVALID_REQUEST);
+    // The bound is bytes, not characters: 64 two-byte characters fit, 65 do not.
+    assert!(ok("é".repeat(64)).is_ok());
+    assert_eq!(ok("é".repeat(65)).unwrap_err(), INVALID_REQUEST);
+}
+
+#[test]
+fn classify_request_tier_description_must_not_be_empty() {
+    let body = body_with(
+        1,
+        &user("hi"),
+        r#"{"label":"a","description":""},{"label":"b","description":"d"}"#,
+    );
+    assert_eq!(parse_str(&body).unwrap_err(), INVALID_REQUEST);
+    let examples = body_with(
+        1,
+        &user("hi"),
+        r#"{"label":"a","description":"d","examples":["x"]},{"label":"b","description":"d"}"#,
+    );
+    assert!(parse_str(&examples).is_ok());
+}
+
+#[test]
+fn classify_request_version_must_be_one_and_model_nonempty() {
+    for version in [0, 2] {
+        assert_eq!(
+            parse_str(&body_with(version, &user("hi"), &n_tiers(2))).unwrap_err(),
+            INVALID_REQUEST
+        );
+    }
+    let no_model = body_with(1, &user("hi"), &n_tiers(2)).replace("classifier", "");
+    assert_eq!(parse_str(&no_model).unwrap_err(), INVALID_REQUEST);
+}
+
+#[test]
+fn classify_request_window_is_at_most_33_messages() {
+    let window = |n: usize| {
+        let mut messages: Vec<String> = (0..n - 1)
+            .map(|at| {
+                let role = if at.is_multiple_of(2) {
+                    "user"
+                } else {
+                    "assistant"
+                };
+                format!(r#"{{"role":"{role}","text":"m"}}"#)
+            })
+            .collect();
+        messages.push(user("last"));
+        parse_str(&body_with(1, &messages.join(","), &n_tiers(2)))
+    };
+    assert_eq!(window(33).unwrap().messages().count(), 33);
+    assert_eq!(window(34).unwrap_err(), INVALID_REQUEST);
+    assert_eq!(
+        parse_str(&body_with(1, "", &n_tiers(2))).unwrap_err(),
+        INVALID_REQUEST
+    );
+}
+
+#[test]
+fn classify_request_window_ends_in_a_nonempty_user_message_of_known_roles() {
+    let tiers = n_tiers(2);
+    let ok = |messages: &str| parse_str(&body_with(1, messages, &tiers));
+    let assistant = r#"{"role":"assistant","text":"a"}"#;
+    assert!(ok(&format!("{},{}", assistant, user("q"))).is_ok());
+    // The window ends in an assistant message.
+    assert_eq!(
+        ok(&format!("{},{}", user("q"), assistant)).unwrap_err(),
+        INVALID_REQUEST
+    );
+    // The last user message is empty.
+    assert_eq!(ok(&user("")).unwrap_err(), INVALID_REQUEST);
+    // An earlier message may be empty; only the last is held to text.
+    assert!(ok(&format!("{},{}", user(""), user("q"))).is_ok());
+    // Only user and assistant roles exist.
+    for role in ["system", "tool", "User", ""] {
+        let odd = format!(r#"{{"role":"{role}","text":"x"}}"#);
+        assert_eq!(
+            ok(&format!("{},{}", odd, user("q"))).unwrap_err(),
+            INVALID_REQUEST
+        );
+        assert_eq!(
+            ok(&format!("{},{}", user("q"), odd)).unwrap_err(),
+            INVALID_REQUEST
+        );
+    }
+}
+
+#[test]
+fn gemini_classify_writer_refuses_assistant_turns_and_foreign_models() {
+    use crate::dialect::DIALECT_GEMINI;
+    let write = |r: &Request, upstream: Option<&str>| {
+        let mut out = Vec::new();
+        crate::dialect::classify_request(DIALECT_GEMINI, r, upstream, &mut out).map(|()| out)
+    };
+    let on_gemini = |messages: &str| {
+        parse_str(&body_with(1, messages, &n_tiers(2)).replace("classifier", "gemini-decision-1"))
+            .unwrap()
+    };
+    let with_assistant = on_gemini(&format!(
+        r#"{},{{"role":"assistant","text":"a"}},{}"#,
+        user("q"),
+        user("r")
+    ));
+    let err = write(&with_assistant, None).unwrap_err();
+    assert!(err.contains("carries no role"), "{err}");
+    // The caller's own model is not gemini-decision-1, and no upstream is given.
+    let err = write(&request(), None).unwrap_err();
+    assert!(
+        err.contains("requires upstream model gemini-decision-1"),
+        "{err}"
+    );
+    // An upstream of the right model is written, whatever the caller named.
+    let out = write(&request(), Some("gemini-decision-1")).unwrap();
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .starts_with(r#"{"model":"gemini-decision-1","#));
+    assert!(write(&on_gemini(&user("q")), None).is_ok());
+}
+
+#[test]
+fn openai_classify_writer_writes_the_upstream_model_else_the_callers() {
+    use crate::dialect::DIALECT_OPENAI;
+    let r = request();
+    let upstream = provider_body(&r, DIALECT_OPENAI, Some("gpt-up"));
+    assert!(String::from_utf8(upstream)
+        .unwrap()
+        .contains(r#""model":"gpt-up""#));
+    let own = String::from_utf8(provider_body(&r, DIALECT_OPENAI, None)).unwrap();
+    assert!(own.contains(r#""model":"classifier""#));
+    assert!(!own.contains("gpt-up"));
+}
