@@ -22,11 +22,11 @@ pub(crate) fn answer(
         }
         let verdict = answer.verdict(at, &question)?;
         out.raw(b"{");
-        if let Some(name) = question.name {
-            out.raw(b"\"name\":");
-            out.raw(name);
-            out.raw(b",");
-        }
+        // OpenAI's answer states its question's `name` always: the name, or `null` for an
+        // unnamed question.
+        out.raw(b"\"name\":");
+        out.raw(question.name.unwrap_or(b"null".as_slice()));
+        out.raw(b",");
         match verdict {
             Verdict::Predicate { probability } => {
                 out.raw(b"\"type\":\"predicate\",\"probability\":");
@@ -95,6 +95,7 @@ fn spread(
 ) -> Result<()> {
     out.raw(b",\"confidence\":");
     out.raw(confidence);
+    let probabilities = probabilities.located()?;
     out.raw(b",\"probabilities\":[");
     for (index, option) in options.iter().enumerate() {
         let option = option?;

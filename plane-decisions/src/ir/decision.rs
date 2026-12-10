@@ -9,6 +9,8 @@ use crate::{doc, driven, spans};
 
 pub(crate) const REQUEST_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const REPLY_LIMIT: usize = 4 * 1024 * 1024;
+/// The deepest nesting a decision document may have (README: a maximum nesting depth of 100).
+pub(crate) const MAX_DOCUMENT_DEPTH: usize = 100;
 pub(crate) type Result<T> = core::result::Result<T, &'static str>;
 
 /// The facts every request exposes to governance, including a native byte relay. The document
@@ -158,7 +160,8 @@ pub(crate) fn document(bytes: &[u8], limit: usize) -> Result<()> {
 
 /// [`document`]'s bounds, which are judged before the document is walked.
 pub(crate) fn bounded(bytes: &[u8], limit: usize) -> Result<()> {
-    if bytes.len() > limit || busbar_plugin_sdk::json::exceeds_max_depth(bytes, 100) {
+    if bytes.len() > limit || busbar_plugin_sdk::json::exceeds_max_depth(bytes, MAX_DOCUMENT_DEPTH)
+    {
         return Err("decision document exceeds byte or depth limit");
     }
     Ok(())
@@ -242,26 +245,34 @@ impl<'a> Options<'a> {
     }
 }
 
+/// The most members a slot table holds: a question's options (255), a request's questions (128).
+pub(crate) const MAX_SLOTS: usize = 255;
+
+/// Members of one object by the place their names state (`None` where none states it), located in
+/// one walk of the object ([`slots`]): a fixed table, never a buffer grown per call.
+pub(crate) type Slots<'a> = [Option<&'a [u8]>; MAX_SLOTS];
+
 /// The far end's answer to a decision request, as a dialect's reader states it: the model that
 /// answered, its answer to each question (read as it is reached, in the request's order), and the
 /// counts it reports. Nothing is copied out of the far end's document.
 pub(crate) struct Answer<'a> {
     pub(crate) model: &'a str,
-    /// The far end's answers, judged to hold one per question when the answer was read.
-    answers: &'a [u8],
-    /// The reader that judged them, stating the answer to question `at` as it is reached.
-    verdict: for<'b> fn(&'b [u8], usize, &Question<'b>) -> Result<Verdict<'b>>,
+    /// The far end's answer to each question, by the question's place, located in one walk of its
+    /// answers when the answer was read.
+    answers: Slots<'a>,
+    /// The reader that judged them, stating the answer to a question as it is reached.
+    verdict: for<'b> fn(&'b [u8], &Question<'b>) -> Result<Verdict<'b>>,
     /// The counts, where the far end reported any.
     pub(crate) usage: Option<Usage<'a>>,
 }
 
 impl<'a> Answer<'a> {
-    /// The answer a dialect's reader judged: `answers` holds one answer per question, each stated
-    /// by `verdict`.
+    /// The answer a dialect's reader judged: `answers` holds each question's answer by its place,
+    /// each stated by `verdict`.
     pub(crate) const fn new(
         model: &'a str,
-        answers: &'a [u8],
-        verdict: for<'b> fn(&'b [u8], usize, &Question<'b>) -> Result<Verdict<'b>>,
+        answers: Slots<'a>,
+        verdict: for<'b> fn(&'b [u8], &Question<'b>) -> Result<Verdict<'b>>,
         usage: Option<Usage<'a>>,
     ) -> Self {
         Self {
@@ -274,7 +285,8 @@ impl<'a> Answer<'a> {
 
     /// The answer to `question`, the request's question at `at`.
     pub(crate) fn verdict<'q>(&'q self, at: usize, question: &Question<'q>) -> Result<Verdict<'q>> {
-        (self.verdict)(self.answers, at, question)
+        let answer = self.answers.get(at).copied().flatten().ok_or(MISSING)?;
+        (self.verdict)(answer, question)
     }
 }
 
@@ -299,25 +311,60 @@ pub(crate) enum Verdict<'a> {
     },
 }
 
-/// Each option's probability in a question's answer, read as it is reached.
+/// Each option's probability in a question's answer: the object that states them, the place each
+/// member's name states, and the judgement each is read under.
 pub(crate) struct Probabilities<'a> {
     raw: &'a [u8],
-    /// The reader that states the probability of option `index`, judged as it is read.
-    at: for<'b> fn(&'b [u8], usize) -> Result<&'b [u8]>,
+    /// The option a member's name (as written) states.
+    place: fn(&[u8]) -> Option<usize>,
+    /// The judgement of one probability, made as it is read.
+    judge: fn(&[u8]) -> Result<()>,
 }
 
 impl<'a> Probabilities<'a> {
     pub(crate) const fn new(
         raw: &'a [u8],
-        at: for<'b> fn(&'b [u8], usize) -> Result<&'b [u8]>,
+        place: fn(&[u8]) -> Option<usize>,
+        judge: fn(&[u8]) -> Result<()>,
     ) -> Self {
-        Self { raw, at }
+        Self { raw, place, judge }
     }
 
-    /// The probability of option `index`.
-    pub(crate) fn of(&self, index: usize) -> Result<&'a [u8]> {
-        (self.at)(self.raw, index)
+    /// Every option's probability, located in one walk of the object.
+    pub(crate) fn located(&self) -> Result<Located<'a>> {
+        Ok(Located {
+            slots: slots(self.raw, self.place)?,
+            judge: self.judge,
+        })
     }
+}
+
+/// [`Probabilities`] located: each option's probability by its place.
+pub(crate) struct Located<'a> {
+    slots: Slots<'a>,
+    judge: fn(&[u8]) -> Result<()>,
+}
+
+impl<'a> Located<'a> {
+    /// The probability of option `index`, judged.
+    pub(crate) fn of(&self, index: usize) -> Result<&'a [u8]> {
+        let value = self.slots.get(index).copied().flatten().ok_or(MISSING)?;
+        (self.judge)(value)?;
+        Ok(value)
+    }
+}
+
+/// The members of `object` at the places their names state (`place`), found in one walk of the
+/// object: the last member of a name where it repeats; a place past the table is left out.
+pub(crate) fn slots(object: &[u8], place: impl Fn(&[u8]) -> Option<usize>) -> Result<Slots<'_>> {
+    let mut slots: Slots<'_> = [None; MAX_SLOTS];
+    spans::scan(object, 0, |member| {
+        if let Some(slot) = place(member.raw_key).and_then(|at| slots.get_mut(at)) {
+            *slot = object.get(member.value_start..member.value_end);
+        }
+    })
+    .ok_or(MISSING)?;
+    Ok(slots)
 }
 
 /// The counts an answer reports, each a count the plane's answer can state as it is.

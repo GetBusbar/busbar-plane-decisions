@@ -1708,6 +1708,31 @@ fn unique_names_reads_every_value_and_finds_a_repeat_at_any_depth() {
     assert!(!unique_names(b"{"));
 }
 
+/// The names of a deeply nested document are judged in one walk of it: a nested value is never
+/// skipped over by its parent and then walked again, once per level it sits under.
+#[test]
+fn unique_names_walks_a_nested_document_once() {
+    use crate::counts::{get, WALKED_BYTES};
+    let depth = 64;
+    let leaf = "0,".repeat(4096);
+    let body = format!("{}[{leaf}0]{}", r#"{"a":"#.repeat(depth), "}".repeat(depth));
+    let before = get(&WALKED_BYTES);
+    assert!(unique_names(body.as_bytes()));
+    let walked = get(&WALKED_BYTES) - before;
+    // A walk per level passes over the leaf 64 times; one walk, about once.
+    assert!(
+        walked < 2 * body.len(),
+        "{walked} bytes walked for {}",
+        body.len()
+    );
+    let repeated = format!(
+        "{}{{\"b\":1,\"b\":2}}{}",
+        r#"{"a":"#.repeat(depth),
+        "}".repeat(depth)
+    );
+    assert!(!unique_names(repeated.as_bytes()));
+}
+
 /// A request that is not UTF-8 is counted as its lossy text, one replacement per bad byte.
 #[test]
 fn a_request_that_is_not_utf8_is_counted_lossily() {

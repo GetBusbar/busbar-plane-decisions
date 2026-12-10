@@ -28,6 +28,16 @@ pub(crate) fn string_end(b: &[u8], open_quote: usize) -> Option<usize> {
 /// strings, objects and arrays; a scalar ends at the first delimiter.
 #[must_use]
 pub(crate) fn value_end(b: &[u8], start: usize) -> Option<usize> {
+    let end = walk_value(b, start);
+    #[cfg(test)]
+    if let Some(end) = end {
+        crate::counts::add(&crate::counts::WALKED_BYTES, end.saturating_sub(start));
+    }
+    end
+}
+
+/// [`value_end`]'s walk.
+fn walk_value(b: &[u8], start: usize) -> Option<usize> {
     let mut i = past_ws(b, start);
     match b.get(i)? {
         b'"' => string_end(b, i),

@@ -26,10 +26,10 @@ crate-type = ["rlib"]
 base64 = { workspace = true }
 percent-encoding = { workspace = true }
 # The ONE busbar crate a plugin names (IF §15.1); default features only (the host side is core's).
-busbar-plugin-sdk = { workspace = true, features = ["json"] }
 # JSON syntax and spans go through the sdk's json facade. Native relays preserve bodies;
 # hook rewrites, classification and Gemini translation read or render the fields they need.
 # Native opaque numbers retain their original spelling.
+busbar-plugin-sdk = { workspace = true, features = ["json"] }
 # The classification request's typed shape.
 serde = { workspace = true }
 # The far-end reading skips the inside of an answer's strings to the next quote or escape.

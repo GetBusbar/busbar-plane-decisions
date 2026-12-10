@@ -138,6 +138,8 @@ impl Iterator for Unescaped<'_> {
     type Item = u8;
 
     fn next(&mut self) -> Option<u8> {
+        #[cfg(test)]
+        crate::counts::bump(&crate::counts::UNESCAPED_STEPS);
         if self.next < self.len {
             let byte = self.queue[self.next];
             self.next += 1;

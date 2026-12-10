@@ -291,7 +291,10 @@ fn state_counts(
             Source::Reported => units.amount.checked_mul(MICROS),
             Source::ReportedMicros => Some(units.amount),
             Source::Absent => None,
-        };
+        }
+        // A total past the signed 64-bit store column a count is kept in is no total the ledger
+        // can hold: unread, as a legacy count past it is (`reading::COUNT_MAX_MICROS`).
+        .filter(|total| i64::try_from(*total).is_ok());
         match total_micros {
             Some(0) => {}
             Some(total_micros) => {
@@ -485,9 +488,13 @@ impl Plane for Decisions {
             };
             out.pair(name, value)?;
         }
-        for (name, value) in s.caller.iter() {
-            if let Ok(name) = core::str::from_utf8(name) {
-                out.pair(name, value)?;
+        // Only a relay of the caller's own protocol hands the far end the caller's head ([`HEAD_READ`]):
+        // a request this plane renders for another dialect, or a classification, carries none of it.
+        if translated.is_none() {
+            for (name, value) in s.caller.iter() {
+                if let Ok(name) = core::str::from_utf8(name) {
+                    out.pair(name, value)?;
+                }
             }
         }
         if translated.is_some() {
@@ -808,8 +815,9 @@ impl Decisions {
         } else {
             out.respond(status, 0)?;
             out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-            if !s.retry_after.is_empty() {
-                out.pair("retry-after", &s.retry_after)?;
+            // The far end's wait is kept only on a preserved non-success; a translated success has none.
+            if !(200..300).contains(&status) && !s.retry_after.is_empty() {
+                out.pair(crate::codec::FIELD_RETRY_AFTER, &s.retry_after)?;
             }
             out.staged(&s.status_fields.0)?;
             out.body(&s.encoded)?;

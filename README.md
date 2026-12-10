@@ -32,7 +32,9 @@ The legacy dialects bill in the classes `decision`, `request`, `input_tokens` an
 `execution.states`. Each completed, successful upstream answer counts one `request` fee unit.
 Reported counts are exact non-negative decimals. A fractional count such as `2.5` bills in exact
 micro-units. A successful answer without a decision count is relayed unchanged and bills no decision: it is
-marked usage-unread (no floor, no estimate). The same holds for classification over these dialects.
+marked usage-unread (no floor, no estimate). A Jev success that states both `input_tokens` and
+`output_tokens` and no `usage.units` is the exception: its far end declares no decision count, so it
+bills its tokens and the `request` fee and is not marked. The same holds for classification over these dialects.
 A missing NanoJev count or a non-object success body also raises a usage warning.
 
 ## Config
@@ -113,9 +115,10 @@ Remote media, PDFs, box questions, non-user roles, tool/history blocks, streamin
 generation options are explicitly unsupported in Gemini translation. The translator rejects
 unsupported fields before egress. When the plane renders a local `/v1/decisions` error,
 the body contains an `error` object with `type`, `code`, `message` and `param`. The host handles
-`401` authentication refusals. Gemini non-successes preserve the upstream status and body when
-the body is valid JSON within the size and depth limits, its object keys are unique, and
-`error.message` is a string. A preserved response also carries a nonempty
+`401` authentication refusals. Gemini non-successes preserve the upstream status when the body is valid JSON within the size
+and depth limits, its object keys are unique, and `error.message` is a string; the body reaches the
+caller as that OpenAI `error` object, with Gemini's string `error.code` (else `null`) and its
+`error.message` unchanged. A preserved response also carries a nonempty
 `Retry-After` up to 128 bytes. Preserved 401 and 405 responses also relay any
 `WWW-Authenticate` or `Allow` fields, respectively, that the provider connection delivers. Malformed or oversized Gemini responses become bounded 502 errors while known usage
 from an upstream success still settles.

@@ -110,7 +110,8 @@ tp_engine() { # tp_engine <name> <data port> <admin port> <providers.yaml text> 
 $rows"
   fi
   echo "$bin" > "$w/subject-binary"
-  BUSBAR_CONFORMANCE_SIGNING_KEY=$(docker run --rm --entrypoint /busbar -u "$(id -u):$(id -g)" -v "$bin:/busbar:ro" "$TP_ENGINE_IMAGE" --generate-signing-key 2> /dev/null | tr -d '\r\n')
+  BUSBAR_CONFORMANCE_SIGNING_KEY=$(docker run --rm --entrypoint /busbar -u "$(id -u):$(id -g)" -v "$bin:/busbar:ro" "$TP_ENGINE_IMAGE" --generate-signing-key 2> /dev/null | tr -d '\r\n') \
+    || tp_die "the binary could not run to generate a signing key (docker run of $TP_ENGINE_IMAGE)"
   [ -n "$BUSBAR_CONFORMANCE_SIGNING_KEY" ] || tp_die "the binary generated no signing key"
   export BUSBAR_CONFORMANCE_SIGNING_KEY
   envs+=(-e BUSBAR_CONFORMANCE_SIGNING_KEY)
@@ -142,6 +143,8 @@ EOF
     -e BUSBAR_CONFIG=/work/config.yaml "${envs[@]}")
   "${run[@]}" --rm "$TP_ENGINE_IMAGE" --version > "$w/version.txt" 2>&1 || true
   # no --validate: it does not open the secret instances a provider key needs; a refused config shows at boot
+  # A container of this name left by a run killed before its EXIT trap would refuse the name: remove it first.
+  docker rm -f "$cn" > /dev/null 2>&1 || true
   "${run[@]}" -d --name "$cn" "$TP_ENGINE_IMAGE" > /dev/null
   TP_CONTAINERS="$TP_CONTAINERS $cn"
   tp_wait_http "http://127.0.0.1:$data/livez" 60 || { docker logs "$cn" 2>&1 | tail -30 >&2; tp_die "the binary did not come up"; }
@@ -154,6 +157,7 @@ tp_mint() { # tp_mint <admin port> <json body>: the caller key on stdout
 
 tp_nginx() { # tp_nginx <name> <conf file>: the harness proxy (the pinned image, host network)
   local cn="tp-nginx-$1-$TP_PORT_BASE"
+  docker rm -f "$cn" > /dev/null 2>&1 || true
   docker run -d --rm --name "$cn" --network host -v "$2:/etc/nginx/nginx.conf:ro" "$TP_NGINX_IMAGE" > /dev/null
   TP_CONTAINERS="$TP_CONTAINERS $cn"
 }
