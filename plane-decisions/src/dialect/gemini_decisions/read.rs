@@ -21,9 +21,13 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
         validate_modality_usage(usage)?;
     }
     let answers = member(reply, "answers")?;
-    if doc::member_count(answers) != Some(request.question_count()) {
+    let count = request.question_count();
+    if doc::member_count(answers) != Some(count) {
         return Err("provider answer count mismatch");
     }
+    // Each question's answer is found in this one walk, keyed by its id: never by a walk of the
+    // whole answers per question.
+    let answers = decision::slots(answers, |name| id_index(name, Some(b'q')))?;
     Ok(Answer::new(
         super::MODEL,
         answers,
@@ -81,10 +85,9 @@ fn usage(usage: &[u8]) -> Usage<'_> {
     }
 }
 
-/// The answer to `question`, the request's question at `at`, judged against it. [`answer`] has
-/// already checked that the reply has unique member names.
-fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<Verdict<'b>> {
-    let answer = member(answers, id_text(&id(b'q', at)))?;
+/// `answer`, the far end's answer to `question`, judged against it. [`answer`] has already checked
+/// that the reply has unique member names.
+fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>> {
     match &question.kind {
         Kind::Predicate => {
             if !doc::names(doc::member(answer, "type"), "noul") {
@@ -131,7 +134,11 @@ fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<
                     score: value,
                     confidence,
                     options: *options,
-                    probabilities: Probabilities::new(probabilities, rubric_probability),
+                    probabilities: Probabilities::new(
+                        probabilities,
+                        |name| id_index(name, None),
+                        judged,
+                    ),
                 })
             } else {
                 let chosen = member(answer, "choice")?;
@@ -146,26 +153,37 @@ fn verdict<'b>(answers: &'b [u8], at: usize, question: &Question<'b>) -> Result<
                     value: picked.ok_or("unknown provider choice")?,
                     confidence,
                     options: *options,
-                    probabilities: Probabilities::new(probabilities, choice_probability),
+                    probabilities: Probabilities::new(
+                        probabilities,
+                        |name| id_index(name, Some(b'c')),
+                        judged,
+                    ),
                 })
             }
         }
     }
 }
 
-/// A score question's probability of rubric point `index` (keyed by its digit).
-fn rubric_probability(probabilities: &[u8], index: usize) -> Result<&[u8]> {
-    let digits = [b'0' + index as u8];
-    let value = member(probabilities, core::str::from_utf8(&digits).unwrap_or(""))?;
-    probability(value)?;
-    Ok(value)
+/// A probability the far end states for an option: a number from 0 to 1.
+fn judged(raw: &[u8]) -> Result<()> {
+    probability(raw).map(|_| ())
 }
 
-/// A choice question's probability of option `index` (keyed by its choice id).
-fn choice_probability(probabilities: &[u8], index: usize) -> Result<&[u8]> {
-    let value = member(probabilities, id_text(&id(b'c', index)))?;
-    probability(value)?;
-    Ok(value)
+/// The place a member name states, compared decoded: `prefix` and three digits (`q007`, `c012`, as
+/// [`id`] writes them), or with no prefix one digit (a rubric point); `None` for any other name.
+fn id_index(raw_name: &[u8], prefix: Option<u8>) -> Option<usize> {
+    let mut name = doc::Unescaped::of(raw_name);
+    if let Some(prefix) = prefix {
+        if name.next()? != prefix {
+            return None;
+        }
+    }
+    let mut at = 0;
+    for _ in 0..if prefix.is_some() { 3 } else { 1 } {
+        let digit = name.next().filter(u8::is_ascii_digit)?;
+        at = at * 10 + usize::from(digit - b'0');
+    }
+    name.next().is_none().then_some(at)
 }
 
 fn probability(raw: &[u8]) -> Result<doc::Decimal<'_>> {

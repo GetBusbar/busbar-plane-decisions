@@ -1,7 +1,7 @@
 //! The registry's pair decision ([`super::reaches`], [`super::classify_reaches`]): which member
 //! a caller's request is represented to, and the reason a refused pair's 400 names. Moved from
-//! `plane.rs` (card DECISIONS-IR-S3); the pair table `cells.tsv` is proven against the plane by
-//! `plane-decisions-plugin/tests/xdialect_table.rs`.
+//! `plane.rs` (card DECISIONS-IR-S3); the pair table `cells.tsv` is run against the real binary by
+//! the engine's `e2e_xdialect_decisions` suite, not by a test in this repository.
 
 use super::{classify_reaches, reaches, LEGACY_ADMISSION, NO_LEGACY_MAPPING, NO_LEGACY_WRITER};
 use crate::dialect;
@@ -43,7 +43,7 @@ fn a_legacy_ingress_reaches_no_member_of_the_other_legacy_dialect() {
 
 /// The classify route writes a jev, a nanojev, an OpenAI and a Gemini request (card
 /// DECISIONS-IR-S3-S1): every dialect of the plane is reached; a request one writer cannot render
-/// is refused by that writer (`classify_contract.rs`).
+/// is refused by that writer.
 #[test]
 fn classify_reaches_the_members_it_writes_a_request_for() {
     for served in [

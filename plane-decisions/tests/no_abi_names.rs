@@ -111,7 +111,7 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
             ('\n', _, _) => line += 1,
             ('/', Some('/'), _) => skip_to(&mut chars, &mut line, "\n"),
             ('/', Some('*'), _) => skip_to(&mut chars, &mut line, "*/"),
-            ('"', _, _) => skip_string(&mut chars, &mut line, 0),
+            ('"', _, _) => skip_string(&mut chars, &mut line, None),
             ('\'', Some('\\'), _) => skip_to(&mut chars, &mut line, "'"),
             ('\'', Some(_), Some('\'')) => {
                 chars.nth(1);
@@ -134,7 +134,7 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                         hashes += 1;
                     }
                     chars.next();
-                    skip_string(&mut chars, &mut line, hashes);
+                    skip_string(&mut chars, &mut line, Some(hashes));
                     continue;
                 }
                 out.push((line, Tok::Word(word)));
@@ -161,11 +161,13 @@ fn skip_to(chars: &mut Chars<'_>, line: &mut usize, end: &str) {
     }
 }
 
-/// Past a string literal's closing quote (and `hashes` `#` for a raw one), counting lines.
-fn skip_string(chars: &mut Chars<'_>, line: &mut usize, hashes: usize) {
+/// Past a string literal's closing quote, counting lines: a raw one (`Some` of its `#` count) has
+/// no escapes and closes at a quote followed by as many `#`.
+fn skip_string(chars: &mut Chars<'_>, line: &mut usize, raw: Option<usize>) {
+    let hashes = raw.unwrap_or(0);
     while let Some(c) = chars.next() {
         match c {
-            '\\' if hashes == 0 => {
+            '\\' if raw.is_none() => {
                 chars.next();
             }
             '\n' => *line += 1,
@@ -209,4 +211,35 @@ fn the_source_names_no_sdk_wire_path() {
         "the typed interface hides the wire:\n{}",
         found.join("\n")
     );
+}
+
+/// The scanner reports a written-out and a grouped SDK wire path, and leaves comments and string
+/// literals alone.
+#[test]
+fn the_scanner_reports_code_paths_and_ignores_comments_and_strings() {
+    let code = "use busbar_plugin_sdk::records::Reply;\n\
+                use busbar_plugin_sdk::{plane::tag, ffi};\n";
+    assert_eq!(
+        scan(code),
+        [
+            (1, "busbar_plugin_sdk::records".to_owned()),
+            (2, "busbar_plugin_sdk::plane::tag".to_owned()),
+            (2, "busbar_plugin_sdk::ffi".to_owned()),
+        ]
+    );
+    let quiet = "// use busbar_plugin_sdk::records::Reply;\n\
+                 /* use busbar_plugin_sdk::{plane::tag, ffi}; */\n\
+                 let a = \"busbar_plugin_sdk::records::Reply\";\n\
+                 let b = \"use busbar_plugin_sdk::{plane::tag, ffi};\";\n";
+    assert_eq!(scan(quiet), Vec::new());
+    // A path that is not a wire module is not reported.
+    assert_eq!(scan("use busbar_plugin_sdk::json::Value;\n"), Vec::new());
+}
+
+/// A raw string has no escapes: one ending in a backslash closes at its quote, and what follows it
+/// is read as code (`r"data:\"` in `src/dialect/gemini_decisions/write.rs`).
+#[test]
+fn a_raw_string_ending_in_a_backslash_closes_at_its_quote() {
+    let code = "let a = r\"data:\\\";\nuse busbar_plugin_sdk::records;\n";
+    assert_eq!(scan(code), [(2, "busbar_plugin_sdk::records".to_owned())]);
 }

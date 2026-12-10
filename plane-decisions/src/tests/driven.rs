@@ -519,6 +519,28 @@ fn only_the_planes_own_fields_are_judged_unrelayed() {
     );
 }
 
+/// Each caller field is judged exactly once, the dropped ones too, however many fields the host
+/// lends: sizing the buffers does not judge a field a second time.
+#[test]
+fn relayed_fields_judges_each_caller_field_exactly_once() {
+    use crate::counts::{get, FIELD_JUDGEMENTS};
+    let caller: [(&[u8], &[u8]); 6] = [
+        (b"X-Trace", b"a"),
+        (b"content-type", b"text/plain"),
+        (b"Host", b"busbar.example"),
+        (b"x-trace", b"b"),
+        (b"Accept-Encoding", b"gzip"),
+        (b"accept-language", b"en"),
+    ];
+    let before = get(&FIELD_JUDGEMENTS);
+    let kept = relayed_fields(caller);
+    assert_eq!(get(&FIELD_JUDGEMENTS) - before, caller.len());
+    assert_eq!(kept.iter().count(), 3);
+    let before = get(&FIELD_JUDGEMENTS);
+    drop(relayed_fields(std::iter::empty()));
+    assert_eq!(get(&FIELD_JUDGEMENTS) - before, 0);
+}
+
 /// The money rule's reading of a whole answer by its declared pointers, as the body would be read
 /// kept whole: the reference the piece-by-piece reading is held to.
 fn by_pointer(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsage> {
@@ -634,9 +656,8 @@ fn malformed_bodies_are_split_consistent() {
     }
 }
 
-/// An answer of any size is read whole, its count found past a megabyte of other bytes. That the
-/// reading keeps nothing of it (no allocation, however long the answer runs) is held by
-/// `tests/door_alloc.rs`, under a counting allocator.
+/// An answer of any size is read whole, its count found past a megabyte of other bytes. This test
+/// only checks that the count is found; it does not check allocation.
 #[test]
 fn a_large_answer_is_read_without_keeping_it() {
     let mut reading = FarEndReading::default();
@@ -1706,6 +1727,31 @@ fn unique_names_reads_every_value_and_finds_a_repeat_at_any_depth() {
     assert!(!unique_names(br#"[{"a":1,"\u0061":2}]"#));
     assert!(!unique_names(br#"{"x":{"y":[{"z":1,"z":2}]}}"#));
     assert!(!unique_names(b"{"));
+}
+
+/// The names of a deeply nested document are judged in one walk of it: a nested value is never
+/// skipped over by its parent and then walked again, once per level it sits under.
+#[test]
+fn unique_names_walks_a_nested_document_once() {
+    use crate::counts::{get, WALKED_BYTES};
+    let depth = 64;
+    let leaf = "0,".repeat(4096);
+    let body = format!("{}[{leaf}0]{}", r#"{"a":"#.repeat(depth), "}".repeat(depth));
+    let before = get(&WALKED_BYTES);
+    assert!(unique_names(body.as_bytes()));
+    let walked = get(&WALKED_BYTES) - before;
+    // A walk per level passes over the leaf 64 times; one walk, about once.
+    assert!(
+        walked < 2 * body.len(),
+        "{walked} bytes walked for {}",
+        body.len()
+    );
+    let repeated = format!(
+        "{}{{\"b\":1,\"b\":2}}{}",
+        r#"{"a":"#.repeat(depth),
+        "}".repeat(depth)
+    );
+    assert!(!unique_names(repeated.as_bytes()));
 }
 
 /// A request that is not UTF-8 is counted as its lossy text, one replacement per bad byte.

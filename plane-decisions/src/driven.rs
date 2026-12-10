@@ -275,38 +275,59 @@ pub fn rewritten_read(
 /// escaped spelling is the same name). The value is one already known to be valid ([`valid`]);
 /// an object that does not scan counts as repeating.
 pub(crate) fn unique_names(bytes: &[u8]) -> bool {
-    /// The most nested containers walked: the same bound every body is read to.
-    fn walk(value: &[u8], depth: usize) -> bool {
+    use crate::spans::{past_ws, string_end, value_end};
+    /// One past the value at `at` when no object in it repeats a name. Each container is walked
+    /// once, its members' ends found by walking them: a nested value is never skipped over first
+    /// and walked again, so the work is the document's length, however deep it nests. The most
+    /// nested containers walked is the same bound every body is read to.
+    fn walk(b: &[u8], at: usize, depth: usize) -> Option<usize> {
         if depth > MAX_PARSE_DEPTH {
-            return false;
+            return None;
         }
-        // Only a container is walked: what kind of value this is shows in its first byte, so a
-        // string or a number, however long, is not read to its end to learn it holds no names.
-        match value.get(crate::spans::past_ws(value, 0)).copied() {
-            Some(b'{') => {
+        let start = past_ws(b, at);
+        match b.get(start)? {
+            b'{' => {
                 let mut seen = std::collections::BTreeSet::new();
-                let mut sound = true;
-                let walked = crate::spans::scan(value, 0, |m| {
-                    if !sound {
-                        return;
+                let mut i = past_ws(b, start + 1);
+                if b.get(i) == Some(&b'}') {
+                    return Some(i + 1);
+                }
+                loop {
+                    let key_end = string_end(b, i)?;
+                    if !seen.insert(Spelled(b.get(i..key_end)?)) {
+                        return None;
                     }
-                    if !seen.insert(Spelled(m.raw_key)) {
-                        sound = false;
-                        return;
+                    i = past_ws(b, key_end);
+                    if b.get(i) != Some(&b':') {
+                        return None;
                     }
-                    sound = value
-                        .get(m.value_start..m.value_end)
-                        .is_some_and(|inner| walk(inner, depth + 1));
-                });
-                walked.is_some() && sound
+                    i = past_ws(b, walk(b, i + 1, depth + 1)?);
+                    match b.get(i)? {
+                        b',' => i = past_ws(b, i + 1),
+                        b'}' => return Some(i + 1),
+                        _ => return None,
+                    }
+                }
             }
-            Some(b'[') => doc::Elems::new(value)
-                .is_some_and(|mut elems| elems.all(|element| walk(element, depth + 1))),
-            Some(_) => true,
-            None => false,
+            b'[' => {
+                let mut i = past_ws(b, start + 1);
+                if b.get(i) == Some(&b']') {
+                    return Some(i + 1);
+                }
+                loop {
+                    i = past_ws(b, walk(b, i, depth + 1)?);
+                    match b.get(i)? {
+                        b',' => i = past_ws(b, i + 1),
+                        b']' => return Some(i + 1),
+                        _ => return None,
+                    }
+                }
+            }
+            // A string or a number holds no names: it is passed by its own end alone.
+            _ => value_end(b, start),
         }
     }
-    walk(bytes, 0)
+    walk(bytes, 0, 0).is_some()
 }
 
 /// Keep the caller's document as written where it is unchanged and has no repeated names. A

@@ -917,6 +917,7 @@ fn request_governance_reads_facts_through_the_ir_registry() {
     let root = src();
     let mut all = Vec::new();
     files(&root, &root, &mut all);
+    let mut scanned = Vec::new();
     for (relative, _) in all {
         if (relative == "plane.rs" || relative.starts_with("plane/")) && !is_test(&relative) {
             let bypasses = PathRule::Governance.scan_file(&root, &relative).unwrap();
@@ -925,8 +926,43 @@ fn request_governance_reads_facts_through_the_ir_registry() {
                 "{relative} bypasses the request IR with {}",
                 bypasses.join(", ")
             );
+            scanned.push(relative);
         }
     }
+    assert!(
+        scanned.iter().any(|relative| relative == "plane.rs"),
+        "plane.rs was not scanned (scanned {scanned:?}): the rule would pass vacuously"
+    );
+}
+
+/// `DIALECT_MODULES` is every module under `src/dialect/` (by file or directory stem) but
+/// `mod.rs`, so a new dialect cannot escape the layering rules.
+#[test]
+fn the_dialect_module_list_is_the_dialect_directory() {
+    let dir = src().join("dialect");
+    let mut found = BTreeSet::new();
+    for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.expect("a directory entry").path();
+        let name = path
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        if name == "mod.rs" {
+            continue;
+        }
+        let stem = if path.is_dir() {
+            name
+        } else {
+            name.strip_suffix(".rs").unwrap_or(&name).to_string()
+        };
+        found.insert(stem);
+    }
+    let listed: BTreeSet<String> = DIALECT_MODULES.iter().map(|m| m.to_string()).collect();
+    assert_eq!(
+        found, listed,
+        "src/dialect/ and DIALECT_MODULES must name the same modules"
+    );
 }
 
 #[test]

@@ -39,7 +39,7 @@ fn normalized(body: &[u8], answer: &[u8]) -> Result<Vec<u8>, &'static str> {
 #[test]
 fn predicate_uses_selected_native_model_and_restores_array_result() {
     assert_eq!(encoded(PREDICATE).unwrap(), br#"{"model":"gemini-decision-1","input":[{"type":"text","text":"Evidence"}],"questions":{"q000":{"instructions":"Is it true?","type":"noul"}}}"#);
-    assert_eq!(normalized(PREDICATE, ANSWER).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"predicate","probability":0.8}],"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
+    assert_eq!(normalized(PREDICATE, ANSWER).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"name":null,"type":"predicate","probability":0.8}],"usage":{"input_tokens":31,"output_tokens":0,"total_tokens":31}}"#);
     let mut bytes = Vec::new();
     let request = openai_decisions::read::request(PREDICATE).unwrap();
     assert!(write::encode(&request, "gemini-generic-llm", &mut bytes).is_err());
@@ -89,7 +89,7 @@ fn typed_choices_repeated_names_and_order_survive_a_reordered_provider_map() {
 fn score_labels_and_fractional_score_are_restored_without_confidence_inference() {
     let body = br#"{"model":"alias","input":"Evidence","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"low","description":"small"},{"label":"high"}]}]}"#;
     let answer = r#"{"answers":{"\u0071000":{"type":"score","score":0.75,"confidence":0.2,"probabilities":{"1":0.75,"\u0030":0.25},"legend":{"0":"native low","\u0031":"native high"}}}}"#;
-    assert_eq!(normalized(body, answer.as_bytes()).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"type":"score","score":0.75,"confidence":0.2,"probabilities":[{"value":0,"label":"low","probability":0.25},{"value":1,"label":"high","probability":0.75}]}]}"#);
+    assert_eq!(normalized(body, answer.as_bytes()).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"name":null,"type":"score","score":0.75,"confidence":0.2,"probabilities":[{"value":0,"label":"low","probability":0.25},{"value":1,"label":"high","probability":0.75}]}]}"#);
     for (from, to, message) in [
         (
             r#""answers":{"#,
@@ -615,4 +615,94 @@ fn sibling_modality_metadata_uses_the_same_validation_and_headline_counts() {
             assert_eq!(counts[2].unwrap().amount, 0);
         }
     }
+}
+
+/// OpenAI's Decision object states every answer's `name`: the question's name, or `null` for an
+/// unnamed question (`name: string or null`, vendor_spec/openai-create-decision.md).
+#[test]
+fn an_unnamed_questions_answer_states_a_null_name() {
+    let result = normalized(PREDICATE, ANSWER).unwrap();
+    let answer = doc::Elems::new(doc::member(&result, "answers").unwrap())
+        .unwrap()
+        .next()
+        .unwrap();
+    assert_eq!(doc::member(answer, "name"), Some(&b"null"[..]));
+}
+
+/// Distinct choice values are told apart without comparing each with every earlier one: 255 long
+/// values that share a prefix are judged in about n log n comparisons of that prefix, not n².
+#[test]
+fn distinct_choice_values_are_judged_without_comparing_every_pair() {
+    use crate::counts::{get, UNESCAPED_STEPS};
+    let prefix = "x".repeat(1000);
+    let choices: Vec<String> = (0..255)
+        .map(|at| format!(r#"{{"value":"{prefix}{at:03}"}}"#))
+        .collect();
+    let body = format!(
+        r#"{{"model":"m","input":"x","questions":[{{"type":"choice","instructions":"Pick","choices":[{}]}}]}}"#,
+        choices.join(",")
+    );
+    let before = get(&UNESCAPED_STEPS);
+    assert!(openai_decisions::read::request(body.as_bytes()).is_ok());
+    let steps = get(&UNESCAPED_STEPS) - before;
+    // Every pair compared steps through about 255 * 254 / 2 * 2 * 1003 string bytes (65 M).
+    assert!(steps < 255 * 255 * 1000 / 4, "{steps} string steps");
+}
+
+/// A reply is read in walks proportional to its length: each question's answer, and each option's
+/// probability, is found in one walk of the object that holds it, never by a walk of that whole
+/// object per question or per option.
+#[test]
+fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
+    use crate::counts::{get, WALKED_BYTES};
+    let walked = |body: &str, answer: &str| {
+        let before = get(&WALKED_BYTES);
+        normalized(body.as_bytes(), answer.as_bytes()).unwrap();
+        get(&WALKED_BYTES) - before
+    };
+
+    // 128 predicates, each answer padded with a member the reader passes over.
+    let questions: Vec<&str> = (0..128)
+        .map(|_| r#"{"type":"predicate","instructions":"Is it true?"}"#)
+        .collect();
+    let body = format!(
+        r#"{{"model":"m","input":"x","questions":[{}]}}"#,
+        questions.join(",")
+    );
+    let pad = "p".repeat(500);
+    let answers: Vec<String> = (0..128)
+        .map(|at| {
+            format!(r#""q{at:03}":{{"type":"noul","noul":0.8,"confidence":0.6,"pad":"{pad}"}}"#)
+        })
+        .collect();
+    let answer = format!(r#"{{"answers":{{{}}}}}"#, answers.join(","));
+    let read = walked(&body, &answer);
+    assert!(
+        read < 32 * (body.len() + answer.len()),
+        "{read} bytes walked for {} bytes",
+        body.len() + answer.len()
+    );
+
+    // One choice of 255 options, each probability spelled long.
+    let choices: Vec<String> = (0..255)
+        .map(|at| format!(r#"{{"value":"v{at:03}"}}"#))
+        .collect();
+    let body = format!(
+        r#"{{"model":"m","input":"x","questions":[{{"type":"choice","instructions":"Pick","choices":[{}]}}]}}"#,
+        choices.join(",")
+    );
+    let digits = "0".repeat(200);
+    let probabilities: Vec<String> = (0..255)
+        .map(|at| format!(r#""c{at:03}":0.{digits}1"#))
+        .collect();
+    let answer = format!(
+        r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":0.5,"probabilities":{{{}}}}}}}}}"#,
+        probabilities.join(",")
+    );
+    let read = walked(&body, &answer);
+    assert!(
+        read < 32 * (body.len() + answer.len()),
+        "{read} bytes walked for {} bytes",
+        body.len() + answer.len()
+    );
 }

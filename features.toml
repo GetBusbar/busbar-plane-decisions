@@ -10,7 +10,7 @@ plane = "decisions"
 [[feature]]
 id = "decisions.jev.systemone"
 description = "POST /v1/systemone, JSON and multipart, relayed"
-claimed_in = ["docs/decisions.md:39", "docs/decisions.md:46-49", "marketing:website/src/pages/planes/decisions.astro:228"]
+claimed_in = ["docs/decisions.md:33", "docs/decisions.md:40-42", "docs/decisions.md:48-50", "marketing:website/src/pages/planes/decisions.astro:228"]
 
 [[feature]]
 id = "decisions.jev.models_list"
@@ -20,17 +20,17 @@ claimed_in = ["docs/decisions.md:44"]
 [[feature]]
 id = "decisions.openai.decisions"
 description = "POST /v1/decisions relayed to OpenAI"
-claimed_in = ["docs/decisions.md:40-42", "marketing:website/src/pages/planes/decisions.astro:228"]
+claimed_in = ["docs/decisions.md:36", "docs/decisions.md:53", "marketing:website/src/pages/planes/decisions.astro:228"]
 
 [[feature]]
 id = "decisions.gemini.decisions"
 description = "POST /v1/decisions translated to Google POST /v1beta/decisions"
-claimed_in = ["docs/decisions.md:40", "docs/decisions.md:62-75"]
+claimed_in = ["docs/decisions.md:35", "docs/decisions.md:68-75"]
 
 [[feature]]
 id = "decisions.nanojev.evaluate"
 description = "POST /api/evaluate (NanoJev)"
-claimed_in = ["docs/decisions.md:39", "marketing:website/src/pages/planes/decisions.astro:228"]
+claimed_in = ["docs/decisions.md:34", "docs/decisions.md:51", "marketing:website/src/pages/planes/decisions.astro:228"]
 
 # Not claimed (decision D9): the named jev hosts (Liquid, Upstage, OpenRouter, Ollama, Strands Decider, CLM)
 # at decisions.astro:232-234; no third-party case covers a named vendor.

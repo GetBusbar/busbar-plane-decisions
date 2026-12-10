@@ -211,3 +211,7 @@ mod durable_strings;
 #[cfg(test)]
 #[path = "tests/head_read.rs"]
 mod head_read;
+/// The `/v1/decisions` limits at their boundaries.
+#[cfg(test)]
+#[path = "tests/limits.rs"]
+mod limits;

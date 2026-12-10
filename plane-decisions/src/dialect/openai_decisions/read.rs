@@ -119,7 +119,10 @@ fn level(option: &[u8]) -> Result<OptionText<'_>> {
 
 fn array_options(raw: &[u8], score: bool) -> Result<Options<'_>> {
     let limit = if score { MAX_LEVELS } else { MAX_CHOICES };
-    let mut seen: [&[u8]; MAX_CHOICES] = [<&[u8]>::default(); MAX_CHOICES];
+    // The values met so far, held in decoded order so each new one is compared with a few, not
+    // with every earlier one: a boolean by its word, a string by the characters it spells.
+    let mut strings = std::collections::BTreeSet::new();
+    let mut booleans = [false; 2];
     let mut len = 0;
     for option in doc::Elems::new(raw).ok_or("options must be an array")? {
         if len == limit {
@@ -131,14 +134,20 @@ fn array_options(raw: &[u8], score: bool) -> Result<Options<'_>> {
         if score || !matches!(value, b"true" | b"false") {
             string(value, score)?;
         }
-        if !score && seen[..len].iter().any(|prior| doc::same(prior, value)) {
-            return Err("duplicate typed choice value");
+        if !score {
+            let fresh = match value {
+                b"false" => !core::mem::replace(&mut booleans[0], true),
+                b"true" => !core::mem::replace(&mut booleans[1], true),
+                _ => strings.insert(doc::Spelled(value)),
+            };
+            if !fresh {
+                return Err("duplicate typed choice value");
+            }
         }
         let description = doc::member(option, "description");
         if let Some(description) = description {
             string(description, false)?;
         }
-        seen[len] = value;
         len += 1;
     }
     Ok(Options::new(raw, len, if score { level } else { choice }))
