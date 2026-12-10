@@ -244,3 +244,108 @@ fn the_wire_is_the_recorded_golden() {
         "the wire moved; this image answers:\n<<<GOLDEN\n{wire}GOLDEN>>>"
     );
 }
+
+/// The transcript's spelling of `text`: its bytes in lower-case hex.
+fn hex(text: &str) -> String {
+    use std::fmt::Write as _;
+    text.bytes().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// The transcript line of the crossing labelled `label`.
+fn crossing<'w>(wire: &'w str, label: &str) -> &'w str {
+    wire.lines()
+        .find(|line| line.starts_with(&format!("{label} ")))
+        .unwrap_or_else(|| panic!("no {label} crossing in:\n{wire}"))
+}
+
+/// A typed-question decision on OpenAI's wire, as the public `/v1/decisions` route takes it.
+const PREDICATE: &[u8] = br#"{"model":"public-alias","input":"Evidence","questions":[{"type":"predicate","instructions":"Is it true?"}]}"#;
+
+/// Google's native answer to [`PREDICATE`].
+const GEMINI_ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.6}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
+
+/// The caller's head on a decision call: its document type and its SDK's own fields.
+const CALLER_HEAD: &[(&str, &str)] = &[
+    ("content-type", "application/json"),
+    ("user-agent", "caller-sdk/1"),
+    ("openai-organization", "org-caller"),
+];
+
+fn decision_call() -> Req<'static> {
+    Req {
+        headers: CALLER_HEAD,
+        ..req(4, "/v1/decisions", PREDICATE)
+    }
+}
+
+/// A Gemini Decisions member, its upstream model the one Google serves.
+fn gemini_member() -> Tgt<'static> {
+    Tgt {
+        member: "gemini-decision-1",
+        ..member("gemini-decisions")
+    }
+}
+
+/// Only a relay of the caller's own protocol hands the far end the caller's head (D_HEAD_READ): a
+/// request the plane renders for another dialect's member carries none of the caller's SDK fields.
+#[test]
+fn the_callers_head_reaches_only_a_relay_of_its_own_protocol() {
+    let scripts = [
+        Script {
+            label: "translated",
+            open: Open::Request(decision_call()),
+            steps: vec![Step::Upstream(gemini_member()), Step::End],
+        },
+        Script {
+            label: "relayed",
+            open: Open::Request(decision_call()),
+            steps: vec![Step::Upstream(member("openai-decisions")), Step::End],
+        },
+    ];
+    let wire = golden::plane(&busbar_plane_decisions::PLUGIN, SETTINGS, &scripts, &[]);
+    let relayed = crossing(&wire, "relayed.0.upstream");
+    let translated = crossing(&wire, "translated.0.upstream");
+    for field in ["user-agent", "openai-organization"] {
+        assert!(relayed.contains(&hex(field)), "{field} relayed:\n{wire}");
+        assert!(
+            !translated.contains(&hex(field)),
+            "{field} reached a translated attempt:\n{wire}"
+        );
+    }
+}
+
+/// A far end's `Retry-After` is kept only on a preserved non-success: a translated success answers
+/// without it.
+#[test]
+fn a_translated_success_carries_no_retry_after() {
+    let answered = |status: u32, body: &[u8]| Script {
+        label: if status == 200 { "success" } else { "limited" },
+        open: Open::Request(decision_call()),
+        steps: vec![
+            Step::Upstream(gemini_member()),
+            up(
+                P_HEAD,
+                head(
+                    status,
+                    &[("content-type", "application/json"), ("retry-after", "7")],
+                ),
+            ),
+            up(P_BODY, body.to_vec()),
+            up(P_END, Vec::new()),
+            Step::End,
+        ],
+    };
+    let scripts = [
+        answered(200, GEMINI_ANSWER),
+        answered(429, br#"{"error":{"code":429,"message":"slow down"}}"#),
+    ];
+    let wire = golden::plane(&busbar_plane_decisions::PLUGIN, SETTINGS, &scripts, &[]);
+    let success = crossing(&wire, "success.3.piece");
+    let limited = crossing(&wire, "limited.3.piece");
+    assert!(success.contains(&hex(r#""probability":0.8"#)), "{wire}");
+    assert!(!success.contains(&hex("retry-after")), "{wire}");
+    assert!(limited.contains(&hex("retry-after")), "{wire}");
+}

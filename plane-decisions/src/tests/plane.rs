@@ -210,6 +210,23 @@ fn unread_of(dialect: u32, body: &[u8], cut: bool) -> (Vec<Vec<u8>>, bool) {
     (unread, diagnosed)
 }
 
+/// A native token count whose total in millionths does not fit the signed 64-bit column a ledger
+/// total is kept in is no count the ledger can hold: it is unread, never stated past the column.
+#[test]
+fn a_native_count_past_the_ledger_column_is_unread() {
+    use crate::dialect::DIALECT_OPENAI;
+    let past = br#"{"usage":{"input_tokens":10000000000000,"output_tokens":0}}"#;
+    assert_eq!(
+        unread_of(DIALECT_OPENAI, past, false).0,
+        vec![vec![LU_UNREADABLE]]
+    );
+    let within = br#"{"usage":{"input_tokens":9000000000000,"output_tokens":0}}"#;
+    assert_eq!(
+        unread_of(DIALECT_OPENAI, within, false).0,
+        Vec::<Vec<u8>>::new()
+    );
+}
+
 /// OWNER RULING (supersedes D330 on this point): TypeSafe's published System One `Usage`
 /// declares only `input_tokens` and `output_tokens`. A jev far end that states both and no
 /// `/usage/units` is a far end that declares no decision count: a capability, not a gap. Its

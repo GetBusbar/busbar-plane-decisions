@@ -616,3 +616,15 @@ fn sibling_modality_metadata_uses_the_same_validation_and_headline_counts() {
         }
     }
 }
+
+/// OpenAI's Decision object states every answer's `name`: the question's name, or `null` for an
+/// unnamed question (`name: string or null`, vendor_spec/openai-create-decision.md).
+#[test]
+fn an_unnamed_questions_answer_states_a_null_name() {
+    let result = normalized(PREDICATE, ANSWER).unwrap();
+    let answer = doc::Elems::new(doc::member(&result, "answers").unwrap())
+        .unwrap()
+        .next()
+        .unwrap();
+    assert_eq!(doc::member(answer, "name"), Some(&b"null"[..]));
+}

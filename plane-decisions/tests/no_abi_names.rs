@@ -210,3 +210,11 @@ fn the_source_names_no_sdk_wire_path() {
         found.join("\n")
     );
 }
+
+/// A raw string has no escapes: one ending in a backslash closes at its quote, and what follows it
+/// is read as code (`r"data:\"` in `src/dialect/gemini_decisions/write.rs`).
+#[test]
+fn a_raw_string_ending_in_a_backslash_closes_at_its_quote() {
+    let code = "let a = r\"data:\\\";\nuse busbar_plugin_sdk::records;\n";
+    assert_eq!(scan(code), [(2, "busbar_plugin_sdk::records".to_owned())]);
+}
