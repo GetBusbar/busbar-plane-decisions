@@ -501,10 +501,13 @@ where
     I: IntoIterator<Item = (&'f [u8], &'f [u8])>,
     I::IntoIter: Clone,
 {
-    let fields = caller.into_iter();
-    // Sized for every field the host lent: the few the plane drops are not judged twice to save
-    // their bytes.
-    let (mut size, mut count) = (0, 0);
+    let mut fields = caller.into_iter();
+    let Some((first_name, first_value)) = fields.find(|(name, _)| relayed(name)) else {
+        return RelayedFields::default();
+    };
+    // Sized for the first surviving field and the remaining fields: requests carrying only
+    // filtered headers allocate nothing, and each field is still judged once.
+    let (mut size, mut count) = (first_name.len() + first_value.len(), 1);
     for (name, value) in fields.clone() {
         size += name.len() + value.len();
         count += 1;
@@ -513,7 +516,9 @@ where
         bytes: Vec::with_capacity(size),
         ends: Vec::with_capacity(count),
     };
-    for (name, value) in fields.filter(|(name, _)| relayed(name)) {
+    for (name, value) in
+        std::iter::once((first_name, first_value)).chain(fields.filter(|(name, _)| relayed(name)))
+    {
         kept.bytes.extend(name.iter().map(u8::to_ascii_lowercase));
         let name_end = kept.bytes.len();
         kept.bytes.extend_from_slice(value);

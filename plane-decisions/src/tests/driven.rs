@@ -541,6 +541,45 @@ fn relayed_fields_judges_each_caller_field_exactly_once() {
     assert_eq!(get(&FIELD_JUDGEMENTS) - before, 0);
 }
 
+/// Requests carrying only filtered headers defer reservations and allocate neither buffer, while
+/// still judging each header once; requests with a filtered prefix reserve only from the first
+/// surviving header onward.
+#[test]
+fn relayed_fields_defers_reservations_until_first_surviving_header() {
+    use crate::counts::{get, FIELD_JUDGEMENTS};
+
+    let only_filtered: [(&[u8], &[u8]); 4] = [
+        (b"Content-Type", b"application/json"),
+        (b"HOST", b"busbar.example"),
+        (b"Accept-Encoding", b"gzip, br"),
+        (b"content-type", b"text/plain"),
+    ];
+    let before = get(&FIELD_JUDGEMENTS);
+    let kept = relayed_fields(only_filtered);
+    assert_eq!(get(&FIELD_JUDGEMENTS) - before, only_filtered.len());
+    assert!(kept.is_empty());
+    assert_eq!(kept.bytes.capacity(), 0);
+    assert_eq!(kept.ends.capacity(), 0);
+
+    // Filtered prefix followed by one trailing surviving field reserves only for that field.
+    let trailing_surviving: [(&[u8], &[u8]); 3] = [
+        (b"Content-Type", b"application/json"),
+        (b"Host", b"busbar.example"),
+        (b"X-Trace", b"only-kept"),
+    ];
+    let before = get(&FIELD_JUDGEMENTS);
+    let kept = relayed_fields(trailing_surviving);
+    assert_eq!(get(&FIELD_JUDGEMENTS) - before, trailing_surviving.len());
+    assert_eq!(
+        kept.iter()
+            .map(|(n, v)| (n.to_vec(), v.to_vec()))
+            .collect::<Vec<_>>(),
+        vec![(b"x-trace".to_vec(), b"only-kept".to_vec())]
+    );
+    assert_eq!(kept.bytes.capacity(), b"X-Trace".len() + b"only-kept".len());
+    assert_eq!(kept.ends.capacity(), 1);
+}
+
 /// The money rule's reading of a whole answer by its declared pointers, as the body would be read
 /// kept whole: the reference the piece-by-piece reading is held to.
 fn by_pointer(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsage> {
