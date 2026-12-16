@@ -126,7 +126,10 @@ listen: "127.0.0.1:$data"
 listen_insecure_transport: { accept: [plaintext], reason: "loopback conformance run" }
 admin_listen: "127.0.0.1:$admin"
 admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback conformance run" }
-${plugins}store: { module: memory }
+${plugins}secrets:
+  file: { module: file }
+  env: { module: env }
+store: { module: memory }
 public_url: "http://127.0.0.1:$data"
 identity-providers:
   admin-tokens: { module: admin-tokens, settings: { sha256: "$asha" } }
