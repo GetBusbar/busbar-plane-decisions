@@ -380,8 +380,8 @@ pub(crate) fn only_element(array: &[u8]) -> Option<&[u8]> {
 
 /// The sum tolerance of a dialect whose contract states its probabilities exactly.
 pub(crate) const EXACT_SUM: f64 = 1e-6;
-/// NanoJev's own server accepts `abs(fsum - 1) <= 1e-5` for its float32 softmax.
-pub(crate) const NANOJEV_SUM: f64 = 1e-5;
+/// A float32 softmax server accepts `abs(fsum - 1) <= 1e-5`.
+pub(crate) const FLOAT32_SOFTMAX_SUM: f64 = 1e-5;
 
 /// Google's answers are display-rounded (its guide's examples sum to 0.999 and 1.01): at most half
 /// a hundredth of drift per option.
