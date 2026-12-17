@@ -5,7 +5,7 @@
 
 use super::*;
 use busbar_plugin_sdk::plane::tag;
-use busbar_plugin_sdk::records::{Fixed, Records, record_size};
+use busbar_plugin_sdk::records::{record_size, Fixed, Records};
 
 /// A fixed block as a plane sink.
 struct Block<'a>(Fixed<'a>);

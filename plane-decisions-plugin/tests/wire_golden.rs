@@ -14,7 +14,7 @@ use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::plane::{
     P_BODY, P_END, P_ERROR, P_EXHAUSTED, P_HEAD, RENDER_CATALOG, RENDER_REFUSAL,
 };
-use golden::{Open, Render, Req, Script, Step, Tgt, catalog, core, head, refusal, up};
+use golden::{catalog, core, head, refusal, up, Open, Render, Req, Script, Step, Tgt};
 
 const SETTINGS: &[u8] =
     br#"{"models":{"jev":{"provider":"typesafe","upstream_model":"jev-1.13.0"}},"hooks":[]}"#;

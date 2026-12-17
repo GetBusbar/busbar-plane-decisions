@@ -1,4 +1,4 @@
-use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value, json};
+use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
 
 use super::{
     gemini_decisions::{read, write},
@@ -678,7 +678,7 @@ fn an_unnamed_questions_answer_states_a_null_name() {
 /// values that share a prefix are judged in about n log n comparisons of that prefix, not n².
 #[test]
 fn distinct_choice_values_are_judged_without_comparing_every_pair() {
-    use crate::counts::{UNESCAPED_STEPS, get};
+    use crate::counts::{get, UNESCAPED_STEPS};
     let prefix = "x".repeat(1000);
     let choices: Vec<String> = (0..255)
         .map(|at| format!(r#"{{"value":"{prefix}{at:03}"}}"#))
@@ -699,7 +699,7 @@ fn distinct_choice_values_are_judged_without_comparing_every_pair() {
 /// object per question or per option.
 #[test]
 fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
-    use crate::counts::{WALKED_BYTES, get};
+    use crate::counts::{get, WALKED_BYTES};
     let walked = |body: &str, answer: &str| {
         let before = get(&WALKED_BYTES);
         normalized(body.as_bytes(), answer.as_bytes()).unwrap();

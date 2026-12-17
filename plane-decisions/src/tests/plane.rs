@@ -4,8 +4,8 @@
 //! The plane module's unit tests: the far end's head, failure classes, projections, routes and refusals.
 
 use super::*;
-use busbar_plugin_sdk::plane::{RefusalRec, tag};
-use busbar_plugin_sdk::records::{Reply, U32Rec, Writer, tag as rtag};
+use busbar_plugin_sdk::plane::{tag, RefusalRec};
+use busbar_plugin_sdk::records::{tag as rtag, Reply, U32Rec, Writer};
 
 /// THE PLANE DECLARES ONE LEDGER SUM (D_LEDGER_SUM): `tokens` over exactly its token classes
 /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader

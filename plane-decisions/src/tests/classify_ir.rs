@@ -1,7 +1,7 @@
 //! The classify contract read and written through each dialect of the registry: the requests a
 //! member is sent and the normalized answer its reply becomes.
 use super::*;
-use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value, json};
+use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
 fn request() -> Request {
     Request::parse(br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#).unwrap()
 }
@@ -68,14 +68,12 @@ fn classification_preserves_absent_confidence_and_validates_probabilities() {
     ] {
         let mut body = body;
         body["type"] = json!("choice");
-        assert!(
-            normalized(
-                &r,
-                &busbar_plugin_sdk::json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
-                0
-            )
-            .is_err()
-        );
+        assert!(normalized(
+            &r,
+            &busbar_plugin_sdk::json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
+            0
+        )
+        .is_err());
     }
 }
 
@@ -492,11 +490,9 @@ fn gemini_classify_writer_refuses_assistant_turns_and_foreign_models() {
     );
     // An upstream of the right model is written, whatever the caller named.
     let out = write(&request(), Some("gemini-decision-1")).unwrap();
-    assert!(
-        String::from_utf8(out)
-            .unwrap()
-            .starts_with(r#"{"model":"gemini-decision-1","#)
-    );
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .starts_with(r#"{"model":"gemini-decision-1","#));
     assert!(write(&on_gemini(&user("q")), None).is_ok());
 }
 
@@ -505,11 +501,9 @@ fn openai_classify_writer_writes_the_upstream_model_else_the_callers() {
     use crate::dialect::DIALECT_OPENAI;
     let r = request();
     let upstream = provider_body(&r, DIALECT_OPENAI, Some("gpt-up"));
-    assert!(
-        String::from_utf8(upstream)
-            .unwrap()
-            .contains(r#""model":"gpt-up""#)
-    );
+    assert!(String::from_utf8(upstream)
+        .unwrap()
+        .contains(r#""model":"gpt-up""#));
     let own = String::from_utf8(provider_body(&r, DIALECT_OPENAI, None)).unwrap();
     assert!(own.contains(r#""model":"classifier""#));
     assert!(!own.contains("gpt-up"));
@@ -519,7 +513,7 @@ fn openai_classify_writer_writes_the_upstream_model_else_the_callers() {
 /// declined before dispatch to it; other dialects still carry it.
 #[test]
 fn nanojev_declines_a_whitespace_only_tier_label_before_dispatch() {
-    use crate::dialect::{DIALECT_JEV, DIALECT_NANOJEV, classify_request};
+    use crate::dialect::{classify_request, DIALECT_JEV, DIALECT_NANOJEV};
     let r = Request::parse(br#"{"version":1,"model":"m","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":" \t","description":"blank"},{"label":"hard","description":"complex"}]}"#).unwrap();
     let mut out = Vec::new();
     assert!(classify_request(DIALECT_NANOJEV, &r, None, &mut out).is_err());

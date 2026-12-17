@@ -391,30 +391,22 @@ fn the_product_verdict_translates_as_the_registered_suites_judge_reads_it() {
     let not_run = format!(r#"{{{V2},"status":"not-run","reason":"suite disabled"}}"#);
     assert_eq!(t(&not_run, 0), Ok(("not-run", "suite disabled".into())));
     let blank = format!(r#"{{{V2},"status":"not-run","reason":" "}}"#);
-    assert!(
-        t(&blank, 1)
-            .unwrap_err()
-            .contains("expected a reason for not-run")
-    );
+    assert!(t(&blank, 1)
+        .unwrap_err()
+        .contains("expected a reason for not-run"));
     let unknown = format!(r#"{{{V2},"status":"unknown","reason":""}}"#);
     assert!(t(&unknown, 0).unwrap_err().contains("expected status"));
-    assert!(
-        t(&pass.replace("decisions-jev", "wrong-suite"), 0)
-            .unwrap_err()
-            .contains("expected suite decisions-jev")
-    );
-    assert!(
-        t(&pass.replace("verdict/2", "verdict/1"), 0)
-            .unwrap_err()
-            .contains("expected busbar.conformance.verdict/2")
-    );
+    assert!(t(&pass.replace("decisions-jev", "wrong-suite"), 0)
+        .unwrap_err()
+        .contains("expected suite decisions-jev"));
+    assert!(t(&pass.replace("verdict/2", "verdict/1"), 0)
+        .unwrap_err()
+        .contains("expected busbar.conformance.verdict/2"));
     assert!(t("{", 0).is_err());
     let big = format!("{pass}{}", " ".repeat(report::MAX_VERDICT_BYTES));
-    assert!(
-        t(&big, 0)
-            .unwrap_err()
-            .contains("exceeds the 1048576-byte limit")
-    );
+    assert!(t(&big, 0)
+        .unwrap_err()
+        .contains("exceeds the 1048576-byte limit"));
 }
 
 /// The product tool (busbar-conformance) now writes `busbar.conformance.verdict/3` for decisions-jev (conformance-linux
