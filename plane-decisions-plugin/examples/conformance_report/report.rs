@@ -119,14 +119,65 @@ pub fn jev_kit(text: &str) -> Result<Kit, String> {
 }
 
 /// Our own assertion on the same rows, never the kit's: every owed requirement, MUST and SHOULD, passes
-/// (no failure and no skip outside the kit's declared profile).
-pub fn ours_all_owed_pass(counts: Counts) -> bool {
-    counts.failed == 0 && counts.skipped == 0 && counts.passed == counts.total
+/// (no failure and no skip outside the kit's declared profile), and the rows are the whole inventory.
+pub fn ours_all_owed_pass(counts: Counts, complete: bool) -> bool {
+    complete
+        && counts.total > 0
+        && counts.failed == 0
+        && counts.skipped == 0
+        && counts.passed == counts.total
+}
+
+/// The frozen requirement inventory the subject owes (`testing/external-compatibility/roster.json`).
+pub const ROSTER: &str = include_str!("../../../testing/external-compatibility/roster.json");
+
+/// Whether the results name exactly the `roster`'s requirements: none unknown, none missing but
+/// those the kit's profile declares not applicable, and never none at all.
+pub fn jev_inventory(text: &str, not_applicable: &[String], roster: &str) -> Result<(), String> {
+    let roster: Value = busbar_plugin_sdk::json::parse_str(roster)
+        .map_err(|e| format!("the roster is not JSON: {e}"))?;
+    let owed: BTreeSet<&str> = roster
+        .get("requirements")
+        .and_then(|r| r.as_object())
+        .ok_or("the roster has no requirements")?
+        .iter()
+        .map(|(id, _)| id)
+        .collect();
+    let results: Value = busbar_plugin_sdk::json::parse_str(text)
+        .map_err(|e| format!("the results are not JSON: {e}"))?;
+    let rows = results
+        .get("results")
+        .and_then(|r| r.as_array())
+        .ok_or("the results file has no results list")?;
+    let mut seen = BTreeSet::new();
+    for row in rows.iter() {
+        let id = row
+            .get("id")
+            .and_then(JsonValueTrait::as_str)
+            .ok_or("a result has no id")?;
+        if !owed.contains(id) {
+            return Err(format!("requirement {id:?} is not in the roster"));
+        }
+        seen.insert(id);
+    }
+    if seen.is_empty() {
+        return Err(String::from("the results name no requirement"));
+    }
+    let missing: Vec<&str> = owed
+        .iter()
+        .copied()
+        .filter(|id| !seen.contains(id) && !not_applicable.iter().any(|n| n == id))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the results omit {}", missing.join(", ")))
+    }
 }
 
 /// The jev row's extra fields: its origin, the kit's verdict verbatim as the third-party result, and our
 /// stricter assertion labelled OURS (it fails the job; the kit's verdict is not rewritten).
-pub fn jev_extra(kit: &Kit, counts: Counts) -> String {
+pub fn jev_extra(kit: &Kit, counts: Counts, complete: bool) -> String {
     let level = |l: &KitLevel| {
         format!(
             "{{\"passed\":{},\"failed\":{},\"skipped\":{},\"tested\":{}}}",
@@ -140,7 +191,7 @@ pub fn jev_extra(kit: &Kit, counts: Counts) -> String {
         jstr(&kit.verdict),
         level(&kit.must),
         level(&kit.should),
-        ours_all_owed_pass(counts),
+        ours_all_owed_pass(counts, complete),
     )
 }
 
@@ -400,7 +451,7 @@ pub fn translate_verdict(text: &str, command_exit: i32) -> Result<(&'static str,
         _ => {
             return Err(String::from(
                 "expected status pass, partial, failed or not-run",
-            ))
+            ));
         }
     };
     let reason = match reason {

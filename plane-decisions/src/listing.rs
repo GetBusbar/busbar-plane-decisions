@@ -12,10 +12,10 @@
 
 use std::collections::BTreeMap;
 
-use busbar_plugin_sdk::typed::plane::Sink;
 use busbar_plugin_sdk::typed::Full;
+use busbar_plugin_sdk::typed::plane::Sink;
 
-use crate::{doc, spans};
+use crate::doc;
 
 /// The listing routes, `(route id, path)`: this plane's own prefix, and TypeSafe's path.
 pub(crate) const ROUTES: [(u32, &str); 2] = [(5, "/busbar/decisions/v1/models"), (6, "/v1/models")];
@@ -35,42 +35,39 @@ fn text(body: &mut Vec<u8>, entry: Option<&[u8]>, key: &str) {
     }
 }
 
-/// Write one BODY, built in `body` (the instance's reused listing buffer, cleared here). The SDK
-/// checks the full record against the host's limit before it is copied to the output.
+/// The operator's catalog, indexed once when the plane opens ([`crate::cold::catalog`]): each
+/// member's `,"description":..,"release_date":..` as a listing writes it after the name.
+pub(crate) type Catalog = BTreeMap<String, Vec<u8>>;
+
+/// A member's catalog `entry` (absent: empty strings) as the tail a listing writes after its name.
+pub(crate) fn entry_tail(entry: Option<&[u8]>, body: &mut Vec<u8>) {
+    body.extend_from_slice(br#","description":"#);
+    text(body, entry, "description");
+    body.extend_from_slice(br#","release_date":"#);
+    text(body, entry, "release_date");
+}
+
+/// Write one BODY, built in `body` (a reused listing buffer, cleared here) from the `catalog`
+/// index, never a scan of the settings. The SDK checks the full record against the host's limit
+/// before it is copied to the output.
 pub(crate) fn write_body<'n>(
     out: &mut impl Sink,
-    settings: &[u8],
-    names: impl Iterator<Item = &'n str> + Clone,
+    catalog: &Catalog,
+    names: impl Iterator<Item = &'n str>,
     body: &mut Vec<u8>,
 ) -> Result<(), Full> {
-    let mut granted: BTreeMap<&str, Option<&[u8]>> = BTreeMap::new();
-    for name in names.clone() {
-        granted.insert(name, None);
-    }
-    if !granted.is_empty() {
-        if let Some(catalog) = doc::member(settings, "catalog") {
-            let _ = spans::scan(catalog, 0, |field| {
-                if let Some(name) = doc::text(field.raw_key) {
-                    if let Some(entry) = granted.get_mut(name.as_ref()) {
-                        *entry = catalog.get(field.value_start..field.value_end);
-                    }
-                }
-            });
-        }
-    }
     body.clear();
     body.extend_from_slice(br#"{"models":["#);
     for (i, name) in names.enumerate() {
         if i != 0 {
             body.push(b',');
         }
-        let entry = granted.get(name).copied().flatten();
         body.extend_from_slice(br#"{"name":"#);
         doc::push_string(body, name.bytes());
-        body.extend_from_slice(br#","description":"#);
-        text(body, entry, "description");
-        body.extend_from_slice(br#","release_date":"#);
-        text(body, entry, "release_date");
+        match catalog.get(name) {
+            Some(tail) => body.extend_from_slice(tail),
+            None => entry_tail(None, body),
+        }
         body.push(b'}');
     }
     body.extend_from_slice(b"]}");

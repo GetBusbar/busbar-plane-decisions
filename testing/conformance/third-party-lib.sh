@@ -27,6 +27,10 @@ tp_setup() { # tp_setup <suite id>
   [ -x "$BUSBAR_BIN" ] || tp_die "$BUSBAR_BIN is not an executable file"
   mkdir -p "$CONFORMANCE_OUT"; mkdir -p "$TP_HOME/src" 2> /dev/null || true  # absent off the conformance machine: tp_source then reads the staged bundle
   TP_W="$CONFORMANCE_OUT/work"; mkdir -p "$TP_W"
+  # Lease the port range machine-wide (all checkouts share one Docker daemon): the names below carry the
+  # port, so only the lease holder may remove a container of that name.
+  exec 8> "${TMPDIR:-/tmp}/busbar-third-party-ports-$TP_PORT_BASE.lock" || tp_die "the port lease could not be opened"
+  flock -n 8 || tp_die "ports from $TP_PORT_BASE are leased by another run; set TP_PORT_BASE"
   TP_CONTAINERS=""; TP_PIDS=""
   trap tp_cleanup EXIT
 }
@@ -84,7 +88,7 @@ tp_engine() { # tp_engine <name> <data port> <admin port> <providers.yaml text> 
   # admitted by it; without it they are unsigned (allow_unsigned). The signing key reaches the engine through its
   # environment only (BUSBAR_CONFORMANCE_SIGNING_KEY, `{ env: .. }`, served by busbar-secret-env), never a file.
   local name=$1 data=$2 admin=$3 providers=$4 blocks=$5; shift 5
-  local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data" bin="$BUSBAR_BIN" plugins="" rows="" v p f
+  local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data" bin="$BUSBAR_BIN" plugins="" rows="" v p f id
   mkdir -p "$w"
   while [ $# -gt 0 ]; do envs+=(-e "$2"); shift 2; done
   for v in $(env | sed -n 's/^\(BUSBAR_CONFORMANCE_SELF_PACK\|BUSBAR_CONFORMANCE_PACK_[A-Z0-9_]*\)=.\+$/\1/p' | sort -u); do
@@ -148,8 +152,8 @@ EOF
   # no --validate: it does not open the secret instances a provider key needs; a refused config shows at boot
   # A container of this name left by a run killed before its EXIT trap would refuse the name: remove it first.
   docker rm -f "$cn" > /dev/null 2>&1 || true
-  "${run[@]}" -d --name "$cn" "$TP_ENGINE_IMAGE" > /dev/null
-  TP_CONTAINERS="$TP_CONTAINERS $cn"
+  id=$("${run[@]}" -d --name "$cn" "$TP_ENGINE_IMAGE") || tp_die "the engine container did not start"
+  TP_CONTAINERS="$TP_CONTAINERS $id"  # cleaned up by ID, never by a name another run could hold
   tp_wait_http "http://127.0.0.1:$data/livez" 60 || { docker logs "$cn" 2>&1 | tail -30 >&2; tp_die "the binary did not come up"; }
 }
 
@@ -160,10 +164,10 @@ tp_mint() { # tp_mint <admin port> <json body>: the caller key on stdout
 }
 
 tp_nginx() { # tp_nginx <name> <conf file>: the harness proxy (the pinned image, host network)
-  local cn="tp-nginx-$1-$TP_PORT_BASE"
+  local cn="tp-nginx-$1-$TP_PORT_BASE" id
   docker rm -f "$cn" > /dev/null 2>&1 || true
-  docker run -d --rm --name "$cn" --network host -v "$2:/etc/nginx/nginx.conf:ro" "$TP_NGINX_IMAGE" > /dev/null
-  TP_CONTAINERS="$TP_CONTAINERS $cn"
+  id=$(docker run -d --rm --name "$cn" --network host -v "$2:/etc/nginx/nginx.conf:ro" "$TP_NGINX_IMAGE") || tp_die "the proxy container did not start"
+  TP_CONTAINERS="$TP_CONTAINERS $id"  # cleaned up by ID, never by a name another run could hold
 }
 
 tp_nginx_404() { # tp_nginx_404 <port> <marker>: the negative-control peer returns the marker in each 404

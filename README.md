@@ -108,7 +108,7 @@ The plane declares no error number of its own.
 - **Unreadable usage warnings:** When a success's usage count cannot be read, the plane logs it as a benign-recurring event. Each plane instance warns once per dialect and member, then logs later occurrences at debug level.
 - **`null` counts:** Jev and NanoJev treat a `null` count as absent.
 - **Missing decision count:** A missing decision count on a successful upstream answer bills no decision. The answer is marked usage-unread, with no floor and no estimate.
-- **Refused legacy counts:** A present but unreadable legacy count produces an audit row `usage.count_refused`. Examples are a string, a negative number, a number finer than a micro-unit, or one spelled in more than 31 bytes. Unreadable counts are excluded from billing, and nothing substitutes for an absent decision count.
+- **Refused legacy counts:** A present but unreadable legacy count produces an audit row `usage.count_refused`. Examples are a string, a negative number, a number finer than a micro-unit, or one spelled in more than 31 bytes. Unreadable counts are excluded from billing, and nothing substitutes for an absent decision count. Each refused count gets its own audit row. A native token count whose micro-unit total exceeds the ledger column is refused the same way.
 - **Gemini:** Missing Gemini usage remains unknown and raises a measurement diagnostic. Valid sibling token counts still settle.
 
 ## Gemini Decision 1 inline compatibility
@@ -202,6 +202,7 @@ A Gemini non-success keeps its upstream status when all of the following hold:
 - The body is valid JSON within the size and depth limits.
 - Every object in the body has unique keys.
 - `error.message` is a string.
+- The rendered OpenAI-style error fits the 4 MiB response limit.
 
 The caller then receives the body as an OpenAI-style `error` object. Its `code` is Gemini's string `error.code` (otherwise `null`), and `error.message` is unchanged.
 
@@ -210,7 +211,7 @@ The following headers are relayed with a preserved response:
 - **`Retry-After`:** Only when the provider supplies a nonempty value of at most 128 bytes.
 - **`WWW-Authenticate` (401) and `Allow` (405):** Any such fields that the provider connection delivers.
 
-Malformed or oversized Gemini responses become bounded 502 errors. Known usage from an upstream success still settles.
+Malformed or oversized Gemini responses become bounded 502 errors. So do choice or score answers whose probabilities do not sum to one within Google's display rounding, whose choice is not the most likely option, or whose score is not the probability-weighted level. A token count beyond OpenAI's int32 range is left out of the translated `usage`, and the ledger still bills it. Known usage from an upstream success still settles.
 
 ### Not yet supported: `/v1/systemone` → Gemini
 

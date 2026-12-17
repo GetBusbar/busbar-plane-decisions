@@ -12,16 +12,16 @@ use std::sync::Mutex;
 use busbar_plugin_sdk::host::level;
 use busbar_plugin_sdk::plane;
 use busbar_plugin_sdk::typed::plane::{
-    Answer as Rec, Answers, Body, Items, Out, Piece, Plane, Req, Res, Sink, Staged, Target,
-    LU_TRUNCATED, LU_UNREADABLE, MICROS,
+    Answer as Rec, Answers, Body, Items, LU_TRUNCATED, LU_UNREADABLE, MICROS, Out, Piece, Plane,
+    Req, Res, Sink, Staged, Target,
 };
-use busbar_plugin_sdk::typed::{fact, failed, refused, Ctx, Describe, Endpoints, Fail, Plugin};
+use busbar_plugin_sdk::typed::{Ctx, Describe, Endpoints, Fail, Plugin, fact, failed, refused};
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
 use crate::dialect::HEAD_READ;
 use crate::doc;
-use crate::driven::{self, tail, FarEndReading, RelayedFields, Source, UnreadableUsage};
+use crate::driven::{self, FarEndReading, RelayedFields, Source, UnreadableUsage, tail};
 use crate::ir::answer::Answer;
 use crate::ir::request::{self, At, ModelRead};
 use crate::ir::{classify, decision};
@@ -50,9 +50,9 @@ pub(crate) const FOREIGN_DIALECT: &str = "the member speaks a dialect the decisi
 /// An opened instance retains its catalog settings and the usage warnings it has issued.
 #[derive(Debug, Default)]
 pub struct Decisions {
-    /// The `decisions:` block this instance was opened with: the model listing reads each member's
-    /// `catalog` entry from it.
-    settings: Vec<u8>,
+    /// The `catalog` of the `decisions:` block this instance was opened with, indexed once by
+    /// member: the model listing reads each member's entry from it.
+    catalog: listing::Catalog,
     /// Each `(dialect, member)` whose unreadable count this instance has warned of: unreadable usage is
     /// benign-recurring, warned once per instance and member, and logged at debug after that.
     unreadable: Mutex<BTreeSet<(u32, &'static str)>>,
@@ -73,15 +73,18 @@ impl Decisions {
         });
         out.respond(200, 0)?;
         out.pair(FIELD_CONTENT_TYPE, CONTENT_TYPE_JSON)?;
-        let written = listing::write_body(
-            out,
-            &self.settings,
-            names,
-            &mut self
+        // The reused buffer is held only to take it and give it back: listings render in parallel.
+        let mut body = std::mem::take(
+            &mut *self
                 .listing
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        let written = listing::write_body(out, &self.catalog, names, &mut body);
+        *self
+            .listing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = body;
         if written.is_err() {
             return Err(Fail::failed(failed::F_LIMIT));
         }
@@ -174,7 +177,7 @@ impl Plugin for Decisions {
     fn open(_cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail> {
         settings::judge(settings)?;
         Ok(Self {
-            settings: cold::retained_settings(settings),
+            catalog: cold::catalog(settings),
             ..Self::default()
         })
     }
@@ -759,6 +762,14 @@ impl Decisions {
         state_counts(out, counts, unreadable.is_some() || hid, cut)?;
         if let Some((pointer, refused)) = unreadable {
             self.unreadable_count(cx, s, pointer, refused, out)?;
+            // Every other refused measurement keeps its own audit row; LEDGER_UNREAD stays one.
+            if refused {
+                for other in s.reading.refused_pointers(cut).into_iter().flatten() {
+                    if other != pointer {
+                        self.unreadable_count(cx, s, other, true, out)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -796,12 +807,7 @@ impl Decisions {
             // The far end's error is never relayed in its own envelope: the caller reads its
             // route's error document (`error_body`, the one place a caller's error shape is
             // chosen), the far end's status, code and words unchanged.
-            far_error(&s.classified).map(|(code, words)| {
-                let status = u16::try_from(status).unwrap_or(502);
-                crate::dialect::error_body(s.dialect, status, code.as_deref(), &words, &mut |p| {
-                    s.encoded.extend_from_slice(p)
-                });
-            })
+            translated_error(s.dialect, status, &s.classified, &mut s.encoded)
         };
         if let Err(why) = result {
             // END belongs to finish, so render just this bounded error body here.
@@ -842,6 +848,23 @@ fn far_error(reply: &[u8]) -> decision::Result<FarError<'_>> {
     decision::string(message, false)?;
     let words = doc::text(message).ok_or("invalid provider error envelope")?;
     Ok((doc::member(error, "code").and_then(doc::text), words))
+}
+
+/// The far end's error `reply` in the route `dialect`'s error document, written to `encoded` and
+/// bounded like a translated success: an over-limit rendering is an error, never sent.
+fn translated_error(
+    dialect: u32,
+    status: u32,
+    reply: &[u8],
+    encoded: &mut Vec<u8>,
+) -> decision::Result<()> {
+    let (code, words) = far_error(reply)?;
+    let status = u16::try_from(status).unwrap_or(502);
+    let mut put = decision::Output::new(encoded, decision::REPLY_LIMIT);
+    crate::dialect::error_body(dialect, status, code.as_deref(), &words, &mut |p| {
+        put.raw(p)
+    });
+    put.finish()
 }
 
 /// Relay all delivered challenges on a 401 or method fields on a 405, in provider order.

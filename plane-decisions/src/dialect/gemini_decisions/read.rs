@@ -4,8 +4,8 @@
 use crate::doc;
 use crate::ir::classify;
 use crate::ir::decision::{
-    self, fields, id, id_text, member, string, token, Answer, Kind, Probabilities, Question,
-    Request, Result, Usage, Verdict,
+    self, Answer, Kind, Probabilities, Question, Request, Result, Usage, Verdict, fields, id,
+    id_text, member, string, token,
 };
 
 /// The far end's `reply` to `request`, judged as a whole (its bounds, its error member, its
@@ -130,6 +130,11 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                         true,
                     )?;
                 }
+                let level = core::str::from_utf8(value)
+                    .ok()
+                    .and_then(|text| text.parse::<f64>().ok())
+                    .ok_or("invalid score")?;
+                distribution(probabilities, options.len(), None, None, Some(level))?;
                 Ok(Verdict::Score {
                     score: value,
                     confidence,
@@ -145,12 +150,14 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                 let mut picked = None;
                 for (index, option) in options.iter().enumerate() {
                     if doc::names(Some(chosen), id_text(&id(b'c', index))) {
-                        picked = Some(option?.value);
+                        picked = Some((index, option?.value));
                         break;
                     }
                 }
+                let (index, value) = picked.ok_or("unknown provider choice")?;
+                distribution(probabilities, options.len(), Some(b'c'), Some(index), None)?;
                 Ok(Verdict::Choice {
-                    value: picked.ok_or("unknown provider choice")?,
+                    value,
                     confidence,
                     options: *options,
                     probabilities: Probabilities::new(
@@ -167,6 +174,49 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
 /// A probability the far end states for an option: a number from 0 to 1.
 fn judged(raw: &[u8]) -> Result<()> {
     probability(raw).map(|_| ())
+}
+
+/// A choice or score answer's `count` probabilities judged as one distribution, in one walk: they
+/// sum to one within Google's display rounding, the `pick`ed option is at least as likely as any
+/// other, and a `score` is their probability-weighted level.
+fn distribution(
+    probabilities: &[u8],
+    count: usize,
+    prefix: Option<u8>,
+    pick: Option<usize>,
+    score: Option<f64>,
+) -> Result<()> {
+    let slots = decision::slots(probabilities, |name| id_index(name, prefix))?;
+    let (mut sum, mut expected) = (0.0_f64, 0.0_f64);
+    let (mut highest, mut picked) = (None, None);
+    for (at, raw) in slots.iter().take(count).enumerate() {
+        let raw = raw.ok_or(decision::MISSING)?;
+        let (exact, approximate) =
+            classify::checked_probability(raw).ok_or("invalid provider probability")?;
+        sum += approximate;
+        expected += at as f64 * approximate;
+        if highest.is_none_or(|highest: doc::Decimal<'_>| exact.cmp(highest).is_gt()) {
+            highest = Some(exact);
+        }
+        if pick == Some(at) {
+            picked = Some(exact);
+        }
+    }
+    let n = count as f64;
+    if (sum - 1.0).abs() > classify::rounded_sum(count) + n * f64::EPSILON {
+        return Err("unnormalized provider probabilities");
+    }
+    if let (Some(highest), Some(picked)) = (highest, picked) {
+        if highest.cmp(picked).is_gt() {
+            return Err("provider choice contradicts probabilities");
+        }
+    }
+    // Each level's rounding moves the expectation by at most its index times half a hundredth.
+    let slack = 0.005 * (n * (n - 1.0) / 2.0 + 1.0) + n * n * f64::EPSILON;
+    if score.is_some_and(|score| (score - expected).abs() > slack) {
+        return Err("score contradicts probabilities");
+    }
+    Ok(())
 }
 
 /// The place a member name states, compared decoded: `prefix` and three digits (`q007`, `c012`, as
@@ -228,7 +278,7 @@ pub(crate) fn classification<'a>(
         .filter(|map| doc::member_count(map) == Some(tiers.len()))
         .map(classify::Probs::Placed)
         .ok_or("incomplete probabilities")?;
-    classify::consistent(tiers, chosen, numbers)?;
+    classify::consistent(tiers, chosen, numbers, classify::rounded_sum(tiers.len()))?;
     Ok(classify::Answer {
         chosen,
         confidence: Some(confidence),

@@ -394,7 +394,11 @@ export CONF_HEAD="${MODERNCI_COMMIT:-$actual_head}"
 # busbar itself carries no .busbar-ref: its core suites judge this checkout, so the pin is HEAD.
 if [ -f .busbar-ref ]; then
   sdk_pin="$(awk '{print $1; exit}' .busbar-ref)"
-  [[ "$sdk_pin" =~ ^[0-9a-f]{40}$ ]] || { say ".busbar-ref field 1 is not a full sha: '$sdk_pin'"; exit 2; }
+  # A permanent tag pin (e.g. `engine-green`) resolves to the sha Cargo.lock locked for busbar-plugin-sdk.
+  if [[ ! "$sdk_pin" =~ ^[0-9a-f]{40}$ ]] && [ -f Cargo.lock ]; then
+    sdk_pin="$(awk -v tag="?tag=$sdk_pin#" '/^name = "busbar-plugin-sdk"$/ { f = 1; next } f && /^source = / { if (index($0, tag)) { sub(/.*#/, ""); sub(/".*/, ""); print } exit }' Cargo.lock)"
+  fi
+  [[ "$sdk_pin" =~ ^[0-9a-f]{40}$ ]] || { say ".busbar-ref field 1 is neither a full sha nor a tag Cargo.lock locks busbar-plugin-sdk to"; exit 2; }
   pin="${BUSBAR_ADMISSION_CORE_REVISION:-}"
   [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { say "BUSBAR_ADMISSION_CORE_REVISION must select the exact assembled host; .busbar-ref selects only its SDK"; exit 2; }
 else

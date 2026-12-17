@@ -108,7 +108,7 @@ unsupported decision dialects.
 
 Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. The public `/v1/decisions` endpoint requires a nonempty `model`. If a legacy decision request omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
 
-Stock NanoJev accepts only the top-level `states` field. In a catalog-only deployment, a native `/api/evaluate` request with only `states` has no default route. The ordinary relay forwards any `model` alias supplied for routing, so the stock server rejects that request. `/busbar/decisions/v1/classify` can name a configured NanoJev model because it sends only `states` upstream.
+Stock NanoJev accepts only the top-level `states` field. In a catalog-only deployment, a native `/api/evaluate` request with only `states` has no default route. The ordinary relay forwards any `model` alias supplied for routing, so the stock server rejects that request. `/busbar/decisions/v1/classify` can name a configured NanoJev model because it sends only `states` upstream. NanoJev refuses a criteria key that is blank once stripped, so the plane declines a NanoJev member before dispatch when a tier label is whitespace only.
 
 ## Controls
 
@@ -164,7 +164,7 @@ The returned decision is the service's answer. Busbar does not claim to evaluate
 
 `POST /busbar/decisions/v1/classify` provides a bounded, normalized classification response over configured decision models. Requests name a model, a short user/assistant message window, and 2–32 distinct tiers.
 Each tier requires a nonempty `label` of at most 128 UTF-8 bytes and a nonempty `description`.
-Responses carry a label and only the confidence or probabilities the supported provider contract supplies; missing confidence remains missing. The plane preserves the reported probabilities and accepts a small rounding difference in their sum.
+Responses carry a label and only the confidence or probabilities the supported provider contract supplies; missing confidence remains missing. The plane preserves the reported probabilities and accepts a rounding difference in their sum: 1e-6 by default, NanoJev's own documented 1e-5, and half a hundredth per option for Google's display-rounded `gemini-decisions` answers.
 
 Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization. Reported upstream usage still bills when normalization fails. Native `/v1/systemone` and `/api/evaluate` calls keep their separate relay behavior.
 

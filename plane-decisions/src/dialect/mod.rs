@@ -242,10 +242,7 @@ pub(crate) fn classify_request(
             openai_decisions::write::classification(request, upstream, out);
             Ok(())
         }
-        DIALECT_NANOJEV => {
-            nanojev::write::classification(request, out);
-            Ok(())
-        }
+        DIALECT_NANOJEV => nanojev::write::classification(request, out),
         _ => {
             jev::write::classification(request, upstream, out);
             Ok(())

@@ -3,7 +3,7 @@
 
 use crate::ir::classify;
 use crate::ir::decision::{
-    fields, member, string, Kind, OptionText, Options, Question, Request, Result, MISSING,
+    Kind, MISSING, OptionText, Options, Question, Request, Result, fields, member, string,
 };
 use crate::{doc, spans};
 
@@ -182,25 +182,9 @@ pub(crate) fn classification<'a>(
     let probabilities = match doc::member(answer, "probabilities") {
         None | Some(NULL) => None,
         Some(list) => {
-            // Every element names a tier and carries a probability; as many elements as
-            // tiers, each tier then found, means each is named exactly once.
-            let tiers = request.tiers();
-            let mut elements = doc::Elems::new(list).ok_or("incomplete probabilities")?;
-            for _ in tiers {
-                let element = elements.next().ok_or("incomplete probabilities")?;
-                request
-                    .tier_of(doc::member(element, "value"))
-                    .ok_or("incomplete probabilities")?;
-                doc::member(element, "probability").ok_or("invalid probabilities")?;
-            }
-            if elements.next().is_some() {
-                return Err("incomplete probabilities");
-            }
-            let numbers = classify::Probs::Listed(list);
-            for (at, tier) in tiers.iter().enumerate() {
-                numbers.of(at, tier).ok_or("incomplete probabilities")?;
-            }
-            classify::consistent(tiers, chosen, numbers)?;
+            // Indexed once by tier; the check and the rendering reuse that index.
+            let numbers = request.listed(list)?;
+            classify::consistent(request.tiers(), chosen, numbers, classify::EXACT_SUM)?;
             Some(numbers)
         }
     };

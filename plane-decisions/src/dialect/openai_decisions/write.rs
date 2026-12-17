@@ -2,7 +2,7 @@
 //! contract requests for a member.
 
 use crate::doc;
-use crate::ir::classify::{Request as ClassifyRequest, INSTRUCTIONS};
+use crate::ir::classify::{INSTRUCTIONS, Request as ClassifyRequest};
 use crate::ir::decision::{self, Answer, Options, Output, Probabilities, Request, Result, Verdict};
 
 /// `answer`, the far end's answer to `request`, rendered for the caller in `bytes`.
@@ -68,7 +68,11 @@ pub(crate) fn answer(
             ("output_tokens", usage.output_tokens),
             ("total_tokens", usage.total_tokens),
         ] {
-            if let Some(value) = value {
+            // OpenAI publishes its token counts as int32: a larger count is omitted, never stated
+            // out of range (the ledger reads the far end's own counts apart from this rendering).
+            let representable =
+                |v: &&[u8]| decision::token(v).is_some_and(|n| n <= i32::MAX as u64);
+            if let Some(value) = value.filter(representable) {
                 if !first {
                     out.raw(b",");
                 }

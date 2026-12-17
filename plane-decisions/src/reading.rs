@@ -73,7 +73,7 @@ pub(crate) enum Member {
     Absent,
     /// An exact non-negative count within the declared store range.
     Exact(Count),
-    /// A provider's exact integer count, without a micro-unit range restriction.
+    /// A provider's exact integer count whose micro-unit total fits the ledger column.
     Integer(u64),
     /// Present, and not a representable count.
     Unreadable,
@@ -220,7 +220,13 @@ impl FarEndReading {
             Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
                 members[i] = if self.usage().native {
-                    crate::ir::decision::token(raw).map_or(Member::Unreadable, Member::Integer)
+                    // A count whose micro-unit total overflows the ledger column is refused here,
+                    // so it is audited by pointer like any other unreadable count.
+                    crate::ir::decision::token(raw)
+                        .filter(|n| {
+                            u128::from(*n) * u128::from(Count::ONE.micros()) <= COUNT_MAX_MICROS
+                        })
+                        .map_or(Member::Unreadable, Member::Integer)
                 } else if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
@@ -443,6 +449,25 @@ impl FarEndReading {
     #[must_use]
     pub fn refused_count(&self) -> bool {
         self.refused_pointer(&self.settled().1).is_some()
+    }
+
+    /// Every refused measurement, each audited on its own ([`Self::refused_pointer`] finds the
+    /// first); `cut` reads the members as the cut left them.
+    #[must_use]
+    pub fn refused_pointers(&self, cut: bool) -> [Option<&'static str>; 3] {
+        let members = if cut { self.members } else { self.settled().1 };
+        let usage = self.usage();
+        let first = usize::from(usage.native && !usage.input_only);
+        let mut refused = [None; 3];
+        for (at, ((_, pointer), member)) in usage.counted.iter().zip(&members).enumerate() {
+            if at >= first && matches!(member, Member::Unreadable) {
+                refused[at] = Some(*pointer);
+            }
+        }
+        if refused.iter().all(Option::is_none) {
+            refused[0] = self.refused_pointer(&members);
+        }
+        refused
     }
 
     fn refused_pointer(&self, members: &[Member; 3]) -> Option<&'static str> {
