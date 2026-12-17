@@ -3,7 +3,7 @@
 
 use crate::ir::classify;
 use crate::ir::decision::{
-    Kind, MISSING, OptionText, Options, Question, Request, Result, fields, member, string,
+    fields, member, string, Kind, OptionText, Options, Question, Request, Result, MISSING,
 };
 use crate::{doc, spans};
 

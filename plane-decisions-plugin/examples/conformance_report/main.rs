@@ -69,19 +69,8 @@ fn jev(args: &[String]) -> Result<bool, String> {
 }
 
 fn pytest(args: &[String]) -> Result<(), String> {
-    let [
-        out,
-        name,
-        version,
-        commit,
-        expect,
-        control_log,
-        control_exit,
-        negative_log,
-        negative_exit,
-        saw,
-        subject_log,
-    ] = args
+    let [out, name, version, commit, expect, control_log, control_exit, negative_log, negative_exit, saw, subject_log] =
+        args
     else {
         return Err(String::from(
             "usage: conformance_report pytest <out dir> <name> <version> <commit> <expected cases> <control log> <control exit> <negative log> <negative exit> <saw 404 peer> <subject log>",

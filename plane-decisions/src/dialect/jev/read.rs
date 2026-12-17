@@ -2,7 +2,7 @@
 //! request asks beyond the plane's read of it ([`REQUEST`]).
 
 use crate::doc;
-use crate::ir::classify::{Answer, EXACT_SUM, NULL, Request, Result};
+use crate::ir::classify::{Answer, Request, Result, EXACT_SUM, NULL};
 use crate::ir::request::Rules;
 
 /// The members that close the normalized answer of a System One member.

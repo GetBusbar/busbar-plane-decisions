@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use busbar_plugin_sdk::host::HostExt;
 use busbar_plugin_sdk::plane;
 use busbar_plugin_sdk::typed::plane::{Res, Sink};
-use busbar_plugin_sdk::typed::{Ctx, Fail, failed};
+use busbar_plugin_sdk::typed::{failed, Ctx, Fail};
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 

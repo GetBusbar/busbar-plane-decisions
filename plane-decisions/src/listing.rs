@@ -12,8 +12,8 @@
 
 use std::collections::BTreeMap;
 
-use busbar_plugin_sdk::typed::Full;
 use busbar_plugin_sdk::typed::plane::Sink;
+use busbar_plugin_sdk::typed::Full;
 
 use crate::doc;
 

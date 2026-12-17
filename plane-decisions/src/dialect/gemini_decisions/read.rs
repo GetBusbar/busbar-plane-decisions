@@ -4,8 +4,8 @@
 use crate::doc;
 use crate::ir::classify;
 use crate::ir::decision::{
-    self, Answer, Kind, Probabilities, Question, Request, Result, Usage, Verdict, fields, id,
-    id_text, member, string, token,
+    self, fields, id, id_text, member, string, token, Answer, Kind, Probabilities, Question,
+    Request, Result, Usage, Verdict,
 };
 
 /// The far end's `reply` to `request`, judged as a whole (its bounds, its error member, its

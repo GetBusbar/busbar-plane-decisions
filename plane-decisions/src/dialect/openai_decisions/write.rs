@@ -2,7 +2,7 @@
 //! contract requests for a member.
 
 use crate::doc;
-use crate::ir::classify::{INSTRUCTIONS, Request as ClassifyRequest};
+use crate::ir::classify::{Request as ClassifyRequest, INSTRUCTIONS};
 use crate::ir::decision::{self, Answer, Options, Output, Probabilities, Request, Result, Verdict};
 
 /// `answer`, the far end's answer to `request`, rendered for the caller in `bytes`.

@@ -12,16 +12,16 @@ use std::sync::Mutex;
 use busbar_plugin_sdk::host::level;
 use busbar_plugin_sdk::plane;
 use busbar_plugin_sdk::typed::plane::{
-    Answer as Rec, Answers, Body, Items, LU_TRUNCATED, LU_UNREADABLE, MICROS, Out, Piece, Plane,
-    Req, Res, Sink, Staged, Target,
+    Answer as Rec, Answers, Body, Items, Out, Piece, Plane, Req, Res, Sink, Staged, Target,
+    LU_TRUNCATED, LU_UNREADABLE, MICROS,
 };
-use busbar_plugin_sdk::typed::{Ctx, Describe, Endpoints, Fail, Plugin, fact, failed, refused};
+use busbar_plugin_sdk::typed::{fact, failed, refused, Ctx, Describe, Endpoints, Fail, Plugin};
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::cold::{self, respond_local};
 use crate::dialect::HEAD_READ;
 use crate::doc;
-use crate::driven::{self, FarEndReading, RelayedFields, Source, UnreadableUsage, tail};
+use crate::driven::{self, tail, FarEndReading, RelayedFields, Source, UnreadableUsage};
 use crate::ir::answer::Answer;
 use crate::ir::request::{self, At, ModelRead};
 use crate::ir::{classify, decision};

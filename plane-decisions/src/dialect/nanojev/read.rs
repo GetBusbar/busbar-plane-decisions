@@ -2,7 +2,7 @@
 //! request asks beyond the plane's read of it ([`REQUEST`]).
 
 use crate::doc;
-use crate::ir::classify::{Answer, NANOJEV_SUM, NULL, Request, Result, only_element};
+use crate::ir::classify::{only_element, Answer, Request, Result, NANOJEV_SUM, NULL};
 use crate::ir::request::Rules;
 
 /// The members that close the normalized answer of a NanoJev member.
