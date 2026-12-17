@@ -436,7 +436,8 @@ fn malformed_provider_answers_do_not_become_success() {
 
 #[test]
 fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
-    for count in [0, 31, 9_007_199_254_740_993, u64::MAX] {
+    // Exact integer token counts up to the ledger column bound (i64::MAX micro-units) are read.
+    for count in [0, 31, 9_223_372_036_853, 9_223_372_036_854] {
         let body = format!(
             r#"{{"usage":{{"total_input_tokens":{count},"total_output_tokens":0,"total_tokens":{count}}}}}"#
         );
@@ -452,6 +453,17 @@ fn native_usage_is_exact_integer_tokens_with_no_decision_or_request_floor() {
             assert_eq!(units[1].unwrap().source, Source::Reported);
             assert_eq!(units[2].unwrap().amount, 0);
         }
+    }
+    for over in [9_223_372_036_855_u64, u64::MAX] {
+        let body = format!(
+            r#"{{"usage":{{"total_input_tokens":{over},"total_output_tokens":0,"total_tokens":{over}}}}}"#
+        );
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
+        reading.piece(body.as_bytes());
+        assert_eq!(
+            reading.counts(Some(200)).unwrap_err(),
+            crate::reading::UnreadableUsage("/usage/total_tokens")
+        );
     }
     for value in ["null", "1.0", "1e3", "-1", "18446744073709551616", "\"3\""] {
         assert_eq!(decision::token(value.as_bytes()), None, "{value}");
