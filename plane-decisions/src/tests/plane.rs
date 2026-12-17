@@ -4,8 +4,8 @@
 //! The plane module's unit tests: the far end's head, failure classes, projections, routes and refusals.
 
 use super::*;
-use busbar_plugin_sdk::plane::{tag, RefusalRec};
-use busbar_plugin_sdk::records::{tag as rtag, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::plane::{RefusalRec, tag};
+use busbar_plugin_sdk::records::{Reply, U32Rec, Writer, tag as rtag};
 
 /// THE PLANE DECLARES ONE LEDGER SUM (D_LEDGER_SUM): `tokens` over exactly its token classes
 /// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
@@ -216,9 +216,10 @@ fn unread_of(dialect: u32, body: &[u8], cut: bool) -> (Vec<Vec<u8>>, bool) {
 fn a_native_count_past_the_ledger_column_is_unread() {
     use crate::dialect::DIALECT_OPENAI;
     let past = br#"{"usage":{"input_tokens":10000000000000,"output_tokens":0}}"#;
+    // Refused by pointer, so `finish` writes its `usage.count_refused` audit row too.
     assert_eq!(
-        unread_of(DIALECT_OPENAI, past, false).0,
-        vec![vec![LU_UNREADABLE]]
+        unread_of(DIALECT_OPENAI, past, false),
+        (vec![vec![LU_UNREADABLE]], true)
     );
     let within = br#"{"usage":{"input_tokens":9000000000000,"output_tokens":0}}"#;
     assert_eq!(
@@ -299,4 +300,102 @@ fn a_usage_read_failure_still_states_unread() {
         true,
     );
     assert_eq!(unread, vec![vec![LU_TRUNCATED]]);
+}
+
+/// A present but unreadable count is refused (`usage.count_refused` is written); an absent one is
+/// not. Each refused measurement is named on its own, so each keeps its own audit row.
+#[test]
+fn refused_and_absent_counts_are_told_apart_and_each_refusal_is_named() {
+    use crate::codec::{PTR_USAGE_INPUT_TOKENS, PTR_USAGE_UNITS};
+    use crate::dialect::{DIALECT_JEV, DIALECT_NANOJEV};
+    let read = |dialect: u32, body: &[u8]| {
+        let mut reading = FarEndReading::for_dialect(dialect);
+        reading.piece(body);
+        reading
+    };
+    let bad_units = read(
+        DIALECT_JEV,
+        br#"{"usage":{"units":"bad","input_tokens":1,"output_tokens":1}}"#,
+    );
+    assert!(bad_units.refused_count());
+    assert!(!read(DIALECT_NANOJEV, br#"{"execution":{}}"#).refused_count());
+    let both = read(
+        DIALECT_JEV,
+        br#"{"usage":{"units":"bad","input_tokens":-1,"output_tokens":1}}"#,
+    );
+    assert_eq!(
+        both.counts(Some(200)),
+        Err(UnreadableUsage(PTR_USAGE_UNITS))
+    );
+    assert_eq!(
+        both.refused_pointers(false),
+        [Some(PTR_USAGE_UNITS), Some(PTR_USAGE_INPUT_TOKENS), None]
+    );
+}
+
+/// A translated far-end error is held to the rendered reply's limit: a compact error whose
+/// message fills the limit grows past it in the route's envelope and becomes the bounded 502.
+#[test]
+fn a_translated_error_is_bounded_like_a_translated_success() {
+    use crate::dialect::DIALECT_OPENAI;
+    let mut encoded = Vec::new();
+    let small = br#"{"error":{"message":"blocked","code":"safety"}}"#;
+    assert_eq!(
+        translated_error(DIALECT_OPENAI, 400, small, &mut encoded),
+        Ok(())
+    );
+    assert!(!encoded.is_empty());
+    let mut large = br#"{"error":{"message":""#.to_vec();
+    large.resize(decision::REPLY_LIMIT - br#""}}"#.len(), b'x');
+    large.extend_from_slice(br#""}}"#);
+    assert_eq!(large.len(), decision::REPLY_LIMIT);
+    assert_eq!(
+        translated_error(DIALECT_OPENAI, 400, &large, &mut encoded),
+        Err(decision::OUTPUT_TOO_LARGE)
+    );
+    assert!(encoded.is_empty());
+}
+
+/// The far end's wait is relayed only up to 128 bytes; a longer one is never relayed.
+#[test]
+fn a_retry_after_is_relayed_only_within_128_bytes() {
+    for (len, relayed) in [(128, true), (129, false)] {
+        let wait = vec![b'7'; len];
+        let mut head = Reply::new();
+        head.put_pod(rtag::H_STATUS, &U32Rec { value: 429, _r: 0 })
+            .unwrap();
+        head.put_pair(rtag::PAIR, "retry-after", &wait).unwrap();
+        let read = Head::of(head.as_bytes()).unwrap();
+        assert_eq!(read.retry_after.is_some(), relayed, "{len} bytes");
+    }
+}
+
+/// A buffered reply (a classifier's, or a rendered decision's) overflows one byte past its limit,
+/// however it is split, and keeps nothing once it has.
+#[test]
+fn a_buffered_reply_overflows_one_byte_past_its_limit() {
+    let request = || {
+        classify::Request::parse(br#"{"version":1,"model":"m","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":"a","description":"x"},{"label":"b","description":"y"}]}"#).unwrap()
+    };
+    for (classifier, limit) in [(true, classify::MAX_BYTES), (false, decision::REPLY_LIMIT)] {
+        for extra in [0, 1] {
+            let mut session = Session {
+                status: Some(200),
+                classification: classifier.then(request),
+                far_answer: Answer {
+                    rendered: !classifier,
+                    ..Answer::RELAYED
+                },
+                ..Session::default()
+            };
+            let total = limit + extra;
+            let mut out = Staged::new();
+            for piece in [total / 2, total - total / 2] {
+                Decisions::far_end_body(&mut session, &vec![b' '; piece], &mut out).unwrap();
+            }
+            assert_eq!(session.overflow, extra == 1, "{limit} + {extra}");
+            assert_eq!(session.classified.len(), if extra == 1 { 0 } else { limit });
+            assert!(out.is_empty());
+        }
+    }
 }

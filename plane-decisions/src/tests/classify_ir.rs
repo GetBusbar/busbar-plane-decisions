@@ -1,7 +1,7 @@
 //! The classify contract read and written through each dialect of the registry: the requests a
 //! member is sent and the normalized answer its reply becomes.
 use super::*;
-use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value, json};
 fn request() -> Request {
     Request::parse(br#"{"version":1,"model":"classifier","messages":[{"role":"user","text":"hello"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#).unwrap()
 }
@@ -68,12 +68,14 @@ fn classification_preserves_absent_confidence_and_validates_probabilities() {
     ] {
         let mut body = body;
         body["type"] = json!("choice");
-        assert!(normalized(
-            &r,
-            &busbar_plugin_sdk::json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
-            0
-        )
-        .is_err());
+        assert!(
+            normalized(
+                &r,
+                &busbar_plugin_sdk::json::to_vec(&json!({"answers":{"complexity":body}})).unwrap(),
+                0
+            )
+            .is_err()
+        );
     }
 }
 
@@ -160,6 +162,40 @@ fn classification_compares_written_probabilities_exactly() {
     assert_eq!(
         normalized(&r, above_one.as_bytes(), crate::dialect::DIALECT_JEV),
         Err("invalid probabilities")
+    );
+}
+
+/// Each dialect's sum tolerance is its provider's own: NanoJev's server accepts 1e-5 (its float32
+/// softmax), Gemini's guide rounds for display, and Jev stays exact within 1e-6.
+#[test]
+fn classification_sum_tolerance_follows_each_provider_contract() {
+    use crate::dialect::{DIALECT_GEMINI, DIALECT_JEV, DIALECT_NANOJEV};
+
+    let r = request();
+    let nanojev = |hard: &str| {
+        format!(
+            r#"{{"states":[{{"id":"complexity","answers":{{"complexity":{{"type":"choice","choice":"hard","probabilities":{{"easy":0.4,"hard":{hard}}}}}}}}}]}}"#
+        )
+    };
+    assert!(normalized(&r, nanojev("0.600005").as_bytes(), DIALECT_NANOJEV).is_ok());
+    assert_eq!(
+        normalized(&r, nanojev("0.600011").as_bytes(), DIALECT_NANOJEV),
+        Err("unnormalized probabilities")
+    );
+    let jev = br#"{"answers":{"complexity":{"type":"choice","choice":"hard","probabilities":{"easy":0.4,"hard":0.600005}}}}"#;
+    assert_eq!(
+        normalized(&r, jev, DIALECT_JEV),
+        Err("unnormalized probabilities")
+    );
+    let gemini = |hard: &str| {
+        format!(
+            r#"{{"answers":{{"q000":{{"type":"choice","choice":"c001","confidence":0.6,"probabilities":{{"c000":0.4,"c001":{hard}}}}}}}}}"#
+        )
+    };
+    assert!(normalized(&r, gemini("0.595").as_bytes(), DIALECT_GEMINI).is_ok());
+    assert_eq!(
+        normalized(&r, gemini("0.5").as_bytes(), DIALECT_GEMINI),
+        Err("unnormalized probabilities")
     );
 }
 
@@ -456,9 +492,11 @@ fn gemini_classify_writer_refuses_assistant_turns_and_foreign_models() {
     );
     // An upstream of the right model is written, whatever the caller named.
     let out = write(&request(), Some("gemini-decision-1")).unwrap();
-    assert!(String::from_utf8(out)
-        .unwrap()
-        .starts_with(r#"{"model":"gemini-decision-1","#));
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .starts_with(r#"{"model":"gemini-decision-1","#)
+    );
     assert!(write(&on_gemini(&user("q")), None).is_ok());
 }
 
@@ -467,10 +505,41 @@ fn openai_classify_writer_writes_the_upstream_model_else_the_callers() {
     use crate::dialect::DIALECT_OPENAI;
     let r = request();
     let upstream = provider_body(&r, DIALECT_OPENAI, Some("gpt-up"));
-    assert!(String::from_utf8(upstream)
-        .unwrap()
-        .contains(r#""model":"gpt-up""#));
+    assert!(
+        String::from_utf8(upstream)
+            .unwrap()
+            .contains(r#""model":"gpt-up""#)
+    );
     let own = String::from_utf8(provider_body(&r, DIALECT_OPENAI, None)).unwrap();
     assert!(own.contains(r#""model":"classifier""#));
     assert!(!own.contains("gpt-up"));
+}
+
+/// NanoJev's server refuses a criteria key blank once stripped, so a whitespace-only tier label is
+/// declined before dispatch to it; other dialects still carry it.
+#[test]
+fn nanojev_declines_a_whitespace_only_tier_label_before_dispatch() {
+    use crate::dialect::{DIALECT_JEV, DIALECT_NANOJEV, classify_request};
+    let r = Request::parse(br#"{"version":1,"model":"m","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":" \t","description":"blank"},{"label":"hard","description":"complex"}]}"#).unwrap();
+    let mut out = Vec::new();
+    assert!(classify_request(DIALECT_NANOJEV, &r, None, &mut out).is_err());
+    out.clear();
+    assert!(classify_request(DIALECT_JEV, &r, None, &mut out).is_ok());
+}
+
+/// A tier label is bounded in UTF-8 bytes, not characters: 64 `é` (128 bytes) fit, 65 (130 bytes,
+/// 65 characters, within the schema's character `maxLength`) do not.
+#[test]
+fn a_tier_label_is_bounded_in_utf8_bytes() {
+    let parse = |label: &str| {
+        let body = format!(
+            r#"{{"version":1,"model":"m","messages":[{{"role":"user","text":"hi"}}],"tiers":[{{"label":"{label}","description":"x"}},{{"label":"b","description":"y"}}]}}"#
+        );
+        Request::parse(body.as_bytes()).map(|_| ())
+    };
+    assert_eq!(parse(&"é".repeat(64)), Ok(()));
+    assert_eq!(
+        parse(&"é".repeat(65)),
+        Err("invalid classification version, tiers, or text window")
+    );
 }

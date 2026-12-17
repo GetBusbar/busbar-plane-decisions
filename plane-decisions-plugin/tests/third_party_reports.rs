@@ -13,7 +13,7 @@
 #[path = "../examples/conformance_report/report.rs"]
 mod report;
 
-use busbar_plugin_sdk::json::{JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
 use report::{Controls, Counts, Leg, Suite};
 
 const PIN: &str = "9f861a856ba4a2ae5e792178f649d356c783bc29";
@@ -349,7 +349,7 @@ fn jev_report_carries_the_kits_verdict_verbatim_and_our_stricter_rule_as_ours() 
         failed: 2,
         skipped: 0,
     };
-    assert!(!report::ours_all_owed_pass(counts));
+    assert!(!report::ours_all_owed_pass(counts, true));
     let verdict = report::jev_verdict(JEV_VERDICT).expect("verdict");
     let suite = Suite {
         name: &verdict.name,
@@ -360,7 +360,7 @@ fn jev_report_carries_the_kits_verdict_verbatim_and_our_stricter_rule_as_ours() 
         &suite,
         counts,
         verdict.controls,
-        &report::jev_extra(&kit, counts),
+        &report::jev_extra(&kit, counts, true),
     );
     let v = verdict_value(&text);
     assert_eq!(v["origin"].as_str(), Some("third-party"));
@@ -391,22 +391,30 @@ fn the_product_verdict_translates_as_the_registered_suites_judge_reads_it() {
     let not_run = format!(r#"{{{V2},"status":"not-run","reason":"suite disabled"}}"#);
     assert_eq!(t(&not_run, 0), Ok(("not-run", "suite disabled".into())));
     let blank = format!(r#"{{{V2},"status":"not-run","reason":" "}}"#);
-    assert!(t(&blank, 1)
-        .unwrap_err()
-        .contains("expected a reason for not-run"));
+    assert!(
+        t(&blank, 1)
+            .unwrap_err()
+            .contains("expected a reason for not-run")
+    );
     let unknown = format!(r#"{{{V2},"status":"unknown","reason":""}}"#);
     assert!(t(&unknown, 0).unwrap_err().contains("expected status"));
-    assert!(t(&pass.replace("decisions-jev", "wrong-suite"), 0)
-        .unwrap_err()
-        .contains("expected suite decisions-jev"));
-    assert!(t(&pass.replace("verdict/2", "verdict/1"), 0)
-        .unwrap_err()
-        .contains("expected busbar.conformance.verdict/2"));
+    assert!(
+        t(&pass.replace("decisions-jev", "wrong-suite"), 0)
+            .unwrap_err()
+            .contains("expected suite decisions-jev")
+    );
+    assert!(
+        t(&pass.replace("verdict/2", "verdict/1"), 0)
+            .unwrap_err()
+            .contains("expected busbar.conformance.verdict/2")
+    );
     assert!(t("{", 0).is_err());
     let big = format!("{pass}{}", " ".repeat(report::MAX_VERDICT_BYTES));
-    assert!(t(&big, 0)
-        .unwrap_err()
-        .contains("exceeds the 1048576-byte limit"));
+    assert!(
+        t(&big, 0)
+            .unwrap_err()
+            .contains("exceeds the 1048576-byte limit")
+    );
 }
 
 /// The product tool (busbar-conformance) now writes `busbar.conformance.verdict/3` for decisions-jev (conformance-linux
@@ -429,4 +437,53 @@ fn the_registered_verdict_is_armed_unless_not_run() {
     assert_eq!(v["armed"].as_bool(), Some(true));
     let v = verdict_value(&report::registered_verdict("not-run", "why"));
     assert_eq!(v["armed"].as_bool(), Some(false));
+}
+
+/// Our assertion holds only over the whole frozen inventory: an empty or partial results list, or a
+/// requirement the roster does not name, never asserts that every owed requirement passes.
+#[test]
+fn every_owed_requirement_passes_only_over_the_whole_roster() {
+    let roster: Value = busbar_plugin_sdk::json::parse_str(report::ROSTER).expect("roster");
+    let ids: Vec<&str> = roster["requirements"]
+        .as_object()
+        .expect("requirements")
+        .iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 48, "the README's frozen inventory");
+    let results = |ids: &[&str]| {
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| format!(r#"{{"id":"{id}","status":"pass"}}"#))
+            .collect();
+        format!(r#"{{"results":[{}]}}"#, rows.join(","))
+    };
+    let whole = results(&ids);
+    assert_eq!(report::jev_inventory(&whole, &[], report::ROSTER), Ok(()));
+    assert!(report::jev_inventory(&results(&[]), &[], report::ROSTER).is_err());
+    assert!(report::jev_inventory(&results(&ids[1..]), &[], report::ROSTER).is_err());
+    let excluded = [String::from(ids[0])];
+    assert_eq!(
+        report::jev_inventory(&results(&ids[1..]), &excluded, report::ROSTER),
+        Ok(())
+    );
+    let mut unknown = ids.clone();
+    unknown.push("not.a.requirement");
+    assert!(report::jev_inventory(&results(&unknown), &[], report::ROSTER).is_err());
+
+    let empty = Counts {
+        passed: 0,
+        total: 0,
+        failed: 0,
+        skipped: 0,
+    };
+    assert!(!report::ours_all_owed_pass(empty, true));
+    let all = Counts {
+        passed: 48,
+        total: 48,
+        failed: 0,
+        skipped: 0,
+    };
+    assert!(report::ours_all_owed_pass(all, true));
+    assert!(!report::ours_all_owed_pass(all, false));
 }

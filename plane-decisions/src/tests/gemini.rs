@@ -1,4 +1,4 @@
-use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value, json};
 
 use super::{
     gemini_decisions::{read, write},
@@ -134,6 +134,51 @@ fn score_labels_and_fractional_score_are_restored_without_confidence_inference()
             Err(expected)
         );
     }
+}
+
+/// Google's answers sum to one, pick the most likely option and score the weighted level; its
+/// guide's display-rounded examples (sums 0.999 and 1.01) still pass.
+#[test]
+fn choice_and_score_answers_must_be_coherent_distributions() {
+    let choice = br#"{"model":"m","input":"x","questions":[{"type":"choice","instructions":"Pick","choices":[{"value":"a"},{"value":"b"},{"value":"c"},{"value":"d"}]}]}"#;
+    let answer = |pick: &str, p: [&str; 4]| {
+        format!(
+            r#"{{"answers":{{"q000":{{"type":"choice","choice":"{pick}","confidence":0.5,"probabilities":{{"c000":{},"c001":{},"c002":{},"c003":{}}}}}}}}}"#,
+            p[0], p[1], p[2], p[3]
+        )
+    };
+    for (pick, p, expected) in [
+        ("c000", ["0.99", "0.004", "0.003", "0.002"], Ok(())),
+        ("c000", ["0.25", "0.25", "0.25", "0.25"], Ok(())),
+        (
+            "c000",
+            ["0.001", "0.001", "0.001", "0.001"],
+            Err("unnormalized provider probabilities"),
+        ),
+        (
+            "c001",
+            ["0.7", "0.1", "0.1", "0.1"],
+            Err("provider choice contradicts probabilities"),
+        ),
+    ] {
+        assert_eq!(
+            normalized(choice, answer(pick, p).as_bytes()).map(|_| ()),
+            expected,
+            "{pick} {p:?}"
+        );
+    }
+
+    let score = br#"{"model":"m","input":"x","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"a"},{"label":"b"},{"label":"c"}]}]}"#;
+    let answer = |level: &str| {
+        format!(
+            r#"{{"answers":{{"q000":{{"type":"score","score":{level},"confidence":0.83,"legend":{{"0":"a","1":"b","2":"c"}},"probabilities":{{"0":0.03,"1":0.83,"2":0.15}}}}}}}}"#
+        )
+    };
+    assert!(normalized(score, answer("1.12").as_bytes()).is_ok());
+    assert_eq!(
+        normalized(score, answer("0.2").as_bytes()).map(|_| ()),
+        Err("score contradicts probabilities")
+    );
 }
 
 #[test]
@@ -633,7 +678,7 @@ fn an_unnamed_questions_answer_states_a_null_name() {
 /// values that share a prefix are judged in about n log n comparisons of that prefix, not n².
 #[test]
 fn distinct_choice_values_are_judged_without_comparing_every_pair() {
-    use crate::counts::{get, UNESCAPED_STEPS};
+    use crate::counts::{UNESCAPED_STEPS, get};
     let prefix = "x".repeat(1000);
     let choices: Vec<String> = (0..255)
         .map(|at| format!(r#"{{"value":"{prefix}{at:03}"}}"#))
@@ -654,7 +699,7 @@ fn distinct_choice_values_are_judged_without_comparing_every_pair() {
 /// object per question or per option.
 #[test]
 fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
-    use crate::counts::{get, WALKED_BYTES};
+    use crate::counts::{WALKED_BYTES, get};
     let walked = |body: &str, answer: &str| {
         let before = get(&WALKED_BYTES);
         normalized(body.as_bytes(), answer.as_bytes()).unwrap();
@@ -691,9 +736,10 @@ fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
         r#"{{"model":"m","input":"x","questions":[{{"type":"choice","instructions":"Pick","choices":[{}]}}]}}"#,
         choices.join(",")
     );
+    // One certain option: the distribution sums to one and the choice is its most likely.
     let digits = "0".repeat(200);
     let probabilities: Vec<String> = (0..255)
-        .map(|at| format!(r#""c{at:03}":0.{digits}1"#))
+        .map(|at| format!(r#""c{at:03}":{}.{digits}"#, u8::from(at == 0)))
         .collect();
     let answer = format!(
         r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":0.5,"probabilities":{{{}}}}}}}}}"#,

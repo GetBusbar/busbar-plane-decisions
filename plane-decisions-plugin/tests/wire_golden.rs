@@ -14,7 +14,7 @@ use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::plane::{
     P_BODY, P_END, P_ERROR, P_EXHAUSTED, P_HEAD, RENDER_CATALOG, RENDER_REFUSAL,
 };
-use golden::{catalog, core, head, refusal, up, Open, Render, Req, Script, Step, Tgt};
+use golden::{Open, Render, Req, Script, Step, Tgt, catalog, core, head, refusal, up};
 
 const SETTINGS: &[u8] =
     br#"{"models":{"jev":{"provider":"typesafe","upstream_model":"jev-1.13.0"}},"hooks":[]}"#;
@@ -181,7 +181,8 @@ fn the_wire_is_the_recorded_golden() {
                 Step::End,
             ],
         },
-        // A hook's rewrite of the messages, then the attempt.
+        // A hook's rewrite that names no request document (refused: the original request goes
+        // on), then the attempt. `an_applied_rewrite_reaches_the_attempt` asserts an applied one.
         Script {
             label: "rewrite",
             open: Open::Request(req(3, "/busbar/decisions/v1/classify", CLASSIFY)),
@@ -348,4 +349,30 @@ fn a_translated_success_carries_no_retry_after() {
     assert!(success.contains(&hex(r#""probability":0.8"#)), "{wire}");
     assert!(!success.contains(&hex("retry-after")), "{wire}");
     assert!(limited.contains(&hex("retry-after")), "{wire}");
+}
+
+/// A hook's rewrite naming a whole request document in `content` is applied: the attempt carries
+/// the rewritten window, never the caller's. A rewrite naming no document is refused and the
+/// caller's request goes on unchanged.
+#[test]
+fn an_applied_rewrite_reaches_the_attempt() {
+    const APPLIED: &[u8] = br#"{"messages":[{"role":"user","content":{"version":1,"model":"jev","messages":[{"role":"user","text":"rewritten"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}}]}"#;
+    const REFUSED: &[u8] = br#"{"messages":[{"role":"user","text":"rewritten"}]}"#;
+    let script = |label: &'static str, rewrite: &'static [u8]| Script {
+        label,
+        open: Open::Request(req(3, "/busbar/decisions/v1/classify", CLASSIFY)),
+        steps: vec![
+            Step::Rewrite(rewrite),
+            Step::Upstream(member("jev")),
+            Step::End,
+        ],
+    };
+    let scripts = [script("applied", APPLIED), script("refused", REFUSED)];
+    let wire = golden::plane(&busbar_plane_decisions::PLUGIN, SETTINGS, &scripts, &[]);
+    let applied = crossing(&wire, "applied.1.upstream");
+    assert!(applied.contains(&hex("rewritten")), "{wire}");
+    assert!(!applied.contains(&hex("hello")), "{wire}");
+    let refused = crossing(&wire, "refused.1.upstream");
+    assert!(refused.contains(&hex("hello")), "{wire}");
+    assert!(!refused.contains(&hex("rewritten")), "{wire}");
 }

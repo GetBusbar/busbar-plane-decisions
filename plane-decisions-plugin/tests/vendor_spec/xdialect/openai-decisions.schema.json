@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "OpenAI POST /v1/decisions, transcribed",
-  "description": "The members of OpenAI's API reference 'Create a decision' (vendor_spec/openai-create-decision.md, fetched 19 Nov 2026) as a JSON Schema: the request's Body Parameters and the Decision object it Returns. The reference is prose, which the harness's readers do not read, so this file transcribes it; every member rests on a pinned line named in x-rests-on (checked by plane-decisions-plugin/tests/xdialect_table.rs). The error document is OpenAI's API-wide ErrorResponse/Error from openai/openai-openapi openapi.yaml at the commit vendor_spec.rs pins (quoted there as OPENAI_ERROR_SCHEMA); that document is not vendored. A request is held at its top level and its question shapes; input content parts are held to their types.",
+  "description": "The members of OpenAI's API reference 'Create a decision' (vendor_spec/openai-create-decision.md, fetched 19 Nov 2026) as a JSON Schema: the request's Body Parameters and the Decision object it Returns. The reference is prose, which the harness's readers do not read, so this file transcribes it; every member rests on a pinned line named in x-rests-on (checked by plane-decisions-plugin/tests/xdialect_provenance.rs). The error document is OpenAI's API-wide ErrorResponse/Error from openai/openai-openapi openapi.yaml at the commit vendor_spec/openai-openapi-error.yaml names; only that excerpt is vendored. A request is held at its top level and its question shapes; input content parts are held to their types.",
   "x-rests-on": [
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `input: string or array of DecisionInputMessage"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `model: string`"},
@@ -31,7 +31,7 @@
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `probabilities: array of object { label, probability, value }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `Refusal object { name, type }`"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/openai-create-decision.md", "says": "- `usage: object { input_tokens, input_tokens_details, output_tokens, 2 more }`"},
-    {"document": "plane-decisions-plugin/tests/vendor_spec.rs", "says": "const OPENAI_ERROR_SCHEMA: &str = r##\"    Error:"}
+    {"document": "plane-decisions-plugin/tests/vendor_spec/openai-openapi-error.yaml", "says": "    Error:\n      type: object"}
   ],
   "$defs": {
     "DecisionRequest": {
