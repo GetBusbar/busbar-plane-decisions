@@ -126,7 +126,10 @@ listen: "127.0.0.1:$data"
 listen_insecure_transport: { accept: [plaintext], reason: "loopback conformance run" }
 admin_listen: "127.0.0.1:$admin"
 admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback conformance run" }
-${plugins}store: { module: memory }
+${plugins}secrets:
+  file: { module: file }
+  env: { module: env }
+store: { module: memory }
 public_url: "http://127.0.0.1:$data"
 identity-providers:
   admin-tokens: { module: admin-tokens, settings: { sha256: "$asha" } }
@@ -151,8 +154,9 @@ EOF
 }
 
 tp_mint() { # tp_mint <admin port> <json body>: the caller key on stdout
-  curl -s -X POST -H "Authorization: Bearer $TP_ADMIN_TOKEN" -H 'content-type: application/json' -d "$2" \
-    "http://127.0.0.1:$1/api/v1/admin/keys" | sed -n 's/.*"token"[ ]*:[ ]*"\([^"]*\)".*/\1/p'
+  printf 'header = "Authorization: Bearer %s"\n' "$TP_ADMIN_TOKEN" \
+    | curl -s -X POST -K - -H 'content-type: application/json' -d "$2" \
+      "http://127.0.0.1:$1/api/v1/admin/keys" | sed -n 's/.*"token"[ ]*:[ ]*"\([^"]*\)".*/\1/p'
 }
 
 tp_nginx() { # tp_nginx <name> <conf file>: the harness proxy (the pinned image, host network)

@@ -106,8 +106,9 @@ pub struct At {
     pub end: usize,
 }
 
-/// Validate the bounded UTF-8 JSON document and read only its top-level `model` (its last
-/// spelling) and where its value sits in `body`. Decision content has uniform syntax rules,
+/// Validate the bounded UTF-8 JSON document and read only its unique top-level `model`
+/// and where its value sits in `body`. Duplicate top-level `model` members (including escaped
+/// spellings) are refused as [`Unrouted::Unparsable`]. Decision content has uniform syntax rules,
 /// regardless of field names. Numeric values remain opaque. The session keeps the model and
 /// its location so native attempts can call [`splice_parts`] without searching for it again.
 pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
@@ -183,8 +184,8 @@ impl<'b> Skip<'b> {
         Ok(None)
     }
 
-    /// The root object's members, its `{` consumed: the last `model` member's value, and where it
-    /// sits.
+    /// The root object's members, its `{` consumed: the unique `model` member's value, and where
+    /// it sits. A duplicate top-level `model` member is refused.
     fn head_object(&mut self) -> Result<Option<(ModelRead, At)>, ()> {
         let mut model = None;
         match self.next_non_space() {
@@ -204,6 +205,9 @@ impl<'b> Skip<'b> {
             // The root object is one of the containers the depth allows.
             self.skip_one(MAX_PARSE_DEPTH - 1, false)?;
             if is_model {
+                if model.is_some() {
+                    return Err(());
+                }
                 let at = At {
                     start,
                     end: self.at,

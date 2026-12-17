@@ -102,6 +102,27 @@ fn a_model_that_is_no_name_is_refused_and_a_name_is_stated() {
 }
 
 #[test]
+fn duplicate_top_level_model_keys_are_refused() {
+    for body in [
+        br#"{"model":"restricted","model":"basic"}"#.as_slice(),
+        br#"{"model":"restricted","\u006dodel":"basic"}"#.as_slice(),
+        br#"{"model":null,"model":"basic"}"#.as_slice(),
+    ] {
+        assert_eq!(
+            read_model(body),
+            Err(Unrouted::Unparsable),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    // A nested `model` key inside another member is not a duplicate of the top-level routing key.
+    assert_eq!(
+        named_in(&read_model(br#"{"model":"jev","state":{"model":"inner"}}"#)),
+        Ok(Some("jev"))
+    );
+}
+
+#[test]
 fn a_route_names_its_dialect_and_op_class() {
     assert_eq!(route_of(1), Some((dialect::DIALECT_JEV, jev::OP)));
     assert_eq!(

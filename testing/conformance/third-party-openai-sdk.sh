@@ -187,7 +187,10 @@ tp_nginx subject "$nconf"
 tp_wait_http "http://127.0.0.1:$PROXY/" 30 || tp_die "the harness proxy did not come up"
 leg subject "http://127.0.0.1:$PROXY/v1"
 docker logs "tp-engine-decisions-$DATA" > "$CONFORMANCE_OUT/engine.log" 2>&1 || true
-if grep -rqF "$KEY" "$CONFORMANCE_OUT"/*.log 2> /dev/null; then tp_die "the caller key appears in a log"; fi
+if printf '%s\n' "$KEY" | grep -rqF -f - "$CONFORMANCE_OUT"/*.log 2> /dev/null; then
+  rm -f "$CONFORMANCE_OUT"/*.log
+  tp_die "the caller key appears in a log"
+fi
 
 # The gate's report: the subject's counts and both controls, from the SDK's own pytest summary lines.
 tp_report pytest "$CONFORMANCE_OUT" openai/openai-python v3.56.0 de5720ee96e6b8da24a4b6116e92bb24adda70fd 20 \

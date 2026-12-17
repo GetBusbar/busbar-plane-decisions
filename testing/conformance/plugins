@@ -13,3 +13,5 @@ busbar-auth-admin-tokens
 busbar-transport-http
 # busbar-auth-header: the outbound bearer style auth.typesafe-outbound names (BUSBAR-9007, conformance-linux job 340502)
 busbar-auth-header
+# busbar-secret-file: secrets.file in third-party-lib.sh
+busbar-secret-file
