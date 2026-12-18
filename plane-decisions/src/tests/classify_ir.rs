@@ -91,7 +91,7 @@ fn classification_preserves_confidence_when_float_encoding_changes_its_value() {
             r#"{{"answers":{{"complexity":{{"type":"choice","choice":"easy","confidence":{source}}}}}}}"#
         );
         let gemini = format!(
-            r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":{source},"probabilities":{{"c000":0.9,"c001":0.1}}}}}}}}"#
+            r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":{source},"probabilities":{{"c000":1,"c001":0}}}}}}}}"#
         );
         let openai =
             format!(r#"{{"answers":[{{"type":"choice","choice":"easy","confidence":{source}}}]}}"#);
@@ -100,6 +100,13 @@ fn classification_preserves_confidence_when_float_encoding_changes_its_value() {
             (DIALECT_GEMINI, gemini),
             (DIALECT_OPENAI, openai),
         ] {
+            if dialect == DIALECT_GEMINI && source == "1E-400" {
+                assert_eq!(
+                    normalized(&r, answer.as_bytes(), dialect),
+                    Err("confidence contradicts probabilities")
+                );
+                continue;
+            }
             let out = normalized(&r, answer.as_bytes(), dialect).unwrap();
             assert_eq!(
                 doc::member(&out, "confidence"),
@@ -191,6 +198,11 @@ fn classification_sum_tolerance_follows_each_provider_contract() {
         )
     };
     assert!(normalized(&r, gemini("0.595").as_bytes(), DIALECT_GEMINI).is_ok());
+    let tie = gemini("0.5").replace("0.4", "0.5").replace("0.6", "0.5");
+    assert_eq!(
+        normalized(&r, tie.as_bytes(), DIALECT_GEMINI),
+        Err("choice contradicts probabilities")
+    );
     assert_eq!(
         normalized(&r, gemini("0.5").as_bytes(), DIALECT_GEMINI),
         Err("unnormalized probabilities")
@@ -514,11 +526,14 @@ fn openai_classify_writer_writes_the_upstream_model_else_the_callers() {
 #[test]
 fn nanojev_declines_a_whitespace_only_tier_label_before_dispatch() {
     use crate::dialect::{classify_request, DIALECT_JEV, DIALECT_NANOJEV};
-    let r = Request::parse(br#"{"version":1,"model":"m","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":" \t","description":"blank"},{"label":"hard","description":"complex"}]}"#).unwrap();
-    let mut out = Vec::new();
-    assert!(classify_request(DIALECT_NANOJEV, &r, None, &mut out).is_err());
-    out.clear();
-    assert!(classify_request(DIALECT_JEV, &r, None, &mut out).is_ok());
+    for blank in [r" \t", r"\u001c\u001d\u001e\u001f", r"\u2003\u00a0"] {
+        let tiers = tiers_json([blank.to_string(), "hard".to_string()].into_iter());
+        let r = parse_str(&body_with(1, &user("hi"), &tiers)).unwrap();
+        let mut out = Vec::new();
+        assert!(classify_request(DIALECT_NANOJEV, &r, None, &mut out).is_err());
+        assert!(out.is_empty());
+        assert!(classify_request(DIALECT_JEV, &r, None, &mut out).is_ok());
+    }
 }
 
 /// A tier label is bounded in UTF-8 bytes, not characters: 64 `é` (128 bytes) fit, 65 (130 bytes,

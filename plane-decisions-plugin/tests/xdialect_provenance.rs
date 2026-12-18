@@ -87,9 +87,42 @@ fn the_classify_label_bound_is_stated_in_utf8_bytes() {
     .into_iter()
     .try_fold(&schema, |at, key| at.get(key))
     .expect("the classify request states a tier label");
-    assert_eq!(
-        label.get("x-max-utf8-bytes").and_then(|v| v.as_u64()),
-        Some(128)
-    );
+    let bytes = label
+        .get("x-max-utf8-bytes")
+        .and_then(|v| v.as_u64())
+        .expect("UTF-8 byte limit");
+    assert_eq!(bytes, 128);
     assert_eq!(label.get("maxLength").and_then(|v| v.as_u64()), Some(128));
+
+    // Apply the extension to decoded labels in the contract cases. JSON Schema's
+    // character limit alone accepts both of these boundary examples.
+    let fits = |text: &str| text.len() as u64 <= bytes;
+    assert!(fits(&"é".repeat(64)));
+    assert!(!fits(&"é".repeat(65)));
+    let cases = root().join("plane-decisions-plugin/tests/vendor_spec/xdialect/cases");
+    let mut checked = 0;
+    for entry in fs::read_dir(cases).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let case: Value = busbar_plugin_sdk::json::parse(&fs::read(&path).unwrap()).unwrap();
+        let Some(caller) = case["caller"].get("classify") else {
+            continue;
+        };
+        for tier in caller["whole"]["body"]["tiers"]
+            .as_array()
+            .expect("classify tiers")
+            .iter()
+        {
+            let text = tier["label"].as_str().expect("tier label");
+            assert!(
+                fits(text),
+                "{}: label exceeds {bytes} UTF-8 bytes",
+                path.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no classify tier labels checked");
 }

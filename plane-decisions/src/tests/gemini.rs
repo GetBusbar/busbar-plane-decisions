@@ -12,7 +12,7 @@ use crate::{
 };
 
 const PREDICATE: &[u8] = br#"{"model":"public-alias","input":"Evidence","questions":[{"type":"predicate","instructions":"Is it true?"}]}"#;
-const ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.6}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
+const ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.8}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
 
 /// The request as an attempt reads it: the document check the session's body has passed, then
 /// the parse.
@@ -53,8 +53,9 @@ fn predicate_normalization_uses_exact_noul_limits() {
         ("0.00999999999999999999", Err("invalid noul probability")),
         ("0.99000000000000000001", Err("invalid noul probability")),
     ] {
-        let answer =
-            format!(r#"{{"answers":{{"q000":{{"type":"noul","noul":{noul},"confidence":1}}}}}}"#);
+        let answer = format!(
+            r#"{{"answers":{{"q000":{{"type":"noul","noul":{noul},"confidence":0.99}}}}}}"#
+        );
         assert_eq!(
             normalized(PREDICATE, answer.as_bytes()).map(|_| ()),
             expected,
@@ -80,16 +81,16 @@ fn typed_choices_repeated_names_and_order_survive_a_reordered_provider_map() {
         doc::member(criteria, "c001"),
         Some(&br#""{\"value\":\"true\",\"description\":\"literal text\"}""#[..])
     );
-    let answer = br#"{"answers":{"q001":{"type":"noul","noul":0.7,"confidence":0.4},"q000":{"type":"choice","choice":"c000","confidence":0.3,"probabilities":{"c001":0.2,"c000":0.8}}}}"#;
+    let answer = br#"{"answers":{"q001":{"type":"noul","noul":0.7,"confidence":0.7},"q000":{"type":"choice","choice":"c000","confidence":0.8,"probabilities":{"c001":0.2,"c000":0.8}}}}"#;
     let result = normalized(body, answer).unwrap();
-    assert_eq!(result, br#"{"model":"gemini-decision-1","answers":[{"name":"repeat","type":"choice","choice":true,"confidence":0.3,"probabilities":[{"value":true,"probability":0.8},{"value":"true","probability":0.2}]},{"name":"repeat","type":"predicate","probability":0.7}]}"#);
+    assert_eq!(result, br#"{"model":"gemini-decision-1","answers":[{"name":"repeat","type":"choice","choice":true,"confidence":0.8,"probabilities":[{"value":true,"probability":0.8},{"value":"true","probability":0.2}]},{"name":"repeat","type":"predicate","probability":0.7}]}"#);
 }
 
 #[test]
 fn score_labels_and_fractional_score_are_restored_without_confidence_inference() {
     let body = br#"{"model":"alias","input":"Evidence","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"low","description":"small"},{"label":"high"}]}]}"#;
-    let answer = r#"{"answers":{"\u0071000":{"type":"score","score":0.75,"confidence":0.2,"probabilities":{"1":0.75,"\u0030":0.25},"legend":{"0":"native low","\u0031":"native high"}}}}"#;
-    assert_eq!(normalized(body, answer.as_bytes()).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"name":null,"type":"score","score":0.75,"confidence":0.2,"probabilities":[{"value":0,"label":"low","probability":0.25},{"value":1,"label":"high","probability":0.75}]}]}"#);
+    let answer = r#"{"answers":{"\u0071000":{"type":"score","score":0.75,"confidence":0.75,"probabilities":{"1":0.75,"\u0030":0.25},"legend":{"0":"native low","\u0031":"native high"}}}}"#;
+    assert_eq!(normalized(body, answer.as_bytes()).unwrap(), br#"{"model":"gemini-decision-1","answers":[{"name":null,"type":"score","score":0.75,"confidence":0.75,"probabilities":[{"value":0,"label":"low","probability":0.25},{"value":1,"label":"high","probability":0.75}]}]}"#);
     for (from, to, message) in [
         (
             r#""answers":{"#,
@@ -119,7 +120,12 @@ fn score_labels_and_fractional_score_are_restored_without_confidence_inference()
             "score outside rubric",
         ),
         (
+            r#""confidence":0.75"#,
             r#""confidence":0.2"#,
+            "confidence contradicts probabilities",
+        ),
+        (
+            r#""confidence":0.75"#,
             r#""confidence":1.000000000000000001"#,
             "invalid provider probability",
         ),
@@ -143,13 +149,18 @@ fn choice_and_score_answers_must_be_coherent_distributions() {
     let choice = br#"{"model":"m","input":"x","questions":[{"type":"choice","instructions":"Pick","choices":[{"value":"a"},{"value":"b"},{"value":"c"},{"value":"d"}]}]}"#;
     let answer = |pick: &str, p: [&str; 4]| {
         format!(
-            r#"{{"answers":{{"q000":{{"type":"choice","choice":"{pick}","confidence":0.5,"probabilities":{{"c000":{},"c001":{},"c002":{},"c003":{}}}}}}}}}"#,
-            p[0], p[1], p[2], p[3]
+            r#"{{"answers":{{"q000":{{"type":"choice","choice":"{pick}","confidence":{},"probabilities":{{"c000":{},"c001":{},"c002":{},"c003":{}}}}}}}}}"#,
+            p[0], p[0], p[1], p[2], p[3]
         )
     };
     for (pick, p, expected) in [
         ("c000", ["0.99", "0.004", "0.003", "0.002"], Ok(())),
         ("c000", ["0.25", "0.25", "0.25", "0.25"], Ok(())),
+        (
+            "c001",
+            ["0.25", "0.25", "0.25", "0.25"],
+            Err("provider choice contradicts probabilities"),
+        ),
         (
             "c000",
             ["0.001", "0.001", "0.001", "0.001"],
@@ -168,6 +179,13 @@ fn choice_and_score_answers_must_be_coherent_distributions() {
         );
     }
 
+    let wrong = answer("c000", ["0.7", "0.1", "0.1", "0.1"])
+        .replace(r#""confidence":0.7"#, r#""confidence":0.3"#);
+    assert_eq!(
+        normalized(choice, wrong.as_bytes()),
+        Err("confidence contradicts probabilities")
+    );
+
     let score = br#"{"model":"m","input":"x","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"a"},{"label":"b"},{"label":"c"}]}]}"#;
     let answer = |level: &str| {
         format!(
@@ -175,10 +193,34 @@ fn choice_and_score_answers_must_be_coherent_distributions() {
         )
     };
     assert!(normalized(score, answer("1.12").as_bytes()).is_ok());
-    assert_eq!(
-        normalized(score, answer("0.2").as_bytes()).map(|_| ()),
-        Err("score contradicts probabilities")
-    );
+    for level in ["0.2", "1.14"] {
+        assert_eq!(
+            normalized(score, answer(level).as_bytes()).map(|_| ()),
+            Err("score contradicts probabilities")
+        );
+    }
+}
+
+#[test]
+fn rounded_scores_respect_the_available_probability_mass() {
+    let body = br#"{"model":"m","input":"x","questions":[{"type":"score","instructions":"Rate","levels":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"},{"label":"e"},{"label":"f"},{"label":"g"},{"label":"h"},{"label":"i"},{"label":"j"}]}]}"#;
+    // At most 0.005 can move nine levels, plus 0.005 for rounding the score itself.
+    let impossible = Err("score contradicts probabilities");
+    for (zero, nine, score, expected) in [
+        (1, 0, 0.05, Ok(())),
+        (1, 0, 0.06, impossible),
+        (1, 0, 0.20, impossible),
+        (0, 1, 8.95, Ok(())),
+        (0, 1, 8.94, impossible),
+    ] {
+        let answer = json!({"answers": {"q000": {
+            "type": "score", "score": score, "confidence": 1,
+            "legend": {"0":"a","1":"b","2":"c","3":"d","4":"e","5":"f","6":"g","7":"h","8":"i","9":"j"},
+            "probabilities": {"0":zero,"1":0,"2":0,"3":0,"4":0,"5":0,"6":0,"7":0,"8":0,"9":nine}
+        }}});
+        let bytes = busbar_plugin_sdk::json::to_vec(&answer).unwrap();
+        assert_eq!(normalized(body, &bytes).map(|_| ()), expected, "{score}");
+    }
 }
 
 #[test]
@@ -425,10 +467,11 @@ fn malformed_provider_answers_do_not_become_success() {
     for answer in [
         br#"{"answers":{"unknown":{"type":"noul","noul":0.8,"confidence":0.4}}}"#.as_slice(),
         br#"{"answers":{"q000":{"type":"noul","noul":0.8}}}"#,
+        br#"{"answers":{"q000":{"type":"noul","noul":0.2,"confidence":0.2}}}"#,
         br#"{"answers":{"q000":{"type":"noul","noul":1,"confidence":0.4}}}"#,
         br#"{"answers":{"q000":{"type":"choice","noul":0.8,"confidence":0.4}}}"#,
         br#"{"error":{"code":400},"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}}"#,
-        br#"{"answers":{"q000":{"type":"noul","noul":0.8,"noul":0.7,"confidence":0.4}}}"#,
+        br#"{"answers":{"q000":{"type":"noul","noul":0.8,"noul":0.7,"confidence":0.7}}}"#,
     ] {
         assert!(normalized(PREDICATE, answer).is_err());
     }
@@ -529,6 +572,34 @@ fn missing_or_inconsistent_usage_preserves_only_known_siblings() {
 }
 
 #[test]
+fn native_usage_names_each_refusal_on_complete_and_cut_answers() {
+    let total = "/usage/total_tokens";
+    let input = "/usage/total_input_tokens";
+    let output = "/usage/total_output_tokens";
+    for ((i, o, t), first, refused) in [
+        (("17", "2", "19"), output, [Some(total), None, Some(output)]),
+        (
+            ("17", "null", "19"),
+            output,
+            [Some(total), None, Some(output)],
+        ),
+        (("-1", "2", "19"), input, [None, Some(input), Some(output)]),
+        (("-1", "0", "-1"), total, [Some(total), Some(input), None]),
+    ] {
+        let body = format!(
+            r#"{{"usage":{{"total_input_tokens":{i},"total_output_tokens":{o},"total_tokens":{t}}}"#
+        );
+        let mut reading = FarEndReading::for_dialect(dialect::DIALECT_GEMINI);
+        reading.piece(body.as_bytes());
+        assert_eq!(reading.cut_refused(Some(200)), Some(first));
+        assert_eq!(reading.refused_pointers(true), refused);
+        reading.piece(b"}");
+        assert_eq!(reading.counts(Some(200)).unwrap_err().0, first);
+        assert_eq!(reading.refused_pointers(false), refused);
+    }
+}
+
+#[test]
 fn question_and_choice_boundary_ids_do_not_collide() {
     let question = r#"{"type":"predicate","instructions":"x"}"#;
     let body = format!(
@@ -584,7 +655,7 @@ fn media_cardinality_limits_are_enforced_at_the_boundary() {
 
 #[test]
 fn a_supplied_usage_section_is_an_object() {
-    let answers = r#"{"q000":{"type":"noul","noul":0.8,"confidence":0.6}}"#;
+    let answers = r#"{"q000":{"type":"noul","noul":0.8,"confidence":0.8}}"#;
     let without = format!(r#"{{"answers":{answers}}}"#);
     assert!(normalized(PREDICATE, without.as_bytes()).is_ok());
     for invalid in ["null", r#""unknown""#, "[]", "0"] {
@@ -729,7 +800,7 @@ fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
     let pad = "p".repeat(500);
     let answers: Vec<String> = (0..128)
         .map(|at| {
-            format!(r#""q{at:03}":{{"type":"noul","noul":0.8,"confidence":0.6,"pad":"{pad}"}}"#)
+            format!(r#""q{at:03}":{{"type":"noul","noul":0.8,"confidence":0.8,"pad":"{pad}"}}"#)
         })
         .collect();
     let answer = format!(r#"{{"answers":{{{}}}}}"#, answers.join(","));
@@ -754,7 +825,7 @@ fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
         .map(|at| format!(r#""c{at:03}":{}.{digits}"#, u8::from(at == 0)))
         .collect();
     let answer = format!(
-        r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":0.5,"probabilities":{{{}}}}}}}}}"#,
+        r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":1,"probabilities":{{{}}}}}}}}}"#,
         probabilities.join(",")
     );
     let read = walked(&body, &answer);
@@ -762,5 +833,12 @@ fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
         read < 32 * (body.len() + answer.len()),
         "{read} bytes walked for {} bytes",
         body.len() + answer.len()
+    );
+    let empty = answer
+        .replace("1.", "0.")
+        .replace(r#""confidence":1"#, r#""confidence":0"#);
+    assert_eq!(
+        normalized(body.as_bytes(), empty.as_bytes()),
+        Err("unnormalized provider probabilities")
     );
 }

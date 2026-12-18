@@ -115,6 +115,7 @@ down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"gemini-decision-1\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"output_tokens\":0}}
 down	audit	2	usage.count_refused	/usage/total_tokens
+down	audit	2	usage.count_refused	/usage/total_input_tokens
 cell	openai-decisions	openai-decisions	openai-predicate
 up	method	POST
 up	path	/v1/decisions

@@ -106,7 +106,7 @@ fn the_wire_is_the_recorded_golden() {
         relayed("jev", req(1, "/v1/systemone", JEV), "jev", 200, JEV_ANSWER),
         relayed(
             "nanojev",
-            req(2, "/api/evaluate", JEV),
+            req(2, "/api/evaluate", br#"{"model":"jev","states":[{"id":"s","state":{"model":"nested","amount":1.20},"questions":{"q":{"type":"boolean","instructions":"Check"}}}]}"#),
             "nanojev",
             200,
             JEV_ANSWER,
@@ -266,7 +266,7 @@ fn crossing<'w>(wire: &'w str, label: &str) -> &'w str {
 const PREDICATE: &[u8] = br#"{"model":"public-alias","input":"Evidence","questions":[{"type":"predicate","instructions":"Is it true?"}]}"#;
 
 /// Google's native answer to [`PREDICATE`].
-const GEMINI_ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.6}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
+const GEMINI_ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.8}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
 
 /// The caller's head on a decision call: its document type and its SDK's own fields.
 const CALLER_HEAD: &[(&str, &str)] = &[
