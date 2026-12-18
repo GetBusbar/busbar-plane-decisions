@@ -123,6 +123,40 @@ fn duplicate_top_level_model_keys_are_refused() {
 }
 
 #[test]
+fn a_root_object_naming_model_twice_is_refused_on_every_legacy_route() {
+    // Core routes by one `model` while the relayed bytes keep the other: a far end reading the
+    // first would serve a model core never authorized. Each route refuses it before forwarding.
+    for body in [
+        br#"{"model":"premium-internal","model":"cheap","state":{}}"#.as_slice(),
+        br#"{"model":"cheap","state":{},"model":"cheap"}"#,
+        br#"{"mod\u0065l":"premium-internal","model":"cheap"}"#,
+        br#"{"model":null,"model":"cheap"}"#,
+    ] {
+        assert_eq!(
+            read_model(body),
+            Err(Unrouted::Unparsable),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+        for (ingress, refused) in [(dialect::DIALECT_JEV, 422), (dialect::DIALECT_NANOJEV, 400)] {
+            let facts = dialect::read_facts(ingress, body);
+            let unrouted = facts.named().unwrap_err();
+            assert_eq!(unrouted, Unrouted::Unparsable);
+            assert_eq!(dialect::request(ingress).status(&unrouted), refused);
+        }
+    }
+    // One top-level `model` beside a nested one is still read, and where it sits is kept.
+    let body = br#"{"model":"cheap","state":{"model":"premium-internal"}}"#;
+    assert_eq!(
+        read_model(body),
+        Ok(Some((
+            ModelRead::Text("cheap".to_string()),
+            At { start: 9, end: 16 }
+        )))
+    );
+}
+
+#[test]
 fn a_route_names_its_dialect_and_op_class() {
     assert_eq!(route_of(1), Some((dialect::DIALECT_JEV, jev::OP)));
     assert_eq!(
