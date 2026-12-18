@@ -3,7 +3,8 @@
 
 use crate::ir::classify;
 use crate::ir::decision::{
-    fields, member, string, Kind, OptionText, Options, Question, Request, Result, MISSING,
+    fields, member, string, Kind, OptionText, Options, Question, Request, Result, MAX_LEVELS,
+    MISSING,
 };
 use crate::{doc, spans};
 
@@ -78,7 +79,7 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
     } else if doc::names(Some(kind), "score") {
         fields(raw, &["type", "name", "instructions", "levels"])?;
         let options = array_options(member(raw, "levels")?, true)?;
-        if !(2..=10).contains(&options.len()) {
+        if !(2..=MAX_LEVELS).contains(&options.len()) {
             return Err("score accepts 2 to 10 levels");
         }
         Kind::Score(options)
@@ -94,9 +95,6 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
 
 /// The most options a choice question has.
 const MAX_CHOICES: usize = 255;
-
-/// The most levels a score question has.
-const MAX_LEVELS: usize = 10;
 
 /// The most questions a request has.
 const MAX_QUESTIONS: usize = 128;

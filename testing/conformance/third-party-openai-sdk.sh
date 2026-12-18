@@ -186,37 +186,24 @@ EOF
 tp_nginx subject "$nconf"
 tp_wait_http "http://127.0.0.1:$PROXY/" 30 || tp_die "the harness proxy did not come up"
 leg subject "http://127.0.0.1:$PROXY/v1"
-docker logs "tp-engine-decisions-$DATA" > "$CONFORMANCE_OUT/engine.log" 2>&1 || true
+docker logs "$TP_ENGINE_ID" > "$CONFORMANCE_OUT/engine.log" 2>&1 || true
 if printf '%s\n' "$KEY" | grep -rqF -f - "$CONFORMANCE_OUT"/*.log 2> /dev/null; then
   rm -f "$CONFORMANCE_OUT"/*.log
   tp_die "the caller key appears in a log"
 fi
 
-# The gate's report: the subject's counts and both controls, from the SDK's own pytest summary lines.
-tp_report pytest "$CONFORMANCE_OUT" openai/openai-python v3.56.0 de5720ee96e6b8da24a4b6116e92bb24adda70fd 20 \
+# The Rust report judges both successful sessions and the single red session.
+# Shell totals are diagnostics only. A failed report command can never register a pass.
+if ! assessment=$(tp_report pytest "$CONFORMANCE_OUT" openai/openai-python v3.56.0 de5720ee96e6b8da24a4b6116e92bb24adda70fd 20 \
   "$CONFORMANCE_OUT/control.log" "$control_RC" "$CONFORMANCE_OUT/negative.log" "$negative_RC" "$negative_404" \
-  "$CONFORMANCE_OUT/subject.log"
-
-# Published as run: 20 cases in every session the judge's script printed (Pydantic v2, then Pydantic v1; it stops at its
-# first red session): control all passed, negative all failed, subject passed/failed/total over the same sessions as
-# the control. A red is a NEEDS row for DD-1. The report is the evidence and judges the controls per session (the
-# Rust report's own rule): no report, no pass; and the subject must have run as many sessions as the control.
-report="$CONFORMANCE_OUT/report.json"
-if [ ! -s "$report" ]; then
-  tp_verdict fail true "no report.json written, so no evidence for a verdict; $PATH_MAP_NOTE"
-elif [ "$control_RC" -ne 0 ] || [ "$control_N" -lt 1 ] || [ "$control_P" -ne $((20 * control_N)) ] || [ "$control_T" -ne $((20 * control_N)) ] \
-  || [ "$control_F" -ne 0 ] || [ "$control_S" -ne 0 ] || [ "$control_E" -ne 0 ] \
-  || ! grep -qF '"controls":{"control":"pass",' "$report"; then
-  tp_verdict fail true "control: $control_P of $control_T passed ($control_F failed, $control_S skipped, $control_E errors), judge exit $control_RC, report control per session as judged; $PATH_MAP_NOTE"
-# Pytest exits 1 when tests ran and some failed.
-elif [ "$negative_RC" -ne 1 ] || [ "$negative_N" -lt 1 ] || [ "$negative_F" -ne $((20 * negative_N)) ] || [ "$negative_T" -ne $((20 * negative_N)) ] \
-  || [ "$negative_P" -ne 0 ] || [ "$negative_S" -ne 0 ] || [ "$negative_E" -ne 0 ] || [ "$negative_404" -ne 1 ] \
-  || ! grep -qF '"negative_control":"graded-red",' "$report"; then
-  tp_verdict fail true "negative control: $negative_F of $negative_T failed ($negative_P passed, $negative_S skipped, $negative_E errors), all cases saw the 404 peer=$negative_404, judge exit $negative_RC, report negative control per session as judged; $PATH_MAP_NOTE"
-elif [ "$subject_RC" -ne 0 ] || [ "$subject_P" -ne "$control_T" ] || [ "$subject_T" -ne "$control_T" ] \
-  || [ "$subject_F" -ne 0 ] || [ "$subject_S" -ne 0 ] || [ "$subject_E" -ne 0 ] || [ "$subject_N" -ne "$control_N" ]; then
-  tp_verdict fail true "subject: $subject_P of $subject_T passed in $subject_N of $control_N sessions ($subject_F failed, $subject_S skipped, $subject_E errors), judge exit $subject_RC; $PATH_MAP_NOTE"
-else
-  tp_verdict pass true "subject $subject_P of $subject_T passed; $PATH_MAP_NOTE"
+  "$CONFORMANCE_OUT/subject.log" "$subject_RC") || [ ! -s "$CONFORMANCE_OUT/report.json" ]; then
+  assessment=missing
 fi
+case "$assessment" in
+  pass) tp_verdict pass true "subject $subject_P of $subject_T passed; $PATH_MAP_NOTE" ;;
+  control) tp_verdict fail true "control: $control_P of $control_T passed in $control_N sessions, judge exit $control_RC; $PATH_MAP_NOTE" ;;
+  negative) tp_verdict fail true "negative control: $negative_F of $negative_T failed in $negative_N sessions, all cases saw the 404 peer=$negative_404, judge exit $negative_RC; $PATH_MAP_NOTE" ;;
+  subject) tp_verdict fail true "subject: $subject_P of $subject_T passed in $subject_N sessions, judge exit $subject_RC; $PATH_MAP_NOTE" ;;
+  *) tp_verdict fail true "no valid assessment from conformance_report; $PATH_MAP_NOTE" ;;
+esac
 echo "JUDGE-DONE $TP_SUITE subject=$subject_P/$subject_T control=$control_P/$control_T log=$CONFORMANCE_OUT/subject.log note=$PATH_MAP_NOTE"

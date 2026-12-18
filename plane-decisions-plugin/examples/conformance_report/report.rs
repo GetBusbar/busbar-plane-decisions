@@ -67,7 +67,7 @@ pub fn render_with(suite: &Suite, counts: Counts, controls: Controls, extra: &st
 }
 
 /// A level's counts as the kit states them (`summary.MUST` / `summary.SHOULD`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct KitLevel {
     pub passed: u64,
     pub failed: u64,
@@ -131,18 +131,21 @@ pub fn ours_all_owed_pass(counts: Counts, complete: bool) -> bool {
 /// The frozen requirement inventory the subject owes (`testing/external-compatibility/roster.json`).
 pub const ROSTER: &str = include_str!("../../../testing/external-compatibility/roster.json");
 
-/// Whether the results name exactly the `roster`'s requirements: none unknown, none missing but
-/// those the kit's profile declares not applicable, and never none at all.
-pub fn jev_inventory(text: &str, not_applicable: &[String], roster: &str) -> Result<(), String> {
-    let roster: Value = busbar_plugin_sdk::json::parse_str(roster)
+/// Check the full native inventory against the frozen levels before applying profile
+/// exclusions to our assertion. The native summary includes skips, even conditional ones.
+pub fn jev_inventory(text: &str, not_applicable: &[String], kit: &Kit) -> Result<(), String> {
+    let roster: Value = busbar_plugin_sdk::json::parse_str(ROSTER)
         .map_err(|e| format!("the roster is not JSON: {e}"))?;
-    let owed: BTreeSet<&str> = roster
+    let requirements = roster
         .get("requirements")
-        .and_then(|r| r.as_object())
-        .ok_or("the roster has no requirements")?
-        .iter()
-        .map(|(id, _)| id)
-        .collect();
+        .ok_or("the roster has no requirements")?;
+    if not_applicable.len() > 1
+        || not_applicable
+            .iter()
+            .any(|id| !matches!(id.as_str(), "auth.bearer" | "auth.ignored-when-off"))
+    {
+        return Err(String::from("invalid conditional requirement exclusion"));
+    }
     let results: Value = busbar_plugin_sdk::json::parse_str(text)
         .map_err(|e| format!("the results are not JSON: {e}"))?;
     let rows = results
@@ -150,29 +153,44 @@ pub fn jev_inventory(text: &str, not_applicable: &[String], roster: &str) -> Res
         .and_then(|r| r.as_array())
         .ok_or("the results file has no results list")?;
     let mut seen = BTreeSet::new();
+    let (mut must, mut should) = (KitLevel::default(), KitLevel::default());
     for row in rows.iter() {
         let id = row
             .get("id")
             .and_then(JsonValueTrait::as_str)
             .ok_or("a result has no id")?;
-        if !owed.contains(id) {
-            return Err(format!("requirement {id:?} is not in the roster"));
+        if !seen.insert(id) {
+            return Err(format!("requirement id {id:?} is repeated"));
         }
-        seen.insert(id);
+        let level = match requirements
+            .get(id)
+            .and_then(|r| r.get("level"))
+            .and_then(JsonValueTrait::as_str)
+        {
+            Some("MUST") => &mut must,
+            Some("SHOULD") => &mut should,
+            _ => return Err(format!("requirement {id:?} has no level in the roster")),
+        };
+        match row.get("status").and_then(JsonValueTrait::as_str) {
+            Some("pass") => level.passed += 1,
+            Some("fail") => level.failed += 1,
+            Some("skip") => level.skipped += 1,
+            other => return Err(format!("{id}: unknown status {other:?}")),
+        }
     }
-    if seen.is_empty() {
-        return Err(String::from("the results name no requirement"));
+    for (id, _) in requirements.as_object().ok_or("invalid roster")?.iter() {
+        if !seen.contains(id) && !not_applicable.iter().any(|n| n == id) {
+            return Err(format!("the results omit {id}"));
+        }
     }
-    let missing: Vec<&str> = owed
-        .iter()
-        .copied()
-        .filter(|id| !seen.contains(id) && !not_applicable.iter().any(|n| n == id))
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("the results omit {}", missing.join(", ")))
+    must.tested = must.passed + must.failed;
+    should.tested = should.passed + should.failed;
+    if must != kit.must || should != kit.should {
+        return Err(String::from(
+            "the requirement rows disagree with the native summary",
+        ));
     }
+    Ok(())
 }
 
 /// The jev row's extra fields: its origin, the kit's verdict verbatim as the third-party result, and our
@@ -395,16 +413,18 @@ pub struct Leg<'a> {
     pub exit: i32,
 }
 
-/// The two controls of the SDK row. The control holds when, in every session the judge printed, it passed every one
-/// of `expect` cases against its own mock. The negative control is graded red when, in every session, the judge failed
-/// every case against the 404 peer (exit 1) and every failure carried the peer's marker (`saw_peer`).
+/// A successful SDK run completes both Pydantic sessions. Judge each separately so
+/// 19 and 21 passes cannot substitute for two sessions of 20.
+pub fn pytest_passes(expect: u64, leg: &Leg) -> bool {
+    leg.exit == 0 && pytest_sessions(leg.log) == [(expect, 0, 0, 0, 0); 2]
+}
+
+/// The negative leg stops at the first red session. Its JUnit evidence must attribute
+/// every failure to the 404 peer.
 pub fn pytest_controls(expect: u64, control: &Leg, negative: &Leg, saw_peer: bool) -> Controls {
-    let every = |log: &str, want: (u64, u64, u64, u64, u64)| {
-        let sessions = pytest_sessions(log);
-        !sessions.is_empty() && sessions.iter().all(|s| *s == want)
-    };
-    let control_holds = control.exit == 0 && every(control.log, (expect, 0, 0, 0, 0));
-    let negative_red = negative.exit == 1 && saw_peer && every(negative.log, (0, expect, 0, 0, 0));
+    let control_holds = pytest_passes(expect, control);
+    let negative_red =
+        negative.exit == 1 && saw_peer && pytest_sessions(negative.log) == [(0, expect, 0, 0, 0)];
     Controls {
         control: if control_holds { "pass" } else { "fail" },
         negative_control: if negative_red {

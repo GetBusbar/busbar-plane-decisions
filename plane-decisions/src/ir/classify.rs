@@ -32,7 +32,7 @@ pub(crate) struct Answer<'a> {
 pub(crate) struct Confidence<'a> {
     source: &'a [u8],
     exact: doc::Decimal<'a>,
-    approximate: f64,
+    pub(crate) approximate: f64,
 }
 
 impl<'a> Confidence<'a> {
@@ -383,22 +383,17 @@ pub(crate) const EXACT_SUM: f64 = 1e-6;
 /// A float32 softmax server accepts `abs(fsum - 1) <= 1e-5`.
 pub(crate) const FLOAT32_SOFTMAX_SUM: f64 = 1e-5;
 
-/// Google's answers are display-rounded (its guide's examples sum to 0.999 and 1.01): at most half
-/// a hundredth of drift per option.
-pub(crate) fn rounded_sum(options: usize) -> f64 {
-    options as f64 * 0.005
-}
-
-/// Whether `numbers` holds a probability for each tier, their sum is within `tolerance` of one,
-/// and none exceeds the exact probability of the `chosen` tier.
+/// Check completeness, mass and the exact winner. Return the first maximum and its
+/// probability so dialects with a tie-breaking rule can enforce it.
 pub(crate) fn consistent(
     tiers: &[Tier],
     chosen: usize,
     numbers: Probs<'_>,
     tolerance: f64,
-) -> Result<()> {
+) -> Result<(usize, f64)> {
     let mut sum = 0.0_f64;
     let mut highest = None;
+    let mut first = 0;
     let mut selected = None;
     for (at, tier) in tiers.iter().enumerate() {
         let (p, approximate) = numbers
@@ -408,9 +403,10 @@ pub(crate) fn consistent(
         sum += approximate;
         if highest.is_none_or(|highest| p.cmp(highest).is_gt()) {
             highest = Some(p);
+            first = at;
         }
         if at == chosen {
-            selected = Some(p);
+            selected = Some((p, approximate));
         }
     }
     // Allow for rounding both when parsing each term and when adding it near a total of one.
@@ -418,11 +414,11 @@ pub(crate) fn consistent(
     if !(1.0 - tolerance - rounding..=1.0 + tolerance + rounding).contains(&sum) {
         return Err("unnormalized probabilities");
     }
-    let selected = selected.ok_or("missing selected probability")?;
+    let (selected, probability) = selected.ok_or("missing selected probability")?;
     if highest.is_some_and(|highest| highest.cmp(selected).is_gt()) {
         return Err("choice contradicts probabilities");
     }
-    Ok(())
+    Ok((first, probability))
 }
 
 /// A JSON probability from 0 to 1: exact, and as the nearest `f64`.

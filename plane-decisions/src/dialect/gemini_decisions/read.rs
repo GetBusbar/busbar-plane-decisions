@@ -94,10 +94,15 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                 return Err("provider answer type mismatch");
             }
             let value = member(answer, "noul")?;
-            if !probability(value)?.is_between(b"0.01", b"0.99") {
+            let (exact, p) =
+                classify::checked_probability(value).ok_or("invalid provider probability")?;
+            if !exact.is_between(b"0.01", b"0.99") {
                 return Err("invalid noul probability");
             }
-            probability(member(answer, "confidence")?)?;
+            check_confidence(
+                confidence_value(member(answer, "confidence")?)?,
+                p.max(1.0 - p),
+            )?;
             Ok(Verdict::Predicate { probability: value })
         }
         Kind::Choice(options) | Kind::Score(options) => {
@@ -107,7 +112,7 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                 return Err("provider answer type mismatch");
             }
             let confidence = member(answer, "confidence")?;
-            probability(confidence)?;
+            let reported = confidence_value(confidence)?;
             let probabilities = member(answer, "probabilities")?;
             if doc::member_count(probabilities) != Some(options.len()) {
                 return Err("provider option count mismatch");
@@ -134,7 +139,8 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                     .ok()
                     .and_then(|text| text.parse::<f64>().ok())
                     .ok_or("invalid score")?;
-                distribution(probabilities, options.len(), None, None, Some(level))?;
+                let winner = distribution(probabilities, options.len(), None, None, Some(level))?;
+                check_confidence(reported, winner)?;
                 Ok(Verdict::Score {
                     score: value,
                     confidence,
@@ -155,7 +161,9 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                     }
                 }
                 let (index, value) = picked.ok_or("unknown provider choice")?;
-                distribution(probabilities, options.len(), Some(b'c'), Some(index), None)?;
+                let winner =
+                    distribution(probabilities, options.len(), Some(b'c'), Some(index), None)?;
+                check_confidence(reported, winner)?;
                 Ok(Verdict::Choice {
                     value,
                     confidence,
@@ -176,6 +184,24 @@ fn judged(raw: &[u8]) -> Result<()> {
     probability(raw).map(|_| ())
 }
 
+// The guide shows distributions summing to 0.999 and 1.01. Bound the total drift even
+// for 255 choices, where half a hundredth per option would admit an all-zero answer.
+const SUM_TOLERANCE: f64 = 0.01;
+const HALF_HUNDREDTH: f64 = 0.005;
+
+fn confidence_value(raw: &[u8]) -> Result<f64> {
+    classify::checked_probability(raw)
+        .map(|(_, value)| value)
+        .ok_or("invalid provider probability")
+}
+
+fn check_confidence(reported: f64, winner: f64) -> Result<()> {
+    if (reported - winner).abs() > HALF_HUNDREDTH + f64::EPSILON {
+        return Err("confidence contradicts probabilities");
+    }
+    Ok(())
+}
+
 /// A choice or score answer's `count` probabilities judged as one distribution, in one walk: they
 /// sum to one within Google's display rounding, the `pick`ed option is at least as likely as any
 /// other, and a `score` is their probability-weighted level.
@@ -185,38 +211,62 @@ fn distribution(
     prefix: Option<u8>,
     pick: Option<usize>,
     score: Option<f64>,
-) -> Result<()> {
+) -> Result<f64> {
     let slots = decision::slots(probabilities, |name| id_index(name, prefix))?;
-    let (mut sum, mut expected) = (0.0_f64, 0.0_f64);
-    let (mut highest, mut picked) = (None, None);
+    let mut sum = 0.0_f64;
+    let mut base = 0.0;
+    let mut remaining = 1.0_f64;
+    let mut room = [0.0; decision::MAX_LEVELS];
+    let mut highest = None;
+    let mut winner = (0, 0.0_f64);
     for (at, raw) in slots.iter().take(count).enumerate() {
         let raw = raw.ok_or(decision::MISSING)?;
         let (exact, approximate) =
             classify::checked_probability(raw).ok_or("invalid provider probability")?;
         sum += approximate;
-        expected += at as f64 * approximate;
+        if score.is_some() {
+            // Start each level at its lowest possible probability after display rounding.
+            let low = (approximate - HALF_HUNDREDTH).max(0.0);
+            base += at as f64 * low;
+            remaining -= low;
+            room[at] = (approximate + HALF_HUNDREDTH).min(1.0) - low;
+        }
         if highest.is_none_or(|highest: doc::Decimal<'_>| exact.cmp(highest).is_gt()) {
             highest = Some(exact);
-        }
-        if pick == Some(at) {
-            picked = Some(exact);
+            // The generated IDs sort in index order. Exact ties go to the first ID.
+            winner = (at, approximate);
         }
     }
     let n = count as f64;
-    if (sum - 1.0).abs() > classify::rounded_sum(count) + n * f64::EPSILON {
+    if (sum - 1.0).abs() > SUM_TOLERANCE + n * f64::EPSILON {
         return Err("unnormalized provider probabilities");
     }
-    if let (Some(highest), Some(picked)) = (highest, picked) {
-        if highest.cmp(picked).is_gt() {
-            return Err("provider choice contradicts probabilities");
+    if pick.is_some_and(|at| at != winner.0) {
+        return Err("provider choice contradicts probabilities");
+    }
+    if let Some(score) = score {
+        let rooms = room[..count].iter().copied().enumerate();
+        let remaining = remaining.max(0.0);
+        let min = base + extra_score(remaining, rooms.clone());
+        let max = base + extra_score(remaining, rooms.rev());
+        let slack = HALF_HUNDREDTH + n * n * f64::EPSILON;
+        if score < min - slack || score > max + slack {
+            return Err("score contradicts probabilities");
         }
     }
-    // Each level's rounding moves the expectation by at most its index times half a hundredth.
-    let slack = 0.005 * (n * (n - 1.0) / 2.0 + 1.0) + n * n * f64::EPSILON;
-    if score.is_some_and(|score| (score - expected).abs() > slack) {
-        return Err("score contradicts probabilities");
+    Ok(winner.1)
+}
+
+/// Distribute the remaining probability mass up to each level's upper bound, lowest
+/// levels first for the minimum expectation or highest first for the maximum.
+fn extra_score(mut mass: f64, rooms: impl Iterator<Item = (usize, f64)>) -> f64 {
+    let mut extra = 0.0;
+    for (level, room) in rooms {
+        let added = mass.min(room);
+        extra += level as f64 * added;
+        mass -= added;
     }
-    Ok(())
+    extra
 }
 
 /// The place a member name states, compared decoded: `prefix` and three digits (`q007`, `c012`, as
@@ -278,7 +328,11 @@ pub(crate) fn classification<'a>(
         .filter(|map| doc::member_count(map) == Some(tiers.len()))
         .map(classify::Probs::Placed)
         .ok_or("incomplete probabilities")?;
-    classify::consistent(tiers, chosen, numbers, classify::rounded_sum(tiers.len()))?;
+    let (first, winner) = classify::consistent(tiers, chosen, numbers, SUM_TOLERANCE)?;
+    if first != chosen {
+        return Err("choice contradicts probabilities");
+    }
+    check_confidence(confidence.approximate, winner)?;
     Ok(classify::Answer {
         chosen,
         confidence: Some(confidence),

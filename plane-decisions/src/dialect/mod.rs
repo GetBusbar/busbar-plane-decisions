@@ -113,8 +113,8 @@ const NO_LEGACY_WRITER: &str =
 /// `target` dialect, else the reason the caller's 400 names. The OpenAI Decisions wire (route 4,
 /// tagged `gemini-decisions`) is relayed to an `openai-decisions` member and read into the
 /// decision IR for Gemini's writer ([`write_request`]); a legacy request is relayed, `model`
-/// alone spliced, to a member of its own dialect. Every other pair is refused: the pair table
-/// `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv` states each reason.
+/// removed for NanoJev or spliced for Jev, to a member of its own dialect. Every other pair is
+/// refused. See `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv` for the reasons.
 pub(crate) const fn reaches(ingress: u32, target: u32) -> Result<()> {
     match (ingress, target) {
         (DIALECT_GEMINI | DIALECT_OPENAI, DIALECT_GEMINI | DIALECT_OPENAI)
@@ -174,6 +174,15 @@ pub(crate) fn read_facts(ingress: u32, body: &[u8]) -> crate::ir::decision::Requ
         DIALECT_NANOJEV => nanojev::read::facts(body),
         DIALECT_GEMINI | DIALECT_OPENAI => openai_decisions::read::facts(body),
         _ => crate::ir::decision::RequestFacts::read(body),
+    }
+}
+
+/// A native relay whose top-level model is only a routing hint sends these parts
+/// instead of a model splice. The caller's headers and the response still pass through.
+pub(crate) fn routed_parts(target: u32, body: &[u8]) -> Result<Option<[&[u8]; 3]>> {
+    match target {
+        DIALECT_NANOJEV => nanojev::write::routed(body).map(Some),
+        _ => Ok(None),
     }
 }
 

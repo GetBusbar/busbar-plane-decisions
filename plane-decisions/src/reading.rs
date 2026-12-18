@@ -456,44 +456,37 @@ impl FarEndReading {
     #[must_use]
     pub fn refused_pointers(&self, cut: bool) -> [Option<&'static str>; 3] {
         let members = if cut { self.members } else { self.settled().1 };
-        let usage = self.usage();
-        let first = usize::from(usage.native && !usage.input_only);
         let mut refused = [None; 3];
-        for (at, ((_, pointer), member)) in usage.counted.iter().zip(&members).enumerate() {
-            if at >= first && matches!(member, Member::Unreadable) {
-                refused[at] = Some(*pointer);
-            }
-        }
-        if refused.iter().all(Option::is_none) {
-            refused[0] = self.refused_pointer(&members);
+        for (at, pointer) in self.refusals(&members) {
+            refused[at] = Some(pointer);
         }
         refused
     }
 
     fn refused_pointer(&self, members: &[Member; 3]) -> Option<&'static str> {
+        self.refusals(members).next().map(|(_, pointer)| pointer)
+    }
+
+    // Keep the first diagnostic in its original order: unreadable members, then nonzero
+    // output, then a mismatched total. Each inconsistency is independent of the others.
+    fn refusals<'a>(
+        &self,
+        members: &'a [Member; 3],
+    ) -> impl Iterator<Item = (usize, &'static str)> + 'a {
         let usage = self.usage();
         let first = usize::from(usage.native && !usage.input_only);
-        usage
-            .counted
+        let bad_output = usage.input_only && matches!(members[2], Member::Integer(n) if n != 0);
+        let bad_total = usage.input_only
+            && matches!(members, [Member::Integer(total), Member::Integer(input), _] if total != input);
+        members
             .iter()
-            .zip(members)
+            .take(usage.counted.len())
+            .enumerate()
             .skip(first)
-            .find_map(|((_, pointer), member)| {
-                matches!(member, Member::Unreadable).then_some(*pointer)
-            })
-            .or_else(|| {
-                if usage.input_only {
-                    match members {
-                        [_, _, Member::Integer(output)] if *output != 0 => Some(usage.counted[2].1),
-                        [Member::Integer(total), Member::Integer(input), _] if total != input => {
-                            Some(usage.counted[0].1)
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(at, member)| matches!(member, Member::Unreadable).then_some(at))
+            .chain(bad_output.then_some(2))
+            .chain(bad_total.then_some(0))
+            .map(move |at| (at, usage.counted[at].1))
     }
 
     /// Whether the answer's dialect bills under the native-token rule: no floor ever stands in.

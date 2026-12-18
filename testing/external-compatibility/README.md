@@ -46,7 +46,7 @@ failed SHOULD fails that assertion and the job; it never rewrites the kit's verd
 The conformance judge for the registered suite `jev` reads `busbar.conformance.verdict/1` from
 `$CONFORMANCE_OUT/verdict.json`. The launcher reports `pass` when the product tool
 exits successfully, its verdict reports `pass`, `report.json` is written from a fresh `subject.json`, and OURS holds.
-OURS holds only when the subject's results name every `roster.json` requirement (profile exclusions aside). Product `partial` and `failed`
+OURS holds only when the subject's results name every `roster.json` requirement (profile exclusions aside) and the raw per-level counts agree with the kit summary, including conditional skips. Product `partial` and `failed`
 become `fail` with the product's reason. Product `not-run` remains `not-run` with its
 reason and `armed: false`. Missing or invalid product verdicts produce `fail`.
 Direct reruns validate the host inputs before clearing the previous verdicts under an

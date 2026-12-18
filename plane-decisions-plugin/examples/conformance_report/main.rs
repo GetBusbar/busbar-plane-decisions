@@ -10,7 +10,7 @@
 //!   conformance_report jev-run <out dir> -- <busbar-conformance product suite decisions-jev ...>
 //!       the evidence-directory lock, the product tool, this report and the registered `verdict.json`.
 //!   conformance_report pytest <out dir> <name> <version> <commit> <expected cases>
-//!       <control log> <control exit> <negative log> <negative exit> <saw 404 peer: 0|1> <subject log>
+//!       <control log> <control exit> <negative log> <negative exit> <saw 404 peer: 0|1> <subject log> <subject exit>
 //!
 //! Exit 0 with the report written; exit 1 with the reason on stderr and NO report when the judge's output
 //! cannot be read (the row is then not-run: a count is never guessed).
@@ -44,7 +44,7 @@ fn jev(args: &[String]) -> Result<bool, String> {
     let counts = report::jev_counts(&subject, &verdict.not_applicable)?;
     let kit = report::jev_kit(&subject)?;
     // The assertion is ours only over the frozen roster: a partial or empty inventory never passes.
-    let complete = match report::jev_inventory(&subject, &verdict.not_applicable, report::ROSTER) {
+    let complete = match report::jev_inventory(&subject, &verdict.not_applicable, &kit) {
         Ok(()) => true,
         Err(why) => {
             eprintln!("conformance_report: jev inventory: {why}");
@@ -69,11 +69,11 @@ fn jev(args: &[String]) -> Result<bool, String> {
 }
 
 fn pytest(args: &[String]) -> Result<(), String> {
-    let [out, name, version, commit, expect, control_log, control_exit, negative_log, negative_exit, saw, subject_log] =
+    let [out, name, version, commit, expect, control_log, control_exit, negative_log, negative_exit, saw, subject_log, subject_exit] =
         args
     else {
         return Err(String::from(
-            "usage: conformance_report pytest <out dir> <name> <version> <commit> <expected cases> <control log> <control exit> <negative log> <negative exit> <saw 404 peer> <subject log>",
+            "usage: conformance_report pytest <out dir> <name> <version> <commit> <expected cases> <control log> <control exit> <negative log> <negative exit> <saw 404 peer> <subject log> <subject exit>",
         ));
     };
     let expect: u64 = expect
@@ -82,7 +82,15 @@ fn pytest(args: &[String]) -> Result<(), String> {
     let exit = |s: &String| s.parse::<i32>().map_err(|_| format!("exit status: {s}"));
     let control_text = read(Path::new(control_log))?;
     let negative_text = read(Path::new(negative_log))?;
-    let subject: Counts = report::pytest_counts(&read(Path::new(subject_log))?)?;
+    let subject_text = read(Path::new(subject_log))?;
+    let subject: Counts = report::pytest_counts(&subject_text)?;
+    let passed = report::pytest_passes(
+        expect,
+        &Leg {
+            log: &subject_text,
+            exit: exit(subject_exit)?,
+        },
+    );
     let controls: Controls = report::pytest_controls(
         expect,
         &Leg {
@@ -100,10 +108,22 @@ fn pytest(args: &[String]) -> Result<(), String> {
         version,
         commit,
     };
+    let extra = format!(
+        r#","origin":"ours","ours":[{{"id":"sdk.both-sessions-pass","origin":"ours","passed":{passed},"text":"both SDK sessions pass every expected case"}}]"#
+    );
     write(
         Path::new(out),
-        &report::render_with(&suite, subject, controls, ",\"origin\":\"ours\""),
-    )
+        &report::render_with(&suite, subject, controls, &extra),
+    )?;
+    // The launcher uses this assessment directly, after the evidence is written.
+    let assessment = match (controls.control, controls.negative_control, passed) {
+        ("pass", "graded-red", true) => "pass",
+        ("pass", "graded-red", false) => "subject",
+        ("pass", _, _) => "negative",
+        _ => "control",
+    };
+    println!("{assessment}");
+    Ok(())
 }
 
 /// `jev-run <out dir> -- <product command...>`: owns the evidence directory (an exclusive lock held for the

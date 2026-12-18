@@ -469,6 +469,17 @@ impl Plane for Decisions {
             s.candidate_preparation.record_decline(why);
             return decline(out, why);
         }
+        let routed = if translated.is_none() && s.model_at.is_some() {
+            match crate::dialect::routed_parts(dialect, &s.body) {
+                Ok(parts) => parts,
+                Err(why) => {
+                    s.candidate_preparation.record_decline(why);
+                    return decline(out, why);
+                }
+            }
+        } else {
+            None
+        };
         // A new attempt starts a new far-end answer.
         s.far_dialect = dialect;
         s.far_answer = crate::dialect::answer(dialect);
@@ -502,6 +513,8 @@ impl Plane for Decisions {
         }
         if translated.is_some() {
             out.up_body(&s.encoded)?;
+        } else if let Some(parts) = routed {
+            out.up_body_parts(&parts)?;
         } else if let Some(parts) = request::splice_parts(
             &s.body,
             s.named.as_ref().zip(s.model_at),
