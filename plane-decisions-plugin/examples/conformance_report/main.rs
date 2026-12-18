@@ -10,7 +10,7 @@
 //!   conformance_report jev-run <out dir> -- <busbar-conformance product suite decisions-jev ...>
 //!       the evidence-directory lock, the product tool, this report and the registered `verdict.json`.
 //!   conformance_report pytest <out dir> <name> <version> <commit> <expected cases>
-//!       <control log> <control exit> <negative log> <negative exit> <saw 404 peer: 0|1> <subject log>
+//!       <control log> <control exit> <negative log> <negative exit> <saw 404 peer: 0|1> <subject log> <subject exit>
 //!
 //! Exit 0 with the report written; exit 1 with the reason on stderr and NO report when the judge's output
 //! cannot be read (the row is then not-run: a count is never guessed).
@@ -31,7 +31,8 @@ fn write(out: &Path, text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn jev(args: &[String]) -> Result<(), String> {
+/// Writes the report; `Ok` says whether our own assertion (every owed requirement passes) holds.
+fn jev(args: &[String]) -> Result<bool, String> {
     let [out, suite_dir] = args else {
         return Err(String::from(
             "usage: conformance_report jev <out dir> <product suite dir>",
@@ -42,6 +43,14 @@ fn jev(args: &[String]) -> Result<(), String> {
     let subject = read(&dir.join("subject.json"))?;
     let counts = report::jev_counts(&subject, &verdict.not_applicable)?;
     let kit = report::jev_kit(&subject)?;
+    // The assertion is ours only over the frozen roster: a partial or empty inventory never passes.
+    let complete = match report::jev_inventory(&subject, &verdict.not_applicable, &kit) {
+        Ok(()) => true,
+        Err(why) => {
+            eprintln!("conformance_report: jev inventory: {why}");
+            false
+        }
+    };
     let suite = Suite {
         name: &verdict.name,
         version: &verdict.revision,
@@ -53,16 +62,19 @@ fn jev(args: &[String]) -> Result<(), String> {
             &suite,
             counts,
             verdict.controls,
-            &report::jev_extra(&kit, counts),
+            &report::jev_extra(&kit, counts, complete),
         ),
-    )
+    )?;
+    Ok(report::ours_all_owed_pass(counts, complete))
 }
 
 fn pytest(args: &[String]) -> Result<(), String> {
-    let [out, name, version, commit, expect, control_log, control_exit, negative_log, negative_exit, saw, subject_log] =
+    let [out, name, version, commit, expect, control_log, control_exit, negative_log, negative_exit, saw, subject_log, subject_exit] =
         args
     else {
-        return Err(String::from("usage: conformance_report pytest <out dir> <name> <version> <commit> <expected cases> <control log> <control exit> <negative log> <negative exit> <saw 404 peer> <subject log>"));
+        return Err(String::from(
+            "usage: conformance_report pytest <out dir> <name> <version> <commit> <expected cases> <control log> <control exit> <negative log> <negative exit> <saw 404 peer> <subject log> <subject exit>",
+        ));
     };
     let expect: u64 = expect
         .parse()
@@ -70,7 +82,15 @@ fn pytest(args: &[String]) -> Result<(), String> {
     let exit = |s: &String| s.parse::<i32>().map_err(|_| format!("exit status: {s}"));
     let control_text = read(Path::new(control_log))?;
     let negative_text = read(Path::new(negative_log))?;
-    let subject: Counts = report::pytest_counts(&read(Path::new(subject_log))?)?;
+    let subject_text = read(Path::new(subject_log))?;
+    let subject: Counts = report::pytest_counts(&subject_text)?;
+    let passed = report::pytest_passes(
+        expect,
+        &Leg {
+            log: &subject_text,
+            exit: exit(subject_exit)?,
+        },
+    );
     let controls: Controls = report::pytest_controls(
         expect,
         &Leg {
@@ -88,10 +108,22 @@ fn pytest(args: &[String]) -> Result<(), String> {
         version,
         commit,
     };
+    let extra = format!(
+        r#","origin":"ours","ours":[{{"id":"sdk.both-sessions-pass","origin":"ours","passed":{passed},"text":"both SDK sessions pass every expected case"}}]"#
+    );
     write(
         Path::new(out),
-        &report::render_with(&suite, subject, controls, ",\"origin\":\"ours\""),
-    )
+        &report::render_with(&suite, subject, controls, &extra),
+    )?;
+    // The launcher uses this assessment directly, after the evidence is written.
+    let assessment = match (controls.control, controls.negative_control, passed) {
+        ("pass", "graded-red", true) => "pass",
+        ("pass", "graded-red", false) => "subject",
+        ("pass", _, _) => "negative",
+        _ => "control",
+    };
+    println!("{assessment}");
+    Ok(())
 }
 
 /// `jev-run <out dir> -- <product command...>`: owns the evidence directory (an exclusive lock held for the
@@ -125,7 +157,7 @@ fn jev_run(args: &[String]) -> ExitCode {
         Ok(meta) if meta.file_type().is_symlink() => {
             return die(format!(
                 "the evidence directory is a symbolic link: {entry}"
-            ))
+            ));
         }
         _ => {}
     }
@@ -152,6 +184,8 @@ fn jev_run(args: &[String]) -> ExitCode {
         out_path.join("report.json"),
         out_path.join("verdict.json"),
         suite_dir.join("verdict.json"),
+        // The product writes a fresh subject; a previous run's must never be read for this one.
+        suite_dir.join("subject.json"),
     ] {
         match std::fs::remove_file(&stale) {
             Ok(()) => {}
@@ -169,7 +203,8 @@ fn jev_run(args: &[String]) -> ExitCode {
             127
         }
     };
-    if let Err(why) = jev(&[out.clone(), suite_dir.display().to_string()]) {
+    let ours = jev(&[out.clone(), suite_dir.display().to_string()]);
+    if let Err(why) = &ours {
         eprintln!("external-jev: no report.json written ({why})");
     }
     let (status, reason) = match std::fs::read(suite_dir.join("verdict.json")) {
@@ -182,6 +217,16 @@ fn jev_run(args: &[String]) -> ExitCode {
             format!("decisions-jev/verdict.json: no verdict file (product command exit {rc})"),
         ),
         Err(e) => ("fail", format!("decisions-jev/verdict.json: {e}")),
+    };
+    // A product pass stands only with its report and our own assertion; the product's verdict
+    // stays in decisions-jev/ as the third-party result.
+    let (status, reason) = match (status, &ours) {
+        ("pass", Err(why)) => ("fail", format!("no report.json written: {why}")),
+        ("pass", Ok(false)) => (
+            "fail",
+            String::from("ours: jev.every-owed-requirement-passes does not hold"),
+        ),
+        _ => (status, reason),
     };
     let text = report::registered_verdict(status, &reason);
     let written = std::fs::OpenOptions::new()
@@ -206,7 +251,7 @@ fn main() -> ExitCode {
         return jev_run(&args[1..]);
     }
     let result = match args.split_first() {
-        Some((kind, rest)) if kind == "jev" => jev(rest),
+        Some((kind, rest)) if kind == "jev" => jev(rest).map(|_| ()),
         Some((kind, rest)) if kind == "pytest" => pytest(rest),
         _ => Err(String::from(
             "usage: conformance_report <jev|jev-run|pytest> ...",
@@ -224,7 +269,7 @@ fn main() -> ExitCode {
 /// Exercise the same file-to-report path without spawning a second compiler in tests.
 #[cfg(test)]
 pub(crate) fn test_jev(args: &[String]) -> Result<(), String> {
-    jev(args)
+    jev(args).map(|_| ())
 }
 
 #[cfg(test)]

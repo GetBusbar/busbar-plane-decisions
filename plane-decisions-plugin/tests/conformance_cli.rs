@@ -146,3 +146,36 @@ fn jev_run_refuses_a_suite_directory_that_is_not_a_directory() {
     assert!(!out.join("verdict.json").exists());
     std::fs::remove_dir_all(root).expect("cleanup");
 }
+
+/// A product pass whose subject evidence is gone is no pass: the previous run's `subject.json` is
+/// cleared before the product runs, and a pass without its report fails the registered verdict.
+#[cfg(unix)]
+#[test]
+fn jev_run_never_passes_on_a_stale_subject_or_without_its_report() {
+    let root = scratch("fresh-subject");
+    let out = root.join("evidence");
+    let suite = out.join("decisions-jev");
+    std::fs::create_dir_all(&suite).expect("suite dir");
+    std::fs::write(suite.join("subject.json"), r#"{"results":[],"summary":{}}"#)
+        .expect("stale subject");
+    let pass = r#"{"schema":"busbar.conformance.verdict/2","suite":"decisions-jev","status":"pass","reason":""}"#;
+    let product = format!(
+        "printf '%s' '{pass}' > {}",
+        suite.join("verdict.json").display()
+    );
+    let exit = jev_run(&out, &["sh", "-c", &product]);
+    assert_eq!(
+        exit,
+        exit_code(1),
+        "a pass without its report is not a pass"
+    );
+    assert!(
+        !suite.join("subject.json").exists(),
+        "the stale subject is cleared"
+    );
+    assert!(!out.join("report.json").exists());
+    let verdict = std::fs::read_to_string(out.join("verdict.json")).expect("verdict written");
+    assert!(verdict.contains(r#""status":"fail""#), "{verdict}");
+    assert!(verdict.contains("no report.json written"), "{verdict}");
+    std::fs::remove_dir_all(root).expect("cleanup");
+}

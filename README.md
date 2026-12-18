@@ -22,7 +22,7 @@ One source produces two artifacts. The `busbar-plane-decisions` rlib holds the p
 
 - **Scope:** The plane maps the protocol and nothing else. It declares its routes, dialects and billable classes. It holds no credential, because credentials come from the provider's `auth` binding in core.
 - **Routing:** The plane reads the request body for its model and asks core to forward the request to that model. Core selects the provider, prices the plane's classes and relays the credential. If the upstream returns an HTTP non-success, target selection ends there: core does not retry on another target, and no usage is charged.
-- **Native relays:** Busbar rewrites the JSON document's top-level `model` to the route's `upstream_model` when one is configured. A bound request-stage hook can replace the JSON document. In a multipart Jev request, both edits apply to the `request` part, and image parts pass through unchanged. Opaque numbers in native bodies keep their original spelling.
+- **Native relays:** For Jev and OpenAI, Busbar rewrites the top-level `model` to the configured `upstream_model`. For NanoJev, Busbar uses `model` for routing and sends only `states` upstream. A bound request-stage hook can replace the JSON document. In a multipart Jev request, both edits apply to the `request` part, and image parts pass through unchanged. Opaque numbers in native bodies keep their original spelling.
 - **Listener:** Decisions traffic is served on Busbar's root data listener (`listen`). The plane opens no listener of its own.
 - **State:** The plane holds no data.
 
@@ -108,7 +108,7 @@ The plane declares no error number of its own.
 - **Unreadable usage warnings:** When a success's usage count cannot be read, the plane logs it as a benign-recurring event. Each plane instance warns once per dialect and member, then logs later occurrences at debug level.
 - **`null` counts:** Jev and NanoJev treat a `null` count as absent.
 - **Missing decision count:** A missing decision count on a successful upstream answer bills no decision. The answer is marked usage-unread, with no floor and no estimate.
-- **Refused legacy counts:** A present but unreadable legacy count produces an audit row `usage.count_refused`. Examples are a string, a negative number, a number finer than a micro-unit, or one spelled in more than 31 bytes. Unreadable counts are excluded from billing, and nothing substitutes for an absent decision count.
+- **Refused legacy counts:** A present but unreadable legacy count produces an audit row `usage.count_refused`. Examples are a string, a negative number, a number finer than a micro-unit, or one spelled in more than 31 bytes. Unreadable counts are excluded from billing, and nothing substitutes for an absent decision count. Each refused count gets its own audit row. A native token count whose micro-unit total exceeds the ledger column is refused the same way.
 - **Gemini:** Missing Gemini usage remains unknown and raises a measurement diagnostic. Valid sibling token counts still settle.
 
 ## Gemini Decision 1 inline compatibility
@@ -202,6 +202,7 @@ A Gemini non-success keeps its upstream status when all of the following hold:
 - The body is valid JSON within the size and depth limits.
 - Every object in the body has unique keys.
 - `error.message` is a string.
+- The rendered OpenAI-style error fits the 4 MiB response limit.
 
 The caller then receives the body as an OpenAI-style `error` object. Its `code` is Gemini's string `error.code` (otherwise `null`), and `error.message` is unchanged.
 
@@ -210,7 +211,7 @@ The following headers are relayed with a preserved response:
 - **`Retry-After`:** Only when the provider supplies a nonempty value of at most 128 bytes.
 - **`WWW-Authenticate` (401) and `Allow` (405):** Any such fields that the provider connection delivers.
 
-Malformed or oversized Gemini responses become bounded 502 errors. Known usage from an upstream success still settles.
+Malformed or oversized Gemini responses become bounded 502 errors. Gemini confidence must match the winning probability within 0.005, using `max(noul, 1 - noul)` for predicates. Choice and score probabilities must sum to one within 0.01. The most likely option wins, with exact ties going to the first option ID. A score must match the probability-weighted level within display rounding. A token count beyond OpenAI's int32 range is left out of the translated `usage`, and the ledger still bills it. Known usage from an upstream success still settles.
 
 ### Not yet supported: `/v1/systemone` → Gemini
 

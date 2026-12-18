@@ -73,7 +73,7 @@ pub(crate) enum Member {
     Absent,
     /// An exact non-negative count within the declared store range.
     Exact(Count),
-    /// A provider's exact integer count, without a micro-unit range restriction.
+    /// A provider's exact integer count whose micro-unit total fits the ledger column.
     Integer(u64),
     /// Present, and not a representable count.
     Unreadable,
@@ -220,7 +220,13 @@ impl FarEndReading {
             Slot::Error => error = Some(raw != b"null"),
             Slot::Count(i) => {
                 members[i] = if self.usage().native {
-                    crate::ir::decision::token(raw).map_or(Member::Unreadable, Member::Integer)
+                    // A count whose micro-unit total overflows the ledger column is refused here,
+                    // so it is audited by pointer like any other unreadable count.
+                    crate::ir::decision::token(raw)
+                        .filter(|n| {
+                            u128::from(*n) * u128::from(Count::ONE.micros()) <= COUNT_MAX_MICROS
+                        })
+                        .map_or(Member::Unreadable, Member::Integer)
                 } else if raw == b"null" {
                     Member::Absent
                 } else if self.scalar_len > SCALAR_CAP - 1 {
@@ -445,30 +451,42 @@ impl FarEndReading {
         self.refused_pointer(&self.settled().1).is_some()
     }
 
+    /// Every refused measurement, each audited on its own ([`Self::refused_pointer`] finds the
+    /// first); `cut` reads the members as the cut left them.
+    #[must_use]
+    pub fn refused_pointers(&self, cut: bool) -> [Option<&'static str>; 3] {
+        let members = if cut { self.members } else { self.settled().1 };
+        let mut refused = [None; 3];
+        for (at, pointer) in self.refusals(&members) {
+            refused[at] = Some(pointer);
+        }
+        refused
+    }
+
     fn refused_pointer(&self, members: &[Member; 3]) -> Option<&'static str> {
+        self.refusals(members).next().map(|(_, pointer)| pointer)
+    }
+
+    // Keep the first diagnostic in its original order: unreadable members, then nonzero
+    // output, then a mismatched total. Each inconsistency is independent of the others.
+    fn refusals<'a>(
+        &self,
+        members: &'a [Member; 3],
+    ) -> impl Iterator<Item = (usize, &'static str)> + 'a {
         let usage = self.usage();
         let first = usize::from(usage.native && !usage.input_only);
-        usage
-            .counted
+        let bad_output = usage.input_only && matches!(members[2], Member::Integer(n) if n != 0);
+        let bad_total = usage.input_only
+            && matches!(members, [Member::Integer(total), Member::Integer(input), _] if total != input);
+        members
             .iter()
-            .zip(members)
+            .take(usage.counted.len())
+            .enumerate()
             .skip(first)
-            .find_map(|((_, pointer), member)| {
-                matches!(member, Member::Unreadable).then_some(*pointer)
-            })
-            .or_else(|| {
-                if usage.input_only {
-                    match members {
-                        [_, _, Member::Integer(output)] if *output != 0 => Some(usage.counted[2].1),
-                        [Member::Integer(total), Member::Integer(input), _] if total != input => {
-                            Some(usage.counted[0].1)
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(at, member)| matches!(member, Member::Unreadable).then_some(at))
+            .chain(bad_output.then_some(2))
+            .chain(bad_total.then_some(0))
+            .map(move |at| (at, usage.counted[at].1))
     }
 
     /// Whether the answer's dialect bills under the native-token rule: no floor ever stands in.

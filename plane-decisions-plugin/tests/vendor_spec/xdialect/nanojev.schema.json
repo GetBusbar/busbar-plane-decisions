@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NanoJev /api/evaluate, transcribed",
-  "description": "NanoJev publishes no schema document: its server source is its contract (NanoJev d087a10834a307b972b2062172325beb7d9d3d41, MIT). This file transcribes the request validate_request admits, the answer DecisionPredictor.predict writes and the error document the server sends, and nothing else. Every rule rests on a pinned source line named in x-rests-on; the guard (plane-decisions-plugin/tests/xdialect_table.rs) fails when a named line is not in the pinned source. A non-empty text is a string that is not all white space (nonempty_text).",
+  "description": "NanoJev publishes no schema document: its server source is its contract (NanoJev d087a10834a307b972b2062172325beb7d9d3d41, MIT). This file transcribes the request validate_request admits, the answer DecisionPredictor.predict writes and the error document the server sends, and nothing else. Every rule rests on a pinned source line named in x-rests-on; the guard (plane-decisions-plugin/tests/xdialect_provenance.rs) fails when a named line is not in the pinned source. A non-empty text is a string that is not all white space (nonempty_text).",
   "x-rests-on": [
     {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(payload, dict) or set(payload) != {\"states\"}:"},
     {"document": "plane-decisions-plugin/tests/vendor_spec/nanojev-predict_toy_decisions.txt", "says": "if not isinstance(states, list) or not states:"},

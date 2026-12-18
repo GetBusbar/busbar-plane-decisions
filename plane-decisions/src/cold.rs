@@ -104,13 +104,23 @@ const STYLE_API_KEY: &str = "api-key";
 /// The style word of a key presented as `Authorization: Bearer`.
 const STYLE_BEARER: &str = "bearer";
 
-/// The settings an opened instance retains, copied once at open (never on a request's way).
+/// The listing's catalog index ([`crate::listing::Catalog`]), built once at open from the settings
+/// (never on a request's way): each member's rendered tail, the last entry of a repeated name winning.
 #[cold]
 #[inline(never)]
-pub(crate) fn retained_settings(settings: &[u8]) -> Vec<u8> {
-    let mut owned = Vec::with_capacity(settings.len());
-    owned.extend_from_slice(settings);
-    owned
+pub(crate) fn catalog(settings: &[u8]) -> crate::listing::Catalog {
+    let mut index = crate::listing::Catalog::new();
+    if let Some(catalog) = crate::doc::member(settings, "catalog") {
+        let _ = crate::spans::scan(catalog, 0, |field| {
+            if let Some(name) = crate::doc::text(field.raw_key) {
+                let mut tail = Vec::new();
+                let entry = catalog.get(field.value_start..field.value_end);
+                crate::listing::entry_tail(entry, &mut tail);
+                index.insert(String::from(name), tail);
+            }
+        });
+    }
+    index
 }
 
 /// Whether an escaped member name decodes to `key`; decoding takes one allocation.

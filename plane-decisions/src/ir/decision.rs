@@ -247,6 +247,8 @@ impl<'a> Options<'a> {
 
 /// The most members a slot table holds: a question's options (255), a request's questions (128).
 pub(crate) const MAX_SLOTS: usize = 255;
+/// Score levels are numbered with a single decimal digit.
+pub(crate) const MAX_LEVELS: usize = 10;
 
 /// Members of one object by the place their names state (`None` where none states it), located in
 /// one walk of the object ([`slots`]): a fixed table, never a buffer grown per call.

@@ -106,9 +106,9 @@ credentials. Every model must name a `provider:` entry. Set connection fields su
 Without an override, core uses the provider's protocol. Core refuses unknown keys and
 unsupported decision dialects.
 
-Busbar rewrites the top-level `model` to `upstream_model` when configured. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. The public `/v1/decisions` endpoint requires a nonempty `model`. If a legacy decision request omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
+For Jev and OpenAI, Busbar rewrites the top-level `model` to `upstream_model` when configured. NanoJev uses `model` only for routing. Otherwise, native decision requests preserve the body, except for an explicitly bound request-stage hook rewrite. The public `/v1/decisions` endpoint requires a nonempty `model`. If a legacy decision request omits `model`, core uses only the configured registration default; it does not search the catalog for a compatible model. An absent or inaccessible default is refused by the normal route and scope checks. Decisions currently declares provider-backed catalog members, for which core exposes no registration configuration, so a `models` entry alone cannot serve an unnamed request, even when it is the only compatible model.
 
-Stock NanoJev accepts only the top-level `states` field. In a catalog-only deployment, a native `/api/evaluate` request with only `states` has no default route. The ordinary relay forwards any `model` alias supplied for routing, so the stock server rejects that request. `/busbar/decisions/v1/classify` can name a configured NanoJev model because it sends only `states` upstream.
+Stock NanoJev accepts only the top-level `states` field. In a catalog-only deployment, a native `/api/evaluate` request with only `states` has no default route. Include a `model` alias alongside a nonempty `states` array to select a catalog member. After selection, Busbar removes the alias and sends the original array in a `states` envelope. Extra top-level fields are refused. `/busbar/decisions/v1/classify` can name a configured NanoJev model because it sends only `states` upstream. NanoJev refuses a criteria key that is blank once stripped, so the plane declines a NanoJev member before dispatch when a tier label is whitespace only.
 
 ## Controls
 
@@ -164,7 +164,7 @@ The returned decision is the service's answer. Busbar does not claim to evaluate
 
 `POST /busbar/decisions/v1/classify` provides a bounded, normalized classification response over configured decision models. Requests name a model, a short user/assistant message window, and 2–32 distinct tiers.
 Each tier requires a nonempty `label` of at most 128 UTF-8 bytes and a nonempty `description`.
-Responses carry a label and only the confidence or probabilities the supported provider contract supplies; missing confidence remains missing. The plane preserves the reported probabilities and accepts a small rounding difference in their sum.
+Responses carry a label and only the confidence or probabilities the supported provider contract supplies; missing confidence remains missing. The plane preserves the reported probabilities and accepts a rounding difference in their sum: 1e-6 by default, NanoJev's own documented 1e-5, and 0.01 for Google's display-rounded `gemini-decisions` answers.
 
 Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization. Reported upstream usage still bills when normalization fails. Native `/v1/systemone` and `/api/evaluate` calls keep their separate relay behavior.
 
@@ -180,7 +180,7 @@ preserves message boundaries because Gemini joins adjacent text parts without se
 The question instructions ask Gemini to classify `latest_user_request` using `context` as
 background.
 
-The plane writes one `choice` question under the key `q000` whose `criteria` are the tiers in label order under the keys `c000`, `c001`, ..., each the JSON text `{value, description}` (the tier label as `value`, its criterion JSON text as `description`). The answer must hold exactly the one answer `q000`, of type `choice`, whose `choice` is one criterion key; `confidence` must be a number from 0 to 1 and `probabilities` must name every criterion key once and nothing else, sum to one within rounding tolerance and not contradict the choice (Google requires both of a `choice` answer). The response carries `"schema":"gemini-choice-v1"` and `"source":"gemini-decisions"`. Any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input tokens as Google reports them, with no decision floor and no request fee.
+The plane writes one `choice` question under the key `q000` whose `criteria` are the tiers in label order under the keys `c000`, `c001`, ..., each the JSON text `{value, description}` (the tier label as `value`, its criterion JSON text as `description`). The answer must hold exactly the one answer `q000`, of type `choice`, whose `choice` is one criterion key; `confidence` must be a number from 0 to 1 within 0.005 of the winning probability and `probabilities` must name every criterion key once and nothing else, sum to one within rounding tolerance and not contradict the choice (Google requires both of a `choice` answer). The response carries `"schema":"gemini-choice-v1"` and `"source":"gemini-decisions"`. Any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input tokens as Google reports them, with no decision floor and no request fee.
 
 ## Adding a dialect
 

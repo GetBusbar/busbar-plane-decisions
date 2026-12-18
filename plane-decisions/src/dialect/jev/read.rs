@@ -2,7 +2,7 @@
 //! request asks beyond the plane's read of it ([`REQUEST`]).
 
 use crate::doc;
-use crate::ir::classify::{Answer, Request, Result, NULL};
+use crate::ir::classify::{Answer, Request, Result, EXACT_SUM, NULL};
 use crate::ir::request::Rules;
 
 /// The members that close the normalized answer of a System One member.
@@ -14,7 +14,7 @@ pub(crate) fn classification<'a>(request: &Request, value: &'a [u8]) -> Result<A
     let answer = doc::member(value, "answers")
         .and_then(|answers| doc::member(answers, "complexity"))
         .unwrap_or(NULL);
-    request.choice(answer, true, PROVENANCE)
+    request.choice(answer, true, EXACT_SUM, PROVENANCE)
 }
 
 /// What a System One request asks beyond the plane's read: a body its request schema does not

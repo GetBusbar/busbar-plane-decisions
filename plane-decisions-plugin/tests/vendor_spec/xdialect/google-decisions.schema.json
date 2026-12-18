@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Google POST /v1beta/decisions, transcribed",
-  "description": "Google's Decisions API reference and guide (vendor_spec/google-create-decision.md and google-decisions-guide.md, fetched 19 Nov 2026) as a JSON Schema: the request, the answer and the error document. Google publishes no machine-readable decisions resource, so this file transcribes the pinned prose; every member rests on a pinned line named in x-rests-on (checked by plane-decisions-plugin/tests/xdialect_table.rs). Content blocks are held to their documented members for text and image; other content types to their type word.",
+  "description": "Google's Decisions API reference and guide (vendor_spec/google-create-decision.md and google-decisions-guide.md, fetched 19 Nov 2026) as a JSON Schema: the request, the answer and the error document. Google publishes no machine-readable decisions resource, so this file transcribes the pinned prose; every member rests on a pinned line named in x-rests-on (checked by plane-decisions-plugin/tests/xdialect_provenance.rs). Content blocks are held to their documented members for text and image; other content types to their type word.",
   "x-rests-on": [
     {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `model` | string | yes | Model ID: `gemini-decision-1`."},
     {"document": "plane-decisions-plugin/tests/vendor_spec/google-decisions-guide.md", "says": "| `input` | string, `Content`, or `Content[]` | yes |"},

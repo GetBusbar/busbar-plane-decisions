@@ -13,7 +13,7 @@
 #[path = "../examples/conformance_report/report.rs"]
 mod report;
 
-use busbar_plugin_sdk::json::{JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
 use report::{Controls, Counts, Leg, Suite};
 
 const PIN: &str = "9f861a856ba4a2ae5e792178f649d356c783bc29";
@@ -191,8 +191,9 @@ fn pytest_counts_are_the_summary_lines_own() {
 
 #[test]
 fn pytest_controls_hold_only_when_the_control_passes_every_case_and_the_peer_grades_red() {
+    let both = SDK_SUBJECT_OK.repeat(2);
     let ok = Leg {
-        log: SDK_SUBJECT_OK,
+        log: &both,
         exit: 0,
     };
     let red = Leg {
@@ -205,6 +206,27 @@ fn pytest_controls_hold_only_when_the_control_passes_every_case_and_the_peer_gra
             control: "pass",
             negative_control: "graded-red"
         }
+    );
+    assert!(report::pytest_passes(20, &ok));
+    for log in [
+        SDK_SUBJECT_OK,
+        "=== 19 passed in 1s ===\n=== 21 passed in 2s ===",
+        &SDK_SUBJECT_OK.repeat(3),
+    ] {
+        let partial = Leg { log, exit: 0 };
+        assert!(!report::pytest_passes(20, &partial));
+        assert_eq!(
+            report::pytest_controls(20, &partial, &red, true).control,
+            "fail"
+        );
+    }
+    let repeated = Leg {
+        log: &SDK_NEGATIVE.repeat(2),
+        exit: 1,
+    };
+    assert_eq!(
+        report::pytest_controls(20, &ok, &repeated, true).negative_control,
+        "not-red"
     );
     // The peer failed every case but not one saw the 404 marker: the failures are not the peer's.
     assert_eq!(
@@ -247,7 +269,7 @@ fn pytest_controls_hold_only_when_the_control_passes_every_case_and_the_peer_gra
         "fail"
     );
     let crashed = Leg {
-        log: SDK_SUBJECT_OK,
+        log: &both,
         exit: 2,
     };
     assert_eq!(
@@ -349,7 +371,7 @@ fn jev_report_carries_the_kits_verdict_verbatim_and_our_stricter_rule_as_ours() 
         failed: 2,
         skipped: 0,
     };
-    assert!(!report::ours_all_owed_pass(counts));
+    assert!(!report::ours_all_owed_pass(counts, true));
     let verdict = report::jev_verdict(JEV_VERDICT).expect("verdict");
     let suite = Suite {
         name: &verdict.name,
@@ -360,7 +382,7 @@ fn jev_report_carries_the_kits_verdict_verbatim_and_our_stricter_rule_as_ours() 
         &suite,
         counts,
         verdict.controls,
-        &report::jev_extra(&kit, counts),
+        &report::jev_extra(&kit, counts, true),
     );
     let v = verdict_value(&text);
     assert_eq!(v["origin"].as_str(), Some("third-party"));
@@ -429,4 +451,78 @@ fn the_registered_verdict_is_armed_unless_not_run() {
     assert_eq!(v["armed"].as_bool(), Some(true));
     let v = verdict_value(&report::registered_verdict("not-run", "why"));
     assert_eq!(v["armed"].as_bool(), Some(false));
+}
+
+/// Our assertion holds only over the whole frozen inventory: an empty or partial results list, or a
+/// requirement the roster does not name, never asserts that every owed requirement passes.
+#[test]
+fn every_owed_requirement_passes_only_over_the_whole_roster() {
+    let roster: Value = busbar_plugin_sdk::json::parse_str(report::ROSTER).expect("roster");
+    let ids: Vec<&str> = roster["requirements"]
+        .as_object()
+        .expect("requirements")
+        .iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 48, "the README's frozen inventory");
+    let results = |ids: &[&str]| {
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| format!(r#"{{"id":"{id}","status":"pass"}}"#))
+            .collect();
+        format!(r#"{{"results":[{}]}}"#, rows.join(","))
+    };
+    let whole = results(&ids);
+    let mut kit = report::jev_kit(JEV_KIT_SUMMARY).unwrap();
+    kit.must.skipped = 0;
+    kit.should.passed = 15;
+    kit.should.failed = 0;
+    assert_eq!(report::jev_inventory(&whole, &[], &kit), Ok(()));
+    assert!(report::jev_inventory(&results(&[]), &[], &kit).is_err());
+    assert!(report::jev_inventory(&results(&ids[1..]), &[], &kit).is_err());
+    let mut unknown = ids.clone();
+    unknown.push("not.a.requirement");
+    assert!(report::jev_inventory(&results(&unknown), &[], &kit).is_err());
+
+    let contradictory = report::jev_kit(JEV_KIT_SUMMARY).unwrap();
+    assert!(report::jev_inventory(&whole, &[], &contradictory).is_err());
+    kit.should.tested -= 1;
+    assert!(report::jev_inventory(&whole, &[], &kit).is_err());
+    kit.should.tested += 1;
+
+    let excluded = [String::from("auth.ignored-when-off")];
+    let owed: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| *id != excluded[0])
+        .collect();
+    kit.must.passed -= 1;
+    kit.must.tested -= 1;
+    assert_eq!(
+        report::jev_inventory(&results(&owed), &excluded, &kit),
+        Ok(())
+    );
+    let skipped = whole.replace(
+        r#""auth.ignored-when-off","status":"pass""#,
+        r#""auth.ignored-when-off","status":"skip""#,
+    );
+    assert!(report::jev_inventory(&skipped, &excluded, &kit).is_err());
+    kit.must.skipped = 1;
+    assert_eq!(report::jev_inventory(&skipped, &excluded, &kit), Ok(()));
+
+    let empty = Counts {
+        passed: 0,
+        total: 0,
+        failed: 0,
+        skipped: 0,
+    };
+    assert!(!report::ours_all_owed_pass(empty, true));
+    let all = Counts {
+        passed: 48,
+        total: 48,
+        failed: 0,
+        skipped: 0,
+    };
+    assert!(report::ours_all_owed_pass(all, true));
+    assert!(!report::ours_all_owed_pass(all, false));
 }

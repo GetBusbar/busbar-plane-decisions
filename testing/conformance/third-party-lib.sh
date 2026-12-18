@@ -27,6 +27,17 @@ tp_setup() { # tp_setup <suite id>
   [ -x "$BUSBAR_BIN" ] || tp_die "$BUSBAR_BIN is not an executable file"
   mkdir -p "$CONFORMANCE_OUT"; mkdir -p "$TP_HOME/src" 2> /dev/null || true  # absent off the conformance machine: tp_source then reads the staged bundle
   TP_W="$CONFORMANCE_OUT/work"; mkdir -p "$TP_W"
+  # Lock each host port, including overlaps between different bases. Keep the descriptors
+  # open until exit. A checkout or job-specific TMPDIR must not split the lease.
+  if [[ ! $TP_PORT_BASE =~ ^[1-9][0-9]{0,4}$ ]] || (( TP_PORT_BASE > 65535 - 13 )); then
+    tp_die "invalid TP_PORT_BASE"
+  fi
+  local offset port lease
+  for offset in 0 1 10 11 12 13; do
+    port=$((TP_PORT_BASE + offset))
+    exec {lease}>>"/tmp/busbar-third-party-port-$port.lock" || tp_die "could not open lease for port $port"
+    flock -n "$lease" || tp_die "port $port is leased by another run; set TP_PORT_BASE"
+  done
   TP_CONTAINERS=""; TP_PIDS=""
   trap tp_cleanup EXIT
 }
@@ -84,7 +95,7 @@ tp_engine() { # tp_engine <name> <data port> <admin port> <providers.yaml text> 
   # admitted by it; without it they are unsigned (allow_unsigned). The signing key reaches the engine through its
   # environment only (BUSBAR_CONFORMANCE_SIGNING_KEY, `{ env: .. }`, served by busbar-secret-env), never a file.
   local name=$1 data=$2 admin=$3 providers=$4 blocks=$5; shift 5
-  local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data" bin="$BUSBAR_BIN" plugins="" rows="" v p f
+  local w="$TP_W/engine-$name" asha envs=() cn="tp-engine-$name-$data" bin="$BUSBAR_BIN" plugins="" rows="" v p f id
   mkdir -p "$w"
   while [ $# -gt 0 ]; do envs+=(-e "$2"); shift 2; done
   for v in $(env | sed -n 's/^\(BUSBAR_CONFORMANCE_SELF_PACK\|BUSBAR_CONFORMANCE_PACK_[A-Z0-9_]*\)=.\+$/\1/p' | sort -u); do
@@ -146,11 +157,11 @@ EOF
     -e BUSBAR_CONFIG=/work/config.yaml "${envs[@]}")
   "${run[@]}" --rm "$TP_ENGINE_IMAGE" --version > "$w/version.txt" 2>&1 || true
   # no --validate: it does not open the secret instances a provider key needs; a refused config shows at boot
-  # A container of this name left by a run killed before its EXIT trap would refuse the name: remove it first.
-  docker rm -f "$cn" > /dev/null 2>&1 || true
-  "${run[@]}" -d --name "$cn" "$TP_ENGINE_IMAGE" > /dev/null
-  TP_CONTAINERS="$TP_CONTAINERS $cn"
-  tp_wait_http "http://127.0.0.1:$data/livez" 60 || { docker logs "$cn" 2>&1 | tail -30 >&2; tp_die "the binary did not come up"; }
+  # Docker also reserves the name on the daemon. Fail on collision, never evict its owner.
+  id=$("${run[@]}" -d --name "$cn" "$TP_ENGINE_IMAGE") || tp_die "the engine container did not start"
+  TP_CONTAINERS="$TP_CONTAINERS $id"  # cleaned up by ID, never by a name another run could hold
+  TP_ENGINE_ID=$id
+  tp_wait_http "http://127.0.0.1:$data/livez" 60 || { docker logs "$TP_ENGINE_ID" 2>&1 | tail -30 >&2; tp_die "the binary did not come up"; }
 }
 
 tp_mint() { # tp_mint <admin port> <json body>: the caller key on stdout
@@ -160,10 +171,9 @@ tp_mint() { # tp_mint <admin port> <json body>: the caller key on stdout
 }
 
 tp_nginx() { # tp_nginx <name> <conf file>: the harness proxy (the pinned image, host network)
-  local cn="tp-nginx-$1-$TP_PORT_BASE"
-  docker rm -f "$cn" > /dev/null 2>&1 || true
-  docker run -d --rm --name "$cn" --network host -v "$2:/etc/nginx/nginx.conf:ro" "$TP_NGINX_IMAGE" > /dev/null
-  TP_CONTAINERS="$TP_CONTAINERS $cn"
+  local cn="tp-nginx-$1-$TP_PORT_BASE" id
+  id=$(docker run -d --rm --name "$cn" --network host -v "$2:/etc/nginx/nginx.conf:ro" "$TP_NGINX_IMAGE") || tp_die "the proxy container did not start"
+  TP_CONTAINERS="$TP_CONTAINERS $id"  # cleaned up by ID, never by a name another run could hold
 }
 
 tp_nginx_404() { # tp_nginx_404 <port> <marker>: the negative-control peer returns the marker in each 404
@@ -214,10 +224,8 @@ tp_pytest_count() { # tp_pytest_count <log>: "<passed> <failed> <skipped> <total
 
 
 tp_report() { # tp_report <conformance_report arguments>: $CONFORMANCE_OUT/report.json (busbar.conformance.report/1) for the gate,
-  # from the judge's own output (plane-decisions-plugin/examples/conformance_report). No report is written, and the row is
-  # not-run, when that output cannot be read.
-  rm -f -- "$CONFORMANCE_OUT/report.json"
+  # from the judge's own output. Propagate the report command's status and assessment to the launcher.
+  rm -f -- "$CONFORMANCE_OUT/report.json" || return 1
   if [ -n "${CONFORMANCE_REPORT_BIN:-}" ]; then "$CONFORMANCE_REPORT_BIN" "$@"
-  else ( cd "$(dirname "${BASH_SOURCE[0]}")/../.." && "${BUSBAR_CARGO:-cargo}" run --locked -q -p busbar-plane-decisions-plugin --example conformance_report -- "$@" ); fi \
-    || echo "third-party: no report.json written" >&2
+  else ( cd "$(dirname "${BASH_SOURCE[0]}")/../.." && "${BUSBAR_CARGO:-cargo}" run --locked -q -p busbar-plane-decisions-plugin --example conformance_report -- "$@" ); fi
 }

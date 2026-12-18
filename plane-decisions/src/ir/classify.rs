@@ -8,6 +8,7 @@
 //! Provider evidence never leaves the plane: only the normalized answer is written.
 use crate::doc::{self, Put, Unescaped};
 use crate::ir::decision;
+use crate::spans;
 use serde::Deserialize;
 
 pub(crate) type Result<T> = core::result::Result<T, &'static str>;
@@ -31,7 +32,7 @@ pub(crate) struct Answer<'a> {
 pub(crate) struct Confidence<'a> {
     source: &'a [u8],
     exact: doc::Decimal<'a>,
-    approximate: f64,
+    pub(crate) approximate: f64,
 }
 
 impl<'a> Confidence<'a> {
@@ -55,8 +56,9 @@ pub(crate) type Reader = for<'a> fn(&Request, &'a [u8]) -> Result<Answer<'a>>;
 pub(crate) enum Probs<'a> {
     /// An object with one member per tier label.
     Named(&'a [u8]),
-    /// An array of `{value, probability}`, one element per tier.
-    Listed(&'a [u8]),
+    /// An array of `{value, probability}`, one element per tier, indexed in one walk
+    /// ([`Request::listed`]): each tier's probability as its offset in the array, by place.
+    Listed(&'a [u8], [u32; MAX_TIERS]),
     /// An object with one member per tier, named by the tier's place in label order as the
     /// request named it ([`crate::ir::decision::id`] `c`).
     Placed(&'a [u8]),
@@ -68,20 +70,17 @@ impl<'a> Probs<'a> {
         match self {
             Self::Named(map) => doc::member(map, &tier.label),
             Self::Placed(map) => doc::member(map, decision::id_text(&decision::id(b'c', at))),
-            Self::Listed(list) => doc::Elems::new(list)?.find_map(|element| {
-                let value =
-                    doc::member(element, "value").filter(|value| value.first() == Some(&b'"'))?;
-                if tier.label.bytes().eq(Unescaped::of(value)) {
-                    doc::member(element, "probability")
-                } else {
-                    None
-                }
-            }),
+            Self::Listed(list, starts) => {
+                let start = usize::try_from(*starts.get(at)?).ok()?;
+                list.get(start..spans::value_end(list, start)?)
+            }
         }
     }
 }
 
 pub(crate) const MAX_BYTES: usize = 65_536;
+/// The most tiers a request may name.
+pub(crate) const MAX_TIERS: usize = 32;
 pub(crate) const PATH: &str = "/busbar/decisions/v1/classify";
 
 /// What the provider is asked to judge the latest request by.
@@ -143,7 +142,7 @@ impl Request {
             busbar_plugin_sdk::json::parse(bytes).map_err(|_| "invalid classification request")?;
         // Ordered at insert (stable: equal labels stay adjacent for the duplicate check). A tier
         // list over the cap is refused below, so it is not worth ordering.
-        if request.tiers.len() <= 32 {
+        if request.tiers.len() <= MAX_TIERS {
             let given = std::mem::take(&mut request.tiers);
             for tier in given {
                 let at = request.tiers.partition_point(|t| t.label <= tier.label);
@@ -205,6 +204,36 @@ impl Request {
             })
     }
 
+    /// The `[{value, probability}]` array `list` indexed in one walk: every element names a tier
+    /// by its `value` and carries a `probability`, and every tier is named exactly once.
+    pub(crate) fn listed<'a>(&self, list: &'a [u8]) -> Result<Probs<'a>> {
+        const INCOMPLETE: &str = "incomplete probabilities";
+        let mut starts = [u32::MAX; MAX_TIERS];
+        let mut named = 0;
+        for element in doc::Elems::new(list).ok_or(INCOMPLETE)? {
+            // An element past the tier count is refused before its members are read.
+            if named == self.tiers.len() {
+                return Err(INCOMPLETE);
+            }
+            let slot = self
+                .tier_of(doc::member(element, "value"))
+                .and_then(|at| starts.get_mut(at))
+                .filter(|slot| **slot == u32::MAX)
+                .ok_or(INCOMPLETE)?;
+            let probability = doc::member(element, "probability").ok_or("invalid probabilities")?;
+            let start = probability
+                .as_ptr()
+                .addr()
+                .wrapping_sub(list.as_ptr().addr());
+            *slot = u32::try_from(start).map_err(|_| INCOMPLETE)?;
+            named += 1;
+        }
+        if named != self.tiers.len() {
+            return Err(INCOMPLETE);
+        }
+        Ok(Probs::Listed(list, starts))
+    }
+
     /// The conversation as a typed-question state, a JSON array of `{role, text}`.
     pub(crate) fn state(&self, put: Put<'_>) {
         put(b"[");
@@ -243,11 +272,13 @@ impl Request {
     /// a `choice` naming one tier label; its `confidence`, read only where the dialect documents
     /// one (`confident`), absent or a number from 0 to 1; its `probabilities`, when present, an
     /// object naming every tier once and nothing else. [`Self::normalize`] has already checked for
-    /// unique member names. `provenance` closes the normalized answer.
+    /// unique member names. `tolerance` bounds the probabilities' drift from a sum of one;
+    /// `provenance` closes the normalized answer.
     pub(crate) fn choice<'a>(
         &self,
         answer: &'a [u8],
         confident: bool,
+        tolerance: f64,
         provenance: &'static [u8],
     ) -> Result<Answer<'a>> {
         if !doc::names(doc::member(answer, "type"), "choice") {
@@ -273,7 +304,7 @@ impl Request {
                     return Err("incomplete probabilities");
                 }
                 let numbers = Probs::Named(map);
-                consistent(&self.tiers, chosen, numbers)?;
+                consistent(&self.tiers, chosen, numbers, tolerance)?;
                 Some(numbers)
             }
         };
@@ -347,11 +378,22 @@ pub(crate) fn only_element(array: &[u8]) -> Option<&[u8]> {
     elems.next().is_none().then_some(first)
 }
 
-/// Whether `numbers` holds a probability for each tier, their sum is within tolerance of one,
-/// and none exceeds the exact probability of the `chosen` tier.
-pub(crate) fn consistent(tiers: &[Tier], chosen: usize, numbers: Probs<'_>) -> Result<()> {
+/// The sum tolerance of a dialect whose contract states its probabilities exactly.
+pub(crate) const EXACT_SUM: f64 = 1e-6;
+/// A float32 softmax server accepts `abs(fsum - 1) <= 1e-5`.
+pub(crate) const FLOAT32_SOFTMAX_SUM: f64 = 1e-5;
+
+/// Check completeness, mass and the exact winner. Return the first maximum and its
+/// probability so dialects with a tie-breaking rule can enforce it.
+pub(crate) fn consistent(
+    tiers: &[Tier],
+    chosen: usize,
+    numbers: Probs<'_>,
+    tolerance: f64,
+) -> Result<(usize, f64)> {
     let mut sum = 0.0_f64;
     let mut highest = None;
+    let mut first = 0;
     let mut selected = None;
     for (at, tier) in tiers.iter().enumerate() {
         let (p, approximate) = numbers
@@ -361,25 +403,26 @@ pub(crate) fn consistent(tiers: &[Tier], chosen: usize, numbers: Probs<'_>) -> R
         sum += approximate;
         if highest.is_none_or(|highest| p.cmp(highest).is_gt()) {
             highest = Some(p);
+            first = at;
         }
         if at == chosen {
-            selected = Some(p);
+            selected = Some((p, approximate));
         }
     }
-    const SUM_TOLERANCE: f64 = 1e-6;
     // Allow for rounding both when parsing each term and when adding it near a total of one.
     let rounding = tiers.len() as f64 * f64::EPSILON;
-    if !(1.0 - SUM_TOLERANCE - rounding..=1.0 + SUM_TOLERANCE + rounding).contains(&sum) {
+    if !(1.0 - tolerance - rounding..=1.0 + tolerance + rounding).contains(&sum) {
         return Err("unnormalized probabilities");
     }
-    let selected = selected.ok_or("missing selected probability")?;
+    let (selected, probability) = selected.ok_or("missing selected probability")?;
     if highest.is_some_and(|highest| highest.cmp(selected).is_gt()) {
         return Err("choice contradicts probabilities");
     }
-    Ok(())
+    Ok((first, probability))
 }
 
-fn checked_probability(value: &[u8]) -> Option<(doc::Decimal<'_>, f64)> {
+/// A JSON probability from 0 to 1: exact, and as the nearest `f64`.
+pub(crate) fn checked_probability(value: &[u8]) -> Option<(doc::Decimal<'_>, f64)> {
     let exact = doc::Decimal::from_json(value).filter(|p| p.is_between(b"0", b"1"))?;
     let approximate = core::str::from_utf8(value).ok()?.parse::<f64>().ok()?;
     (0.0..=1.0)

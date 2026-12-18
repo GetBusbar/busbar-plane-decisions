@@ -106,7 +106,7 @@ fn the_wire_is_the_recorded_golden() {
         relayed("jev", req(1, "/v1/systemone", JEV), "jev", 200, JEV_ANSWER),
         relayed(
             "nanojev",
-            req(2, "/api/evaluate", JEV),
+            req(2, "/api/evaluate", br#"{"model":"jev","states":[{"id":"s","state":{"model":"nested","amount":1.20},"questions":{"q":{"type":"boolean","instructions":"Check"}}}]}"#),
             "nanojev",
             200,
             JEV_ANSWER,
@@ -181,7 +181,8 @@ fn the_wire_is_the_recorded_golden() {
                 Step::End,
             ],
         },
-        // A hook's rewrite of the messages, then the attempt.
+        // A hook's rewrite that names no request document (refused: the original request goes
+        // on), then the attempt. `an_applied_rewrite_reaches_the_attempt` asserts an applied one.
         Script {
             label: "rewrite",
             open: Open::Request(req(3, "/busbar/decisions/v1/classify", CLASSIFY)),
@@ -265,7 +266,7 @@ fn crossing<'w>(wire: &'w str, label: &str) -> &'w str {
 const PREDICATE: &[u8] = br#"{"model":"public-alias","input":"Evidence","questions":[{"type":"predicate","instructions":"Is it true?"}]}"#;
 
 /// Google's native answer to [`PREDICATE`].
-const GEMINI_ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.6}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
+const GEMINI_ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.8}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
 
 /// The caller's head on a decision call: its document type and its SDK's own fields.
 const CALLER_HEAD: &[(&str, &str)] = &[
@@ -348,4 +349,30 @@ fn a_translated_success_carries_no_retry_after() {
     assert!(success.contains(&hex(r#""probability":0.8"#)), "{wire}");
     assert!(!success.contains(&hex("retry-after")), "{wire}");
     assert!(limited.contains(&hex("retry-after")), "{wire}");
+}
+
+/// A hook's rewrite naming a whole request document in `content` is applied: the attempt carries
+/// the rewritten window, never the caller's. A rewrite naming no document is refused and the
+/// caller's request goes on unchanged.
+#[test]
+fn an_applied_rewrite_reaches_the_attempt() {
+    const APPLIED: &[u8] = br#"{"messages":[{"role":"user","content":{"version":1,"model":"jev","messages":[{"role":"user","text":"rewritten"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}}]}"#;
+    const REFUSED: &[u8] = br#"{"messages":[{"role":"user","text":"rewritten"}]}"#;
+    let script = |label: &'static str, rewrite: &'static [u8]| Script {
+        label,
+        open: Open::Request(req(3, "/busbar/decisions/v1/classify", CLASSIFY)),
+        steps: vec![
+            Step::Rewrite(rewrite),
+            Step::Upstream(member("jev")),
+            Step::End,
+        ],
+    };
+    let scripts = [script("applied", APPLIED), script("refused", REFUSED)];
+    let wire = golden::plane(&busbar_plane_decisions::PLUGIN, SETTINGS, &scripts, &[]);
+    let applied = crossing(&wire, "applied.1.upstream");
+    assert!(applied.contains(&hex("rewritten")), "{wire}");
+    assert!(!applied.contains(&hex("hello")), "{wire}");
+    let refused = crossing(&wire, "refused.1.upstream");
+    assert!(refused.contains(&hex("hello")), "{wire}");
+    assert!(!refused.contains(&hex("rewritten")), "{wire}");
 }

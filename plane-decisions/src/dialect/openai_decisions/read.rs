@@ -3,7 +3,8 @@
 
 use crate::ir::classify;
 use crate::ir::decision::{
-    fields, member, string, Kind, OptionText, Options, Question, Request, Result, MISSING,
+    fields, member, string, Kind, OptionText, Options, Question, Request, Result, MAX_LEVELS,
+    MISSING,
 };
 use crate::{doc, spans};
 
@@ -78,7 +79,7 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
     } else if doc::names(Some(kind), "score") {
         fields(raw, &["type", "name", "instructions", "levels"])?;
         let options = array_options(member(raw, "levels")?, true)?;
-        if !(2..=10).contains(&options.len()) {
+        if !(2..=MAX_LEVELS).contains(&options.len()) {
             return Err("score accepts 2 to 10 levels");
         }
         Kind::Score(options)
@@ -94,9 +95,6 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
 
 /// The most options a choice question has.
 const MAX_CHOICES: usize = 255;
-
-/// The most levels a score question has.
-const MAX_LEVELS: usize = 10;
 
 /// The most questions a request has.
 const MAX_QUESTIONS: usize = 128;
@@ -182,25 +180,9 @@ pub(crate) fn classification<'a>(
     let probabilities = match doc::member(answer, "probabilities") {
         None | Some(NULL) => None,
         Some(list) => {
-            // Every element names a tier and carries a probability; as many elements as
-            // tiers, each tier then found, means each is named exactly once.
-            let tiers = request.tiers();
-            let mut elements = doc::Elems::new(list).ok_or("incomplete probabilities")?;
-            for _ in tiers {
-                let element = elements.next().ok_or("incomplete probabilities")?;
-                request
-                    .tier_of(doc::member(element, "value"))
-                    .ok_or("incomplete probabilities")?;
-                doc::member(element, "probability").ok_or("invalid probabilities")?;
-            }
-            if elements.next().is_some() {
-                return Err("incomplete probabilities");
-            }
-            let numbers = classify::Probs::Listed(list);
-            for (at, tier) in tiers.iter().enumerate() {
-                numbers.of(at, tier).ok_or("incomplete probabilities")?;
-            }
-            classify::consistent(tiers, chosen, numbers)?;
+            // Indexed once by tier; the check and the rendering reuse that index.
+            let numbers = request.listed(list)?;
+            classify::consistent(request.tiers(), chosen, numbers, classify::EXACT_SUM)?;
             Some(numbers)
         }
     };

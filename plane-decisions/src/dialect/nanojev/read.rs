@@ -2,7 +2,7 @@
 //! request asks beyond the plane's read of it ([`REQUEST`]).
 
 use crate::doc;
-use crate::ir::classify::{only_element, Answer, Request, Result, NULL};
+use crate::ir::classify::{only_element, Answer, Request, Result, FLOAT32_SOFTMAX_SUM, NULL};
 use crate::ir::request::Rules;
 
 /// The members that close the normalized answer of a NanoJev member.
@@ -20,7 +20,7 @@ pub(crate) fn classification<'a>(request: &Request, value: &'a [u8]) -> Result<A
     let answer = doc::member(state, "answers")
         .and_then(|answers| doc::member(answers, "complexity"))
         .unwrap_or(NULL);
-    request.choice(answer, false, PROVENANCE)
+    request.choice(answer, false, FLOAT32_SOFTMAX_SUM, PROVENANCE)
 }
 
 /// What a NanoJev request asks beyond the plane's read: none; its server answers every malformed

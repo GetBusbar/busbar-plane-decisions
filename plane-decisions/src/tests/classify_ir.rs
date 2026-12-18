@@ -91,7 +91,7 @@ fn classification_preserves_confidence_when_float_encoding_changes_its_value() {
             r#"{{"answers":{{"complexity":{{"type":"choice","choice":"easy","confidence":{source}}}}}}}"#
         );
         let gemini = format!(
-            r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":{source},"probabilities":{{"c000":0.9,"c001":0.1}}}}}}}}"#
+            r#"{{"answers":{{"q000":{{"type":"choice","choice":"c000","confidence":{source},"probabilities":{{"c000":1,"c001":0}}}}}}}}"#
         );
         let openai =
             format!(r#"{{"answers":[{{"type":"choice","choice":"easy","confidence":{source}}}]}}"#);
@@ -100,6 +100,13 @@ fn classification_preserves_confidence_when_float_encoding_changes_its_value() {
             (DIALECT_GEMINI, gemini),
             (DIALECT_OPENAI, openai),
         ] {
+            if dialect == DIALECT_GEMINI && source == "1E-400" {
+                assert_eq!(
+                    normalized(&r, answer.as_bytes(), dialect),
+                    Err("confidence contradicts probabilities")
+                );
+                continue;
+            }
             let out = normalized(&r, answer.as_bytes(), dialect).unwrap();
             assert_eq!(
                 doc::member(&out, "confidence"),
@@ -160,6 +167,45 @@ fn classification_compares_written_probabilities_exactly() {
     assert_eq!(
         normalized(&r, above_one.as_bytes(), crate::dialect::DIALECT_JEV),
         Err("invalid probabilities")
+    );
+}
+
+/// Each dialect's sum tolerance is its provider's own: NanoJev's server accepts 1e-5 (its float32
+/// softmax), Gemini's guide rounds for display, and Jev stays exact within 1e-6.
+#[test]
+fn classification_sum_tolerance_follows_each_provider_contract() {
+    use crate::dialect::{DIALECT_GEMINI, DIALECT_JEV, DIALECT_NANOJEV};
+
+    let r = request();
+    let nanojev = |hard: &str| {
+        format!(
+            r#"{{"states":[{{"id":"complexity","answers":{{"complexity":{{"type":"choice","choice":"hard","probabilities":{{"easy":0.4,"hard":{hard}}}}}}}}}]}}"#
+        )
+    };
+    assert!(normalized(&r, nanojev("0.600005").as_bytes(), DIALECT_NANOJEV).is_ok());
+    assert_eq!(
+        normalized(&r, nanojev("0.600011").as_bytes(), DIALECT_NANOJEV),
+        Err("unnormalized probabilities")
+    );
+    let jev = br#"{"answers":{"complexity":{"type":"choice","choice":"hard","probabilities":{"easy":0.4,"hard":0.600005}}}}"#;
+    assert_eq!(
+        normalized(&r, jev, DIALECT_JEV),
+        Err("unnormalized probabilities")
+    );
+    let gemini = |hard: &str| {
+        format!(
+            r#"{{"answers":{{"q000":{{"type":"choice","choice":"c001","confidence":0.6,"probabilities":{{"c000":0.4,"c001":{hard}}}}}}}}}"#
+        )
+    };
+    assert!(normalized(&r, gemini("0.595").as_bytes(), DIALECT_GEMINI).is_ok());
+    let tie = gemini("0.5").replace("0.4", "0.5").replace("0.6", "0.5");
+    assert_eq!(
+        normalized(&r, tie.as_bytes(), DIALECT_GEMINI),
+        Err("choice contradicts probabilities")
+    );
+    assert_eq!(
+        normalized(&r, gemini("0.5").as_bytes(), DIALECT_GEMINI),
+        Err("unnormalized probabilities")
     );
 }
 
@@ -473,4 +519,36 @@ fn openai_classify_writer_writes_the_upstream_model_else_the_callers() {
     let own = String::from_utf8(provider_body(&r, DIALECT_OPENAI, None)).unwrap();
     assert!(own.contains(r#""model":"classifier""#));
     assert!(!own.contains("gpt-up"));
+}
+
+/// NanoJev's server refuses a criteria key blank once stripped, so a whitespace-only tier label is
+/// declined before dispatch to it; other dialects still carry it.
+#[test]
+fn nanojev_declines_a_whitespace_only_tier_label_before_dispatch() {
+    use crate::dialect::{classify_request, DIALECT_JEV, DIALECT_NANOJEV};
+    for blank in [r" \t", r"\u001c\u001d\u001e\u001f", r"\u2003\u00a0"] {
+        let tiers = tiers_json([blank.to_string(), "hard".to_string()].into_iter());
+        let r = parse_str(&body_with(1, &user("hi"), &tiers)).unwrap();
+        let mut out = Vec::new();
+        assert!(classify_request(DIALECT_NANOJEV, &r, None, &mut out).is_err());
+        assert!(out.is_empty());
+        assert!(classify_request(DIALECT_JEV, &r, None, &mut out).is_ok());
+    }
+}
+
+/// A tier label is bounded in UTF-8 bytes, not characters: 64 `é` (128 bytes) fit, 65 (130 bytes,
+/// 65 characters, within the schema's character `maxLength`) do not.
+#[test]
+fn a_tier_label_is_bounded_in_utf8_bytes() {
+    let parse = |label: &str| {
+        let body = format!(
+            r#"{{"version":1,"model":"m","messages":[{{"role":"user","text":"hi"}}],"tiers":[{{"label":"{label}","description":"x"}},{{"label":"b","description":"y"}}]}}"#
+        );
+        Request::parse(body.as_bytes()).map(|_| ())
+    };
+    assert_eq!(parse(&"é".repeat(64)), Ok(()));
+    assert_eq!(
+        parse(&"é".repeat(65)),
+        Err("invalid classification version, tiers, or text window")
+    );
 }
