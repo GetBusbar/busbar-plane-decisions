@@ -7,7 +7,7 @@
 set -euo pipefail
 die() { echo "external-jev: $*" >&2; exit 2; }
 : "${CONFORMANCE_OUT:?the evidence directory}" "${BUSBAR_CHECKOUT:?the assembled host checkout}" "${BUSBAR_PIN:?the assembled host sha}"
-bin="${BUSBAR_BIN:-$BUSBAR_CHECKOUT/target/release/busbar}"; P="${P:-$(dirname "$BUSBAR_CHECKOUT")/busbar-release}"
+bin="${BUSBAR_CONFORMANCE_SUBJECT:-${BUSBAR_BIN:-$BUSBAR_CHECKOUT/target/release/busbar}}"; P="${P:-$(dirname "$BUSBAR_CHECKOUT")/busbar-release}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [ -x "$bin" ] || die "the busbar binary under test is absent or not executable: $bin"; [ -d "$P" ] || die "the busbar-release checkout is absent: $P"
 tool="${BUSBAR_CONFORMANCE_BIN:-$(command -v busbar-conformance || true)}"; tool="${tool:-${CARGO_HOME:-$HOME/.cargo}/bin/busbar-conformance}"
