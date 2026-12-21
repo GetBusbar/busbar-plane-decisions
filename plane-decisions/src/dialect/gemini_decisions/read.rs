@@ -1,10 +1,13 @@
 //! `gemini-decisions` response reader into the decision and classify IRs.
 
+use std::borrow::Cow;
+
 use crate::doc;
 use crate::ir::classify;
 use crate::ir::decision::{
-    self, fields, id, id_text, member, string, token, Answer, Kind, Probabilities, Question,
-    Request, Result, Usage, Verdict,
+    self, check_distribution, fields, id, id_index, id_text, judged_probability, member, string,
+    token, Answer, DistributionCheck, FarError, Kind, Probabilities, Question, Request, Result,
+    Usage, Verdict, HALF_HUNDREDTH,
 };
 
 pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answer<'a>> {
@@ -23,11 +26,24 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
     }
     let answers = decision::slots(answers, |name| id_index(name, Some(b'q')))?;
     Ok(Answer::new(
-        super::MODEL,
+        Cow::Borrowed(super::MODEL),
         answers,
         verdict,
         raw_usage.map(usage),
     ))
+}
+
+/// Parses a Gemini Decisions error body (`{"error": {"message": <string>, "code"?: ...}}`).
+pub(crate) fn error(reply: &[u8]) -> Result<FarError<'_>> {
+    decision::document(reply, decision::REPLY_LIMIT)?;
+    let error = member(reply, "error")?;
+    if error.first() != Some(&b'{') {
+        return Err("invalid provider error envelope");
+    }
+    let message = member(error, "message")?;
+    string(message, false)?;
+    let words = doc::text(message).ok_or("invalid provider error envelope")?;
+    Ok((doc::member(error, "code").and_then(doc::text), words))
 }
 
 fn validate_modality_usage(usage: &[u8]) -> Result<()> {
@@ -80,7 +96,7 @@ fn usage(usage: &[u8]) -> Usage<'_> {
 
 fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>> {
     match &question.kind {
-        Kind::Predicate => {
+        Kind::Predicate(_) => {
             if !doc::names(doc::member(answer, "type"), "noul") {
                 return Err("provider answer type mismatch");
             }
@@ -130,16 +146,27 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                     .ok()
                     .and_then(|text| text.parse::<f64>().ok())
                     .ok_or("invalid score")?;
-                let winner = distribution(probabilities, options.len(), None, None, Some(level))?;
-                check_confidence(reported, winner)?;
+                let slots = decision::slots(probabilities, |name| id_index(name, None))?;
+                let winner = check_distribution(
+                    &slots,
+                    options.len(),
+                    DistributionCheck {
+                        tolerance: SUM_TOLERANCE,
+                        pick: None,
+                        strict_first_tie: true,
+                        score: Some((level, HALF_HUNDREDTH)),
+                    },
+                )?;
+                check_confidence(reported, winner.approximate)?;
                 Ok(Verdict::Score {
                     score: value,
                     confidence,
+                    level: winner.index,
                     options: *options,
                     probabilities: Probabilities::new(
                         probabilities,
                         |name| id_index(name, None),
-                        judged,
+                        judged_probability,
                     ),
                 })
             } else {
@@ -152,9 +179,18 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                     }
                 }
                 let (index, value) = picked.ok_or("unknown provider choice")?;
-                let winner =
-                    distribution(probabilities, options.len(), Some(b'c'), Some(index), None)?;
-                check_confidence(reported, winner)?;
+                let slots = decision::slots(probabilities, |name| id_index(name, Some(b'c')))?;
+                let winner = check_distribution(
+                    &slots,
+                    options.len(),
+                    DistributionCheck {
+                        tolerance: SUM_TOLERANCE,
+                        pick: Some(index),
+                        strict_first_tie: true,
+                        score: None,
+                    },
+                )?;
+                check_confidence(reported, winner.approximate)?;
                 Ok(Verdict::Choice {
                     value,
                     confidence,
@@ -162,7 +198,7 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
                     probabilities: Probabilities::new(
                         probabilities,
                         |name| id_index(name, Some(b'c')),
-                        judged,
+                        judged_probability,
                     ),
                 })
             }
@@ -170,13 +206,8 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
     }
 }
 
-fn judged(raw: &[u8]) -> Result<()> {
-    probability(raw).map(|_| ())
-}
-
 // Gemini docs show display-rounded sums of 0.999..=1.01; cap total drift even at 255 choices.
 const SUM_TOLERANCE: f64 = 0.01;
-const HALF_HUNDREDTH: f64 = 0.005;
 
 fn confidence_value(raw: &[u8]) -> Result<f64> {
     classify::checked_probability(raw)
@@ -189,91 +220,6 @@ fn check_confidence(reported: f64, winner: f64) -> Result<()> {
         return Err("confidence contradicts probabilities");
     }
     Ok(())
-}
-
-fn distribution(
-    probabilities: &[u8],
-    count: usize,
-    prefix: Option<u8>,
-    pick: Option<usize>,
-    score: Option<f64>,
-) -> Result<f64> {
-    let slots = decision::slots(probabilities, |name| id_index(name, prefix))?;
-    let mut sum = 0.0_f64;
-    let mut base = 0.0;
-    let mut remaining = 1.0_f64;
-    let mut room = [0.0; decision::MAX_LEVELS];
-    let mut highest = None;
-    let mut winner = (0, 0.0_f64);
-    for (at, raw) in slots.iter().take(count).enumerate() {
-        let raw = raw.ok_or(decision::MISSING)?;
-        let (exact, approximate) =
-            classify::checked_probability(raw).ok_or("invalid provider probability")?;
-        sum += approximate;
-        if score.is_some() {
-            // Start each level at its lowest possible probability after display rounding.
-            let low = (approximate - HALF_HUNDREDTH).max(0.0);
-            base += at as f64 * low;
-            remaining -= low;
-            room[at] = (approximate + HALF_HUNDREDTH).min(1.0) - low;
-        }
-        if highest.is_none_or(|highest: doc::Decimal<'_>| exact.cmp(highest).is_gt()) {
-            highest = Some(exact);
-            // The generated IDs sort in index order. Exact ties go to the first ID.
-            winner = (at, approximate);
-        }
-    }
-    let n = count as f64;
-    if (sum - 1.0).abs() > SUM_TOLERANCE + n * f64::EPSILON {
-        return Err("unnormalized provider probabilities");
-    }
-    if pick.is_some_and(|at| at != winner.0) {
-        return Err("provider choice contradicts probabilities");
-    }
-    if let Some(score) = score {
-        let rooms = room[..count].iter().copied().enumerate();
-        let remaining = remaining.max(0.0);
-        let min = base + extra_score(remaining, rooms.clone());
-        let max = base + extra_score(remaining, rooms.rev());
-        let slack = HALF_HUNDREDTH + n * n * f64::EPSILON;
-        if score < min - slack || score > max + slack {
-            return Err("score contradicts probabilities");
-        }
-    }
-    Ok(winner.1)
-}
-
-/// Distribute the remaining probability mass up to each level's upper bound, lowest
-/// levels first for the minimum expectation or highest first for the maximum.
-fn extra_score(mut mass: f64, rooms: impl Iterator<Item = (usize, f64)>) -> f64 {
-    let mut extra = 0.0;
-    for (level, room) in rooms {
-        let added = mass.min(room);
-        extra += level as f64 * added;
-        mass -= added;
-    }
-    extra
-}
-
-fn id_index(raw_name: &[u8], prefix: Option<u8>) -> Option<usize> {
-    let mut name = doc::Unescaped::of(raw_name);
-    if let Some(prefix) = prefix {
-        if name.next()? != prefix {
-            return None;
-        }
-    }
-    let mut at = 0;
-    for _ in 0..if prefix.is_some() { 3 } else { 1 } {
-        let digit = name.next().filter(u8::is_ascii_digit)?;
-        at = at * 10 + usize::from(digit - b'0');
-    }
-    name.next().is_none().then_some(at)
-}
-
-fn probability(raw: &[u8]) -> Result<doc::Decimal<'_>> {
-    doc::Decimal::from_json(raw)
-        .filter(|value| value.is_between(b"0", b"1"))
-        .ok_or("invalid provider probability")
 }
 
 const CLASSIFICATION_PROVENANCE: &[u8] =

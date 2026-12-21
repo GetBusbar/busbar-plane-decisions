@@ -14,10 +14,10 @@ One source produces two artifacts. The `busbar-plane-decisions` rlib holds the p
 
 | Dialect | Ingress | Behavior |
 |---|---|---|
-| `jev` | `POST /v1/systemone` | Native relay. Accepts JSON or `multipart/form-data`. The first form part, named `request`, holds the JSON document, and each image travels in its own named part. |
-| `nanojev` | `POST /api/evaluate` | Native relay of a JSON request. |
-| `openai-decisions` | `POST /v1/decisions` | Native relay to OpenAI's own `POST /v1/decisions`. |
-| `gemini-decisions` | `POST /v1/decisions` | Opt-in. Translates a supported subset of requests to Google's native Decisions API (`POST /v1beta/decisions`). This is not a generic Gemini text-generation profile. |
+| `jev` | `POST /v1/systemone` | Native relay to `jev` (JSON or `multipart/form-data`, where the first part named `request` holds JSON and images travel in named parts). Cross-translates through the canonical decision IR to `nanojev`, `openai-decisions`, and `gemini-decisions`. |
+| `nanojev` | `POST /api/evaluate` | Native relay to `nanojev` (stripping the routing `model` field). Cross-translates single-state requests through the canonical decision IR to `jev`, `openai-decisions`, and `gemini-decisions`. |
+| `openai-decisions` | `POST /v1/decisions` | Native relay to `openai-decisions`. Cross-translates through the canonical decision IR to `gemini-decisions`, `jev`, and `nanojev`. |
+| `gemini-decisions` | `POST /v1/decisions` | Upstream target (`POST /v1beta/decisions`) reachable from `POST /v1/decisions`, `POST /v1/systemone`, `POST /api/evaluate`, and `POST /busbar/decisions/v1/classify`. This is not a generic Gemini text-generation profile. |
 | all four | `POST /busbar/decisions/v1/classify` | Versioned text classification (`classify_v1`). See [Versioned text classification](#versioned-text-classification). |
 
 - **Scope:** The plane maps the protocol and nothing else. It declares its routes, dialects and billable classes. It holds no credential, because credentials come from the provider's `auth` binding in core.
@@ -213,9 +213,19 @@ The following headers are relayed with a preserved response:
 
 Malformed or oversized Gemini responses become bounded 502 errors. Gemini confidence must match the winning probability within 0.005, using `max(noul, 1 - noul)` for predicates. Choice and score probabilities must sum to one within 0.01. The most likely option wins, with exact ties going to the first option ID. A score must match the probability-weighted level within display rounding. A token count beyond OpenAI's int32 range is left out of the translated `usage`, and the ledger still bills it. Known usage from an upstream success still settles.
 
-### Not yet supported: `/v1/systemone` → Gemini
+### Cross-dialect N-to-M translation
 
-Busbar refuses `/v1/systemone` → Gemini before egress. This translation is still planned. Legacy System One declares a Jev admission minimum before target selection, so enabling Gemini on that route first needs a shared selected-profile estimate contract. The keyed codec and its fixtures do not advertise a working route pair. Existing Jev and NanoJev ingress behavior is preserved.
+Any native decision ingress (`POST /v1/systemone`, `POST /api/evaluate`, `POST /v1/decisions`) can route to any configured decision backend (`jev`, `nanojev`, `openai-decisions`, `gemini-decisions`):
+
+- **Zero-overhead native fast path:** When the ingress wire matches the upstream dialect (`jev -> jev`, `nanojev -> nanojev`, `openai-decisions -> openai-decisions`), Busbar relays the request and response bytes directly without IR translation.
+- **Canonical decision IR:** All other `(ingress, target)` pairs translate through one borrowed canonical IR (`ingress -> IR -> target` on requests, `target -> IR -> ingress` on responses), preserving exact question semantics (predicate/noul/boolean, choice, score), option IDs, probability distributions, and reported confidence.
+- **Fail-closed on untranslatable features:** Features a target backend cannot represent are refused before egress with HTTP 400 in the caller's error envelope and zero charge:
+  - Jev multipart binary attachments, JSON `assets`, and `box` questions when targeting non-Jev backends.
+  - Jev 1-option choices or 1-level scores when targeting backends requiring at least 2 options/levels.
+  - NanoJev multi-state batches (`states.len() > 1`) when targeting single-state backends (`jev`, `openai-decisions`, `gemini-decisions`).
+  - OpenAI `input_image`, `audio`, and `videos` inputs when targeting `jev` or `nanojev`.
+  - Upstream `refusal` answers, malformed distributions, or mismatched answer counts become bounded 502 errors rather than fabricated probabilities.
+- **Exact upstream billing:** Cross-translated requests always meter the actual upstream dialect's billable classes (`decision`, `request`, `input_tokens`, `output_tokens`) from the raw upstream response.
 
 ### Accounting
 

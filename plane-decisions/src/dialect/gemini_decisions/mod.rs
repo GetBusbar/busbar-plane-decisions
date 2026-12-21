@@ -7,12 +7,6 @@ pub(crate) const MODEL: &str = "gemini-decision-1";
 
 pub(crate) const KEY_HEADER: &str = "x-goog-api-key";
 
-pub(crate) const ANSWER: Answer = Answer {
-    rendered: true,
-    relays_wait: false,
-};
-
-use crate::ir::answer::Answer;
 use crate::ir::request::Rules;
 use crate::ir::usage::Usage;
 

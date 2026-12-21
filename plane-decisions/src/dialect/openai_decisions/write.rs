@@ -1,8 +1,105 @@
-//! `openai-decisions` response and classify request writer.
+//! `openai-decisions` request, response, and classify request writer.
 
 use crate::doc;
 use crate::ir::classify::{Request as ClassifyRequest, INSTRUCTIONS};
-use crate::ir::decision::{self, Answer, Options, Output, Probabilities, Request, Result, Verdict};
+use crate::ir::decision::{
+    self, put_as_string, put_instructions_with_criteria, string, validate_text_only_input, Answer,
+    Input, Kind, Options, Output, Probabilities, Request, Result, Verdict, MAX_CHOICES, MAX_LEVELS,
+};
+
+pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) -> Result<()> {
+    if model.is_empty() {
+        return Err("missing upstream model for OpenAI Decisions");
+    }
+    let mut out = Output::new(bytes, decision::REQUEST_LIMIT);
+    out.raw(b"{\"model\":");
+    out.string(model);
+    out.raw(b",\"input\":");
+    match request.input {
+        Input::State(raw) => {
+            if raw.first() == Some(&b'"') {
+                string(raw, true)?;
+                out.raw(raw);
+            } else if matches!(raw.first(), Some(b'{' | b'[')) {
+                put_as_string(raw, &mut out);
+            } else {
+                return Err("input must not be empty");
+            }
+        }
+        Input::Structured { raw, audio, videos } => {
+            validate_text_only_input(raw, audio, videos)?;
+            out.raw(raw);
+        }
+    }
+    out.raw(b",\"questions\":[");
+    for (at, question) in request.questions().enumerate() {
+        let question = question?;
+        if at != 0 {
+            out.raw(b",");
+        }
+        out.raw(b"{");
+        if let Some(name) = question.name {
+            out.raw(b"\"name\":");
+            out.raw(name);
+            out.raw(b",");
+        }
+        out.raw(b"\"instructions\":");
+        let criteria = match &question.kind {
+            Kind::Predicate(criteria) => criteria.as_ref(),
+            _ => None,
+        };
+        put_instructions_with_criteria(question.instructions, criteria, &mut out)?;
+        match &question.kind {
+            Kind::Predicate(_) => out.raw(b",\"type\":\"predicate\""),
+            Kind::Choice(options) => {
+                if !(2..=MAX_CHOICES).contains(&options.len()) {
+                    return Err("choice requires 2 to 255 options");
+                }
+                out.raw(b",\"type\":\"choice\",\"choices\":[");
+                for (index, option) in options.iter().enumerate() {
+                    let option = option?;
+                    if index != 0 {
+                        out.raw(b",");
+                    }
+                    out.raw(b"{\"value\":");
+                    out.raw(option.value);
+                    if let Some(description) = option.description {
+                        out.raw(b",\"description\":");
+                        put_as_string(description, &mut out);
+                    }
+                    out.raw(b"}");
+                }
+                out.raw(b"]");
+            }
+            Kind::Score(options) => {
+                if !(2..=MAX_LEVELS).contains(&options.len()) {
+                    return Err("score accepts 2 to 10 levels");
+                }
+                out.raw(b",\"type\":\"score\",\"levels\":[");
+                for (index, option) in options.iter().enumerate() {
+                    let option = option?;
+                    if index != 0 {
+                        out.raw(b",");
+                    }
+                    if option.value.first() == Some(&b'"') {
+                        string(option.value, true)?;
+                    }
+                    out.raw(b"{\"label\":");
+                    put_as_string(option.value, &mut out);
+                    if let Some(description) = option.description {
+                        out.raw(b",\"description\":");
+                        put_as_string(description, &mut out);
+                    }
+                    out.raw(b"}");
+                }
+                out.raw(b"]");
+            }
+        }
+        out.raw(b"}");
+    }
+    out.raw(b"]}");
+    out.finish()
+}
 
 pub(crate) fn answer(
     request: &Request<'_>,
@@ -11,7 +108,7 @@ pub(crate) fn answer(
 ) -> Result<()> {
     let mut out = Output::new(bytes, decision::REPLY_LIMIT);
     out.raw(b"{\"model\":");
-    out.string(answer.model);
+    out.string(&answer.model);
     out.raw(b",\"answers\":[");
     for (at, question) in request.questions().enumerate() {
         let question = question?;
@@ -46,6 +143,7 @@ pub(crate) fn answer(
                 confidence,
                 options,
                 probabilities,
+                ..
             } => {
                 out.raw(b"\"type\":");
                 out.string("score");

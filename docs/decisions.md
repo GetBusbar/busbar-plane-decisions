@@ -47,20 +47,30 @@ Which endpoint reaches which model's dialect:
 
 | Endpoint | `jev` model | `nanojev` model | `gemini-decisions` model | `openai-decisions` model |
 |---|---|---|---|---|
-| `POST /v1/systemone` | relayed | refused | refused | refused |
-| `POST /api/evaluate` | refused | relayed | refused | refused |
+| `POST /v1/systemone` | relayed | translated | translated | translated |
+| `POST /api/evaluate` | translated | relayed | translated | translated |
 | `POST /busbar/decisions/v1/classify` | translated | translated | translated | translated |
-| `POST /v1/decisions` | refused | refused | translated | relayed |
+| `POST /v1/decisions` | translated | translated | translated | relayed |
 
-Busbar passes over locally incompatible models before contacting them. If the candidates are
-exhausted and Busbar prepared no upstream request, a local incompatibility yields HTTP 400
+Busbar takes a zero-overhead native relay fast path whenever the caller's wire matches the target
+dialect (`jev -> jev`, `nanojev -> nanojev`, `openai-decisions -> openai-decisions`). All other
+pairs translate through the plane's canonical decision IR (`ingress -> IR -> target` on requests,
+`target -> IR -> ingress` on responses), preserving question types (predicate/noul/boolean, choice,
+score), option identifiers, probability distributions, confidence, and upstream billing classes.
+
+Busbar passes over locally incompatible requests before contacting the upstream. If the candidates
+are exhausted and Busbar prepared no upstream request, a local incompatibility yields HTTP 400
 with the last such reason and no charge. If Busbar prepared an upstream request for any
 candidate, exhaustion preserves the host's refusal status and message. Both refusals use
 the endpoint's own error format.
 
-- `/v1/systemone` to a `nanojev` model, `/api/evaluate` to a `jev` one: `jev and nanojev have no published mapping between them`. A `jev` body is not a NanoJev request and the plane invents no translation either way.
-- `/v1/systemone` or `/api/evaluate` to a `gemini-decisions` or `openai-decisions` model: `a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile`.
-- `/v1/decisions` to a `jev` or `nanojev` model: `an OpenAI Decisions request has no published mapping to a legacy Decisions dialect`.
+Fail-closed cross-dialect rules:
+
+- `POST /v1/systemone` (`jev`) to a non-`jev` model: multipart image attachments, JSON `assets`, `box` questions, and 1-option choices or 1-level scores are refused with HTTP 400 before egress.
+- `POST /api/evaluate` (`nanojev`) to a non-`nanojev` model: multi-state batches (`states.len() > 1`) are refused with HTTP 400 before egress.
+- `POST /v1/decisions` (`openai-decisions`) to a `jev` or `nanojev` model: `input_image`, `audio`, and `videos` inputs are refused with HTTP 400 before egress.
+- Any ingress to `gemini-decisions`: requires effective upstream model `gemini-decision-1`; on `/v1/decisions`, non-user roles and remote media are refused before egress.
+- Any ingress to `nanojev`: requires a non-empty `state` and non-whitespace instructions and boolean criteria.
 - The classify route to a `gemini-decisions` model, for a window with an `assistant` message (Gemini's `input` carries no role): `Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request`; for a model other than `gemini-decision-1`: `Gemini Decisions requires upstream model gemini-decision-1`.
 
 The table every pair is proven against is `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
@@ -133,8 +143,8 @@ micro-unit precision: every count is stated as a total in millionths under its o
 count is a far end that declares no decision count. It bills its tokens and the `request` fee, no
 decision, and is not marked: the far end's lack of a decision count is its declared capability, not a
 degradation. Otherwise a missing or `null` decision count on an upstream success bills no
-decision: the answer is marked usage-unread (no floor, no estimate). For NanoJev, which declares its count, that also raises a usage warning. Malformed or negative counts
-are excluded from billing.
+decision: the answer is marked usage-unread (no floor, no estimate). For NanoJev, which declares its count, that also raises a usage warning.
+Malformed or negative counts are excluded from billing.
 
 An upstream answer cut before its end (its connection failed or its deadline passed) bills only the counts
 it reported whole before the cut and no `request` fee. A cut success whose billed count was not read whole
@@ -168,7 +178,7 @@ Responses carry a label and only the confidence or probabilities the supported p
 
 Unsupported response shapes, unknown labels, invalid probabilities, and oversized responses fail normalization. Reported upstream usage still bills when normalization fails. Native `/v1/systemone` and `/api/evaluate` calls keep their separate relay behavior.
 
-The classify route reaches a `jev`, `nanojev`, `openai-decisions` or `gemini-decisions` member. For an `openai-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's), `input` as the ordered `{type: message, role, content}` window, and one `choice` question named `complexity` whose choices are the tiers (the tier label as `value`, its criterion JSON text as `description`). The 2–32 tiers fit OpenAI's range of 2–255 unique choices. The answer must hold exactly one element of type `choice`, whose `choice` is a string equal to one tier label. Non-null `confidence` must be a number from 0 to 1. Non-null `probabilities` must be an array of `{value, probability}` that must name every tier once, sum to one within rounding tolerance and agree with the choice. Absent confidence or probabilities are returned as `null`. The response carries `"schema":"openai-choice-v1"` and `"source":"openai-decisions"`. A refusal answer, a boolean choice, a second answer or any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input and output tokens as OpenAI reports them, with no decision floor and no request fee. `/v1/systemone` still never reaches an `openai-decisions` member.
+The classify route reaches a `jev`, `nanojev`, `openai-decisions` or `gemini-decisions` member. For an `openai-decisions` member the plane writes `model` (the member's `upstream_model`, else the caller's), `input` as the ordered `{type: message, role, content}` window, and one `choice` question named `complexity` whose choices are the tiers (the tier label as `value`, its criterion JSON text as `description`). The 2–32 tiers fit OpenAI's range of 2–255 unique choices. The answer must hold exactly one element of type `choice`, whose `choice` is a string equal to one tier label. Non-null `confidence` must be a number from 0 to 1. Non-null `probabilities` must be an array of `{value, probability}` that must name every tier once, sum to one within rounding tolerance and agree with the choice. Absent confidence or probabilities are returned as `null`. The response carries `"schema":"openai-choice-v1"` and `"source":"openai-decisions"`. A refusal answer, a boolean choice, a second answer or any other shape fails normalization with 502 `classification_unavailable`. Usage bills the input and output tokens as OpenAI reports them, with no decision floor and no request fee.
 
 For a `gemini-decisions` member, the effective model is the member's `upstream_model` or,
 if unset, the caller's model. It must be `gemini-decision-1`. Gemini's `input` carries no role,

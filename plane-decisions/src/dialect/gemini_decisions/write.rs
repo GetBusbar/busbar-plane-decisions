@@ -7,7 +7,8 @@ use base64::Engine as _;
 use crate::doc;
 use crate::ir::classify::{self, INSTRUCTIONS};
 use crate::ir::decision::{
-    self, fields, id, id_text, member, string, Kind, Output, Request, Result,
+    self, fields, id, id_text, member, put_as_string, put_instructions_with_criteria, string,
+    Input, Kind, Output, Request, Result,
 };
 
 const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
@@ -47,9 +48,13 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
         }
         out.string(id_text(&id(b'q', at)));
         out.raw(b":{\"instructions\":");
-        out.raw(question.instructions);
+        let criteria = match &question.kind {
+            Kind::Predicate(criteria) => criteria.as_ref(),
+            _ => None,
+        };
+        put_instructions_with_criteria(question.instructions, criteria, &mut out)?;
         match &question.kind {
-            Kind::Predicate => out.raw(b",\"type\":\"noul\""),
+            Kind::Predicate(_) => out.raw(b",\"type\":\"noul\""),
             Kind::Choice(options) | Kind::Score(options) => {
                 let score = matches!(&question.kind, Kind::Score(_));
                 out.raw(if score {
@@ -155,33 +160,48 @@ pub(crate) fn classification(
 }
 
 fn input(request: &Request<'_>, out: &mut Output<'_>) -> Result<()> {
-    let mut media = Media::default();
-    let raw = request.input;
-    if raw.first() == Some(&b'"') {
-        string(raw, true)?;
-        text_part(raw, None, &mut media, out);
-    } else {
-        let mut messages = doc::Elems::new(raw).ok_or("input must be text or user messages")?;
-        if let Some(first) = messages.next() {
-            let mut rest = messages.peekable();
-            let multiple = rest.peek().is_some();
-            // The lookahead holds only a borrowed span, including for messages with large images.
-            for (at, raw) in std::iter::once(first).chain(rest).enumerate() {
-                message(raw, multiple.then_some(at + 1), &mut media, out)?;
+    match request.input {
+        Input::State(raw) => {
+            if raw.first() == Some(&b'"') {
+                string(raw, true)?;
+            } else if !matches!(raw.first(), Some(b'{' | b'[')) {
+                return Err("input must not be empty");
             }
+            out.raw(b"{\"type\":\"text\",\"text\":");
+            put_as_string(raw, out);
+            out.raw(b"}");
+            Ok(())
+        }
+        Input::Structured { raw, audio, videos } => {
+            let mut media = Media::default();
+            if raw.first() == Some(&b'"') {
+                string(raw, true)?;
+                text_part(raw, None, &mut media, out);
+            } else {
+                let mut messages =
+                    doc::Elems::new(raw).ok_or("input must be text or user messages")?;
+                if let Some(first) = messages.next() {
+                    let mut rest = messages.peekable();
+                    let multiple = rest.peek().is_some();
+                    // The lookahead holds only a borrowed span, including for messages with large images.
+                    for (at, raw) in std::iter::once(first).chain(rest).enumerate() {
+                        message(raw, multiple.then_some(at + 1), &mut media, out)?;
+                    }
+                }
+            }
+            for (raw, kind) in [(audio, "audio"), (videos, "video")] {
+                if let Some(raw) = raw.filter(|raw| *raw != b"null") {
+                    for clip in doc::Elems::new(raw).ok_or("media must be an array")? {
+                        media_part(clip, kind, &mut media, out)?;
+                    }
+                }
+            }
+            if media.parts == media.empty_messages {
+                return Err("input must not be empty");
+            }
+            Ok(())
         }
     }
-    for (raw, kind) in [(request.audio, "audio"), (request.videos, "video")] {
-        if let Some(raw) = raw.filter(|raw| *raw != b"null") {
-            for clip in doc::Elems::new(raw).ok_or("media must be an array")? {
-                media_part(clip, kind, &mut media, out)?;
-            }
-        }
-    }
-    if media.parts == media.empty_messages {
-        return Err("input must not be empty");
-    }
-    Ok(())
 }
 
 fn message(

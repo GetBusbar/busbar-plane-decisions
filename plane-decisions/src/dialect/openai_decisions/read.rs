@@ -1,9 +1,11 @@
-//! `openai-decisions` request and classify response reader.
+//! `openai-decisions` request, response, error, and classify response reader.
 
 use crate::ir::classify;
 use crate::ir::decision::{
-    fields, member, string, Kind, OptionText, Options, Question, Request, Result, MAX_LEVELS,
-    MISSING,
+    self, array_slots, check_distribution, fields, judged_probability, member, probability, string,
+    token, Answer, DistributionCheck, FarError, Kind, OptionText, Options, Probabilities, Question,
+    Request, Result, Slots, Usage, Verdict, HALF_HUNDREDTH, MAX_CHOICES, MAX_LEVELS, MAX_QUESTIONS,
+    MAX_SLOTS, MISSING,
 };
 use crate::{doc, spans};
 
@@ -39,7 +41,7 @@ pub(crate) fn request(body: &[u8]) -> Result<Request<'_>> {
     let mut len = 0;
     for question in doc::Elems::new(raw).ok_or("questions must be an array")? {
         if len == MAX_QUESTIONS {
-            return Err("Gemini compatibility accepts at most 128 questions");
+            return Err("cross-dialect translation accepts at most 128 questions");
         }
         parse_question(question)?;
         len += 1;
@@ -65,7 +67,7 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
     }
     let kind = if doc::names(Some(kind), "predicate") {
         fields(raw, &["type", "name", "instructions"])?;
-        Kind::Predicate
+        Kind::Predicate(None)
     } else if doc::names(Some(kind), "choice") {
         fields(raw, &["type", "name", "instructions", "choices"])?;
         let options = array_options(member(raw, "choices")?, false)?;
@@ -81,17 +83,14 @@ fn parse_question(raw: &[u8]) -> Result<Question<'_>> {
         }
         Kind::Score(options)
     } else {
-        return Err("unsupported Gemini question type");
+        return Err("unsupported OpenAI decision question type");
     };
     Ok(Question {
         name,
-        instructions,
+        instructions: Some(instructions),
         kind,
     })
 }
-
-const MAX_CHOICES: usize = 255;
-const MAX_QUESTIONS: usize = 128;
 
 fn choice(option: &[u8]) -> Result<OptionText<'_>> {
     Ok(OptionText {
@@ -139,6 +138,163 @@ fn array_options(raw: &[u8], score: bool) -> Result<Options<'_>> {
         len += 1;
     }
     Ok(Options::new(raw, len, if score { level } else { choice }))
+}
+
+pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answer<'a>> {
+    decision::document(reply, decision::REPLY_LIMIT)?;
+    if doc::member(reply, "error").is_some_and(|value| value != b"null") {
+        return Err("provider returned an error in a success response");
+    }
+    let raw_model = member(reply, "model")?;
+    string(raw_model, true)?;
+    let model = doc::text(raw_model).ok_or("invalid provider model")?;
+    let raw_usage = doc::member(reply, "usage").filter(|u| *u != b"null");
+    if let Some(usage) = raw_usage {
+        if usage.first() != Some(&b'{') {
+            return Err("invalid provider usage object");
+        }
+    }
+    let raw_answers = member(reply, "answers")?;
+    let mut answers: Slots<'a> = [None; MAX_SLOTS];
+    let mut count = 0usize;
+    for item in doc::Elems::new(raw_answers).ok_or("provider answers must be an array")? {
+        if count == request.question_count() {
+            return Err("provider answer count mismatch");
+        }
+        answers[count] = Some(item);
+        count += 1;
+    }
+    if count != request.question_count() {
+        return Err("provider answer count mismatch");
+    }
+    Ok(Answer::new(model, answers, verdict, raw_usage.map(usage)))
+}
+
+fn usage(usage: &[u8]) -> Usage<'_> {
+    let count = |name: &str| doc::member(usage, name).filter(|value| token(value).is_some());
+    Usage {
+        input_tokens: count("input_tokens"),
+        output_tokens: count("output_tokens"),
+        total_tokens: count("total_tokens"),
+    }
+}
+
+fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>> {
+    if let Some(expected_name) = question.name {
+        if let Some(got_name) = doc::member(answer, "name").filter(|v| *v != b"null") {
+            if !doc::same(got_name, expected_name) {
+                return Err("provider answer name mismatch");
+            }
+        }
+    }
+    let kind = member(answer, "type")?;
+    if doc::names(Some(kind), "refusal") {
+        return Err("provider refused decision question");
+    }
+    match &question.kind {
+        Kind::Predicate(_) => {
+            if !doc::names(Some(kind), "predicate") {
+                return Err("provider answer type mismatch");
+            }
+            let prob = member(answer, "probability")?;
+            probability(prob)?;
+            Ok(Verdict::Predicate { probability: prob })
+        }
+        Kind::Choice(options) => {
+            if !doc::names(Some(kind), "choice") {
+                return Err("provider answer type mismatch");
+            }
+            let chosen = member(answer, "choice")?;
+            let mut picked = None;
+            for (index, option) in options.iter().enumerate() {
+                let value = option?.value;
+                if doc::same(chosen, value) {
+                    picked = Some((index, value));
+                    break;
+                }
+            }
+            let (index, value) = picked.ok_or("unknown provider choice")?;
+            let confidence = member(answer, "confidence")?;
+            probability(confidence)?;
+            let probabilities = member(answer, "probabilities")?;
+            let slots = array_slots(probabilities, *options, false)?;
+            check_distribution(
+                &slots,
+                options.len(),
+                DistributionCheck {
+                    tolerance: classify::EXACT_SUM,
+                    pick: Some(index),
+                    strict_first_tie: false,
+                    score: None,
+                },
+            )?;
+            Ok(Verdict::Choice {
+                value,
+                confidence,
+                options: *options,
+                probabilities: Probabilities::from_array(
+                    probabilities,
+                    *options,
+                    false,
+                    judged_probability,
+                ),
+            })
+        }
+        Kind::Score(options) => {
+            if !doc::names(Some(kind), "score") {
+                return Err("provider answer type mismatch");
+            }
+            let score = member(answer, "score")?;
+            let number = doc::Decimal::from_json(score).ok_or("invalid score")?;
+            let max_level = [b'0' + (options.len() - 1) as u8];
+            if !number.is_between(b"0", &max_level) {
+                return Err("score outside rubric");
+            }
+            let confidence = member(answer, "confidence")?;
+            probability(confidence)?;
+            let probabilities = member(answer, "probabilities")?;
+            let slots = array_slots(probabilities, *options, true)?;
+            let level = core::str::from_utf8(score)
+                .ok()
+                .and_then(|text| text.parse::<f64>().ok())
+                .ok_or("invalid score")?;
+            let winner = check_distribution(
+                &slots,
+                options.len(),
+                DistributionCheck {
+                    tolerance: classify::EXACT_SUM,
+                    pick: None,
+                    strict_first_tie: false,
+                    score: Some((level, HALF_HUNDREDTH)),
+                },
+            )?;
+            Ok(Verdict::Score {
+                score,
+                confidence,
+                level: winner.index,
+                options: *options,
+                probabilities: Probabilities::from_array(
+                    probabilities,
+                    *options,
+                    true,
+                    judged_probability,
+                ),
+            })
+        }
+    }
+}
+
+/// Parses an OpenAI Decisions error body (`{"error": {"message": <string>, "code"?: ...}}`).
+pub(crate) fn error(reply: &[u8]) -> Result<FarError<'_>> {
+    decision::document(reply, decision::REPLY_LIMIT)?;
+    let error = member(reply, "error")?;
+    if error.first() != Some(&b'{') {
+        return Err("invalid provider error envelope");
+    }
+    let message = member(error, "message")?;
+    string(message, false)?;
+    let words = doc::text(message).ok_or("invalid provider error envelope")?;
+    Ok((doc::member(error, "code").and_then(doc::text), words))
 }
 
 const CLASSIFICATION_PROVENANCE: &[u8] =

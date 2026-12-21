@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Decisions plane (`module: decisions`): relays `jev`, `nanojev`, and `openai-decisions`
-//! requests, translates `POST /v1/decisions` for `gemini-decisions`, and serves `classify_v1`.
+//! Decisions plane (`module: decisions`): relays matching native decision pairs at zero overhead,
+//! cross-translates across `jev`, `nanojev`, `openai-decisions`, and `gemini-decisions` through
+//! one canonical decision IR, and serves `classify_v1`.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
