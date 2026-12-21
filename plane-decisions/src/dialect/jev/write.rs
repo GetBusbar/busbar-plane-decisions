@@ -1,11 +1,8 @@
-//! The `jev` writer: the classify contract rendered as a System One request.
+//! `jev` classify request and error envelope writer.
 
 use crate::ir::classify::Request;
 use crate::{codec, doc};
 
-/// The System One request `request` asks of a member, for `upstream` (else the caller's own
-/// model), appended to `out`: the model, the one question as a typed-question map, and the window
-/// as the state.
 pub(crate) fn classification(request: &Request, upstream: Option<&str>, out: &mut Vec<u8>) {
     let mut put = |piece: &[u8]| out.extend_from_slice(piece);
     put(br#"{"model":"#);
@@ -17,9 +14,6 @@ pub(crate) fn classification(request: &Request, upstream: Option<&str>, out: &mu
     put(b"}");
 }
 
-/// A refusal the kernel decided, its status and message unchanged, in System One's error
-/// envelope: a 422 as a whole-body validation failure, any other status as its `error_type`;
-/// handed to `put` a piece at a time.
 pub(crate) fn refusal(status: u16, text: &str, put: doc::Put<'_>) {
     if status == 422 {
         codec::put_validation_error_body(text, put);

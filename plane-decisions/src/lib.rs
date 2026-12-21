@@ -1,23 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The **decisions plane** (`module: decisions`, kind `plane`) on the MIN-3 plugin interface: a request
-//! routed by its model to a decision provider. The plane relays `jev`, `nanojev` and
-//! `openai-decisions` requests and translates `POST /v1/decisions` for the opt-in
-//! `gemini-decisions` profile.
-//!
-//! The plane maps the protocol and nothing else. It declares its routes, dialects
-//! and billable classes (no credential: it is the provider's `auth` binding in core); `request` reads the body for its model and answers FORWARD with that model as a
-//! want (core picks the provider, prices, retries and relays the credential); `upstream` encodes the one
-//! decision call at the member's path. Native relays splice the configured upstream model. Gemini translates
-//! supported decisions, and the versioned classifier encodes its message window and tiers for the selected
-//! dialect. `piece` relays a native response or renders the translated or classified result and reports usage. One `plugin!` line; the thin
-//! `busbar-plane-decisions-plugin` cdylib carries the `export!` line.
+//! Decisions plane (`module: decisions`): relays `jev`, `nanojev`, and `openai-decisions`
+//! requests, translates `POST /v1/decisions` for `gemini-decisions`, and serves `classify_v1`.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
 
-// The words and records of rare events, out of line and not on a request's way.
 mod cold;
 // busbar:request-path
 #[cfg_attr(
@@ -173,9 +162,7 @@ mod listing;
 )]
 mod reading;
 mod route_record;
-// Configuration validation and opening. Catalog rendering also reads the retained settings.
 mod settings;
-// The span walks the document code reads with.
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -194,24 +181,20 @@ mod settings;
 )]
 mod spans;
 
-/// The plane's one public item: the instance type `plugin!` opens.
+/// Decisions plane instance type exported by `plugin!`.
 pub use plane::Decisions;
 
 busbar_plugin_sdk::typed_plugin!(Plane, Decisions, former_names: "decisions");
 
-/// Test-only occurrence counters: how many times a per-request derivation ran, per test thread.
 #[cfg(test)]
 mod counts;
 
-/// The crate's tests that reach past [`PLUGIN`].
 #[cfg(test)]
 #[path = "tests/durable_strings.rs"]
 mod durable_strings;
-/// The head fields the plane reads are legal, unique and name no credential carrier.
 #[cfg(test)]
 #[path = "tests/head_read.rs"]
 mod head_read;
-/// The `/v1/decisions` limits at their boundaries.
 #[cfg(test)]
 #[path = "tests/limits.rs"]
 mod limits;

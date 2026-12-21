@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Writes `$CONFORMANCE_OUT/report.json` (busbar.conformance.report/1) for a row from the judge's
-//! own output (see `report.rs`). Called by the row's launcher in `testing/conformance/`:
-//!
-//!   conformance_report jev <out dir> <product suite dir>
-//!       <product suite dir> is what `busbar-conformance product suite decisions-jev` left: `verdict.json`
-//!       and jevcompat's own `subject.json`.
-//!   conformance_report jev-run <out dir> -- <busbar-conformance product suite decisions-jev ...>
-//!       the evidence-directory lock, the product tool, this report and the registered `verdict.json`.
-//!   conformance_report pytest <out dir> <name> <version> <commit> <expected cases>
-//!       <control log> <control exit> <negative log> <negative exit> <saw 404 peer: 0|1> <subject log> <subject exit>
-//!
-//! Exit 0 with the report written; exit 1 with the reason on stderr and NO report when the judge's output
-//! cannot be read (the row is then not-run: a count is never guessed).
+//! CLI writing `$CONFORMANCE_OUT/report.json` (`busbar.conformance.report/1`) for conformance launchers.
+//! Exits 1 with no report when judge output cannot be parsed.
 
 mod report;
 
@@ -31,7 +20,6 @@ fn write(out: &Path, text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Writes the report; `Ok` says whether our own assertion (every owed requirement passes) holds.
 fn jev(args: &[String]) -> Result<bool, String> {
     let [out, suite_dir] = args else {
         return Err(String::from(
@@ -126,11 +114,8 @@ fn pytest(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `jev-run <out dir> -- <product command...>`: owns the evidence directory (an exclusive lock held for the
-/// whole run, a symbolic link refused), clears the previous verdicts, runs the product tool, writes
-/// `report.json` from its output (none when it cannot be read) and the registered suite's `verdict.json`.
-/// Exit: 2 when the directory cannot be owned or the verdict written, else the product's exit, else 1 on a
-/// verdict that is not a pass.
+// Exclusively locks the evidence directory (rejecting symlinks), clears stale outputs, runs the
+// product tool, and writes `report.json` + registered `verdict.json`.
 fn jev_run(args: &[String]) -> ExitCode {
     let die = |why: String| {
         eprintln!("external-jev: {why}");
@@ -146,7 +131,7 @@ fn jev_run(args: &[String]) -> ExitCode {
             "usage: conformance_report jev-run <out dir> -- <command...>",
         ));
     };
-    // The caller's own final entry, trailing slashes and `/.` aside.
+    // Strip trailing slashes and `/.` so `symlink_metadata` inspects the directory entry itself.
     let mut entry = out.as_str();
     while entry.len() > 1 && (entry.ends_with('/') || entry.ends_with("/.")) {
         let cut = entry.rfind('/').unwrap_or(0);
@@ -266,7 +251,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Exercise the same file-to-report path without spawning a second compiler in tests.
 #[cfg(test)]
 pub(crate) fn test_jev(args: &[String]) -> Result<(), String> {
     jev(args).map(|_| ())

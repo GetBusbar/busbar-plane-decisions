@@ -1,77 +1,52 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Jev's `multipart/form-data` request (TypeSafe's published OpenAPI 0.2.0, `POST /v1/systemone`):
-//! the JSON request as the first part, named `request`, then each image as its own part, every
-//! part under a unique, non-empty name. The body grammar is RFC 2046 §5.1.1's; the form's, RFC
-//! 7578's.
-//!
-//! The plane relays the form under the caller's document type, with model splices and hook
-//! rewrites limited to the request part. It rejects a preamble, boundaries without a leading
-//! CRLF after the first boundary, folded part headers, repeated `Content-Type` or `Content-Disposition` within a
-//! part, repeated `name` parameters or the RFC 2231 `name*` spelling, backslashes in quoted
-//! parameters, and epilogues after the closing delimiter.
+//! Strict `multipart/form-data` parser for `jev` (`POST /v1/systemone`, RFC 2046 §5.1.1 / RFC 7578).
+//! Rejects ambiguous constructs (preambles, epilogues, folded/duplicate headers, `name*`, quoted
+//! backslashes) so the plane and upstream cannot disagree on part boundaries.
 
 use core::ops::Range;
 use std::collections::BTreeSet;
 
 use memchr::memmem;
 
-/// The media type a form is.
 const FORM_DATA: &[u8] = b"multipart/form-data";
-
-/// The media type the request part is (the spec's `encoding.request.contentType`).
 const JSON: &[u8] = b"application/json";
-
-/// The name the request part has, first.
 const REQUEST_PART: &[u8] = b"request";
-
-/// The longest boundary RFC 2046 §5.1.1 admits.
+// RFC 2046 §5.1.1 maximum boundary length.
 const BOUNDARY_MAX: usize = 70;
 
-/// The words a form whose document type names no valid boundary is refused in.
 pub(crate) const NO_BOUNDARY: &str =
     "The multipart request's content type names no valid boundary.";
 
-/// The words a body that is no well-formed form is refused in.
 pub(crate) const MALFORMED: &str =
     "The multipart request is not a well-formed multipart/form-data body.";
 
-/// The words a form whose first part is not the JSON request is refused in.
 pub(crate) const REQUEST_FIRST: &str =
     "The multipart request's first part must be the JSON request, named request.";
 
-/// The words a form with a part named twice, or not at all, is refused in.
 pub(crate) const PART_NAMES: &str =
     "Every part of the multipart request needs a unique, non-empty name.";
 
-/// The words a hook's rewrite is refused in when its document would split the form.
 pub(crate) const REWRITE_SPLITS: &str =
     "the rewrite's document holds the form's boundary; the plane refuses it";
 
-/// A form the plane read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Form {
-    /// The caller's document type, as sent: the far end reads the form under its boundary.
     pub(crate) content_type: Vec<u8>,
-    /// Where the boundary sits in [`Self::content_type`].
     boundary: Range<usize>,
-    /// Where the request part's content sits in the body.
     pub(crate) request: Range<usize>,
 }
 
 impl Form {
-    /// The request part's content in `body`, the form this was read from.
     pub(crate) fn document<'b>(&self, body: &'b [u8]) -> &'b [u8] {
         body.get(self.request.clone()).unwrap_or_default()
     }
 
-    /// `body` with the request part's content replaced by `content` (a hook's rewrite), where
-    /// `content` holds none of the form's delimiters: whether it was. Every other byte stays.
+    /// Replaces the `request` part in place, refusing content that would inject a form boundary.
     pub(crate) fn replace_request(&mut self, body: &mut Vec<u8>, content: &[u8]) -> bool {
         let boundary = &self.content_type[self.boundary.clone()];
-        // The content follows the CRLF that ends its part's header lines: it may neither hold a
-        // delimiter nor open with the boundary's dashes.
+        // Reject embedded delimiters or content starting with `--<boundary>` after the header CRLF.
         if delimiter(content, 0, boundary).is_some()
             || past_dash_boundary(content, 0, boundary).is_some()
             || body.get(self.request.clone()).is_none()
@@ -84,9 +59,7 @@ impl Form {
     }
 }
 
-/// Read the form and whether it has attachments when `types` names `multipart/form-data`.
-/// A form must have a single document type and be readable by both the plane and the far end.
-/// Returns `Ok(None)` for a request with no multipart document type.
+/// Parses a multipart form and reports whether attachment parts follow `request`; `Ok(None)` for non-multipart.
 pub(crate) fn read<'t>(
     types: impl Iterator<Item = &'t [u8]>,
     body: &[u8],
@@ -105,7 +78,6 @@ pub(crate) fn read<'t>(
     }
     let boundary = boundary_of(content_type)?;
     let (request, has_attachments) = request_part(body, &content_type[boundary.clone()])?;
-    // The form owns the document type it was read under: the session keeps it for every attempt.
     let mut form = Form {
         boundary,
         request,
@@ -115,19 +87,16 @@ pub(crate) fn read<'t>(
     Ok(Some((form, has_attachments)))
 }
 
-/// Whether a document type's media type is `multipart/form-data`.
 fn is_form(content_type: &[u8]) -> bool {
     media_type(content_type).eq_ignore_ascii_case(FORM_DATA)
 }
 
-/// A header value's media type: up to its first parameter, without surrounding space.
 fn media_type(value: &[u8]) -> &[u8] {
     let end = memchr::memchr(b';', value).unwrap_or(value.len());
     value[..end].trim_ascii()
 }
 
-/// Where a form's document type states its one boundary: 1 to 70 RFC 2046 `bchars`, not ending in
-/// a space.
+// RFC 2046 §5.1.1: 1..=70 `bchars`, not ending in space.
 fn boundary_of(content_type: &[u8]) -> Result<Range<usize>, &'static str> {
     let start = memchr::memchr(b';', content_type).unwrap_or(content_type.len());
     let mut found = None;
@@ -154,14 +123,12 @@ fn boundary_of(content_type: &[u8]) -> Result<Range<usize>, &'static str> {
     sound.then_some(at).ok_or(NO_BOUNDARY)
 }
 
-/// Find the request part's content range and whether any other parts are present.
 fn request_part(body: &[u8], boundary: &[u8]) -> Result<(Range<usize>, bool), &'static str> {
-    // No preamble: the body opens with the first boundary.
+    // Reject any preamble before the opening boundary.
     let mut at = past_dash_boundary(body, 0, boundary).ok_or(MALFORMED)?;
     let mut names = BTreeSet::new();
     let mut request = None;
     loop {
-        // Both delimiter forms allow transport padding. The closing delimiter can end at EOF.
         let closing = body.get(at..at + 2) == Some(&b"--"[..]);
         if closing {
             at += 2;
@@ -178,9 +145,7 @@ fn request_part(body: &[u8], boundary: &[u8]) -> Result<(Range<usize>, bool), &'
         }
         at = past_crlf(body, at).ok_or(MALFORMED)?;
         let (headers, content_start) = part_headers(body, at)?;
-        // The next delimiter, sought from the CRLF that opened the part: one inside the part's
-        // header lines, or made of the CRLF that ends them and content opening with the
-        // boundary, is a delimiter to a reader that splits the body first, so it is refused.
+        // Search from the CRLF opening the part so boundaries inside headers or at byte 0 of content fail closed.
         let content_end = delimiter(body, at - 2, boundary)
             .filter(|end| *end >= content_start)
             .ok_or(MALFORMED)?;
@@ -202,16 +167,12 @@ fn request_part(body: &[u8], boundary: &[u8]) -> Result<(Range<usize>, bool), &'
     }
 }
 
-/// The part headers the plane reads, each where its value sits.
 #[derive(Default)]
 struct PartHeaders {
     disposition: Option<Range<usize>>,
     content_type: Option<Range<usize>>,
 }
 
-/// A part's header lines from `at` to the empty line that ends them: the two the plane reads (each
-/// written once), and where the part's content starts. A line that is no `name: value` field, or
-/// holds a bare CR or LF, is refused.
 fn part_headers(body: &[u8], mut at: usize) -> Result<(PartHeaders, usize), &'static str> {
     let mut headers = PartHeaders::default();
     loop {
@@ -245,8 +206,7 @@ fn part_headers(body: &[u8], mut at: usize) -> Result<(PartHeaders, usize), &'st
     }
 }
 
-/// The `name` a part's `Content-Disposition: form-data; name=...` value (at `value` in `body`)
-/// states, written once and never in the `name*` spelling RFC 7578 §4.2 forbids.
+// Rejects `name*` per RFC 7578 §4.2 and duplicate `name` parameters.
 fn part_name(body: &[u8], value: Range<usize>) -> Result<Range<usize>, &'static str> {
     let line = &body[..value.end];
     let mut at = value.start;
@@ -286,10 +246,7 @@ fn part_name(body: &[u8], value: Range<usize>) -> Result<Range<usize>, &'static 
     name.ok_or(PART_NAMES)
 }
 
-/// The `; name=value` parameters of a header value from `at` (a `;`, or its end), each handed to
-/// `each` as where its name and its value sit (a quoted value without its quotes). A parameter
-/// that does not parse, or a quoted value holding a backslash or a control character (an escape
-/// two readers may read two ways), is `Err`.
+// Rejects backslashes and control chars inside quoted values to prevent parser discrepancies.
 fn params(
     bytes: &[u8],
     mut at: usize,
@@ -346,20 +303,16 @@ fn params(
     }
 }
 
-/// Past `--` and the boundary at `at`, where they are there.
 fn past_dash_boundary(body: &[u8], at: usize, boundary: &[u8]) -> Option<usize> {
     let end = at + 2 + boundary.len();
     let opens = body.get(at..at + 2) == Some(&b"--"[..]) && body.get(at + 2..end) == Some(boundary);
     opens.then_some(end)
 }
 
-/// Past the CRLF at `at`, where it is there.
 fn past_crlf(body: &[u8], at: usize) -> Option<usize> {
     (body.get(at..at + 2) == Some(&b"\r\n"[..])).then_some(at + 2)
 }
 
-/// Where the first delimiter (CRLF, `--`, the boundary) at or after `from` starts: the end of the
-/// content before it. Each place the boundary occurs is judged, overlapping ones too.
 fn delimiter(body: &[u8], from: usize, boundary: &[u8]) -> Option<usize> {
     let finder = memmem::Finder::new(boundary);
     let mut search = from + 4;
@@ -372,12 +325,12 @@ fn delimiter(body: &[u8], from: usize, boundary: &[u8]) -> Option<usize> {
     }
 }
 
-/// An RFC 9110 `tchar`.
+// RFC 9110 `tchar`.
 fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-/// An RFC 2046 `bchars` character.
+// RFC 2046 `bchars`.
 fn bchar(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&b)
 }

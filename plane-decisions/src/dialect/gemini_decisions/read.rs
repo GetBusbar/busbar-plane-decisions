@@ -1,5 +1,4 @@
-//! The `gemini-decisions` answer reader: Gemini's native Decisions answer, judged against the
-//! decision IR it answers and stated as the IR's answer, borrowing the far end's bytes.
+//! `gemini-decisions` response reader into the decision and classify IRs.
 
 use crate::doc;
 use crate::ir::classify;
@@ -8,9 +7,6 @@ use crate::ir::decision::{
     Request, Result, Usage, Verdict,
 };
 
-/// The far end's `reply` to `request`, judged as a whole (its bounds, its error member, its
-/// modality counts, one answer per question) and stated as the IR's answer; each question's
-/// answer is judged as it is reached ([`verdict`]).
 pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answer<'a>> {
     decision::document(reply, decision::REPLY_LIMIT)?;
     if doc::member(reply, "error").is_some_and(|value| value != b"null") {
@@ -25,8 +21,6 @@ pub(crate) fn answer<'a>(request: &Request<'_>, reply: &'a [u8]) -> Result<Answe
     if doc::member_count(answers) != Some(count) {
         return Err("provider answer count mismatch");
     }
-    // Each question's answer is found in this one walk, keyed by its id: never by a walk of the
-    // whole answers per question.
     let answers = decision::slots(answers, |name| id_index(name, Some(b'q')))?;
     Ok(Answer::new(
         super::MODEL,
@@ -70,8 +64,7 @@ fn validate_modality_usage(usage: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The counts the plane's answer states as they are: the input count; the output count only
-/// where it is zero (a decision writes no tokens); the total only where it is the input count.
+// Output tokens only propagate when 0 (decisions emit no tokens); total only when equal to input.
 fn usage(usage: &[u8]) -> Usage<'_> {
     let count = |name: &str| doc::member(usage, name).filter(|value| token(value).is_some());
     let input = count("total_input_tokens");
@@ -85,8 +78,6 @@ fn usage(usage: &[u8]) -> Usage<'_> {
     }
 }
 
-/// `answer`, the far end's answer to `question`, judged against it. [`answer`] has already checked
-/// that the reply has unique member names.
 fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>> {
     match &question.kind {
         Kind::Predicate => {
@@ -179,13 +170,11 @@ fn verdict<'b>(answer: &'b [u8], question: &Question<'b>) -> Result<Verdict<'b>>
     }
 }
 
-/// A probability the far end states for an option: a number from 0 to 1.
 fn judged(raw: &[u8]) -> Result<()> {
     probability(raw).map(|_| ())
 }
 
-// The guide shows distributions summing to 0.999 and 1.01. Bound the total drift even
-// for 255 choices, where half a hundredth per option would admit an all-zero answer.
+// Gemini docs show display-rounded sums of 0.999..=1.01; cap total drift even at 255 choices.
 const SUM_TOLERANCE: f64 = 0.01;
 const HALF_HUNDREDTH: f64 = 0.005;
 
@@ -202,9 +191,6 @@ fn check_confidence(reported: f64, winner: f64) -> Result<()> {
     Ok(())
 }
 
-/// A choice or score answer's `count` probabilities judged as one distribution, in one walk: they
-/// sum to one within Google's display rounding, the `pick`ed option is at least as likely as any
-/// other, and a `score` is their probability-weighted level.
 fn distribution(
     probabilities: &[u8],
     count: usize,
@@ -269,8 +255,6 @@ fn extra_score(mut mass: f64, rooms: impl Iterator<Item = (usize, f64)>) -> f64 
     extra
 }
 
-/// The place a member name states, compared decoded: `prefix` and three digits (`q007`, `c012`, as
-/// [`id`] writes them), or with no prefix one digit (a rubric point); `None` for any other name.
 fn id_index(raw_name: &[u8], prefix: Option<u8>) -> Option<usize> {
     let mut name = doc::Unescaped::of(raw_name);
     if let Some(prefix) = prefix {
@@ -292,15 +276,9 @@ fn probability(raw: &[u8]) -> Result<doc::Decimal<'_>> {
         .ok_or("invalid provider probability")
 }
 
-/// The members that close the normalized classify answer of a Gemini Decisions member.
 const CLASSIFICATION_PROVENANCE: &[u8] =
     br#","schema":"gemini-choice-v1","source":"gemini-decisions","version":1}"#;
 
-/// A native Decisions answer `value` to the classify request [`super::write::classification`]
-/// wrote, read into the contract: `answers` holds exactly the one question it asked, of type
-/// `choice`, whose `choice` names one tier by its criterion key; `confidence` is a number from 0
-/// to 1 and `probabilities` names every criterion key once and nothing else (Google requires both
-/// of a `choice` answer). [`classify::Request::normalize`] has already checked for unique names.
 pub(crate) fn classification<'a>(
     request: &classify::Request,
     value: &'a [u8],

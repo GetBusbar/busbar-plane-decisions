@@ -1,5 +1,4 @@
-//! The `gemini-decisions` request writer: the decision IR rendered as Gemini's native Decisions
-//! request; no networking, credentials or pricing.
+//! `gemini-decisions` request writer and OpenAI-shaped error envelope renderer.
 
 use std::borrow::Cow;
 
@@ -15,11 +14,8 @@ const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
 const MEDIA_URL_HEADER_LIMIT: usize = 256;
 const INLINE_MEDIA_REQUIRED: &str = "remote media is unsupported; supply an inline base64 data URL";
 
-/// Why a request for another model is not encoded: the dialect's requests are for [`super::MODEL`].
 const MODEL_REQUIRED: &str = "Gemini Decisions requires upstream model gemini-decision-1";
 
-/// Why a classify window with an assistant turn reaches no Gemini member: Gemini's `input` is
-/// content with no role, and an assistant turn is never sent as the user's.
 const NO_ROLES: &str = "Gemini Decisions input carries no role: a classify window with an assistant message has no gemini-decisions request";
 
 const MULTI_TURN_INSTRUCTIONS: &str = "Select the tier that best describes the complexity of the JSON field latest_user_request, using the context array only as background.";
@@ -93,11 +89,6 @@ pub(crate) fn encode(request: &Request<'_>, model: &str, bytes: &mut Vec<u8>) ->
     out.finish()
 }
 
-/// The native request a classify `request` asks of a member, for `upstream` (else the caller's own
-/// model), appended to `out`, or why it has none. One text part carries the user-only window,
-/// and one `choice` question has the tiers as criteria in label order, each the option text
-/// `{value, description}` [`encode`] writes for a decision option (the tier label as `value`, its
-/// criterion JSON text as `description`, as the `openai-decisions` writer states a tier).
 pub(crate) fn classification(
     request: &classify::Request,
     upstream: Option<&str>,
@@ -469,9 +460,6 @@ fn emit_media(
     Ok(())
 }
 
-/// An error, its status and words unchanged, in the Decisions error envelope (OpenAI's `Error`:
-/// `type` by the status, `code` as given or `null`, `message`, `param` `null`), handed to `put` a
-/// piece at a time.
 pub(crate) fn error(status: u16, code: Option<&str>, text: &str, put: doc::Put<'_>) {
     let kind = match status {
         401 => "authentication_error",

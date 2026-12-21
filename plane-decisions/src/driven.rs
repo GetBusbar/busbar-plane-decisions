@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! This plane's own vocabulary and document handling: its dialects, routes and billable classes, a
-//! hook's rewrite and the caller's relayed fields. The caller's request is read in
-//! [`crate::ir::request`], refusals are rendered in their dialect's envelope
-//! ([`crate::dialect::refusal_body`]) and the far end's answer is read in [`crate::reading`].
+//! Plane vocabulary, billable classes, hook rewrites, and relayed header filtering.
 
 use crate::codec::{CONTENT_TYPE_JSON, FIELD_CONTENT_TYPE};
 use crate::doc::{self, ObjectIndex, Scratch, Spelled, Unescaped};
@@ -16,10 +13,9 @@ use std::ops::Range;
 use crate::reading::{count, Units};
 pub use crate::reading::{FarEndReading, Source, UnreadableUsage};
 
-/// The plane's static facts, as data.
+/// Static ledger class vocabulary for the decisions plane.
 pub mod tail {
-    /// The billable classes (the generic ledger's things), in index order: the decision count, the
-    /// request fee (a count of 0 or 1), and the far end's input and output tokens.
+    /// Billable ledger classes in index order.
     pub const BILLABLE_CLASSES: &[&str] = &[
         CLASS_DECISION,
         CLASS_REQUEST,
@@ -27,44 +23,35 @@ pub mod tail {
         CLASS_OUTPUT_TOKENS,
     ];
 
-    /// The class a success's decision count is billed in: the hosted provider's `/usage/units`, the
-    /// upstream's own `/execution/states` for `nanojev`, or none (an absent count is stated unread). It is the
-    /// durable string the ledger carries.
+    /// Durable decision-count ledger class.
     pub const CLASS_DECISION: &str = "decision";
 
-    /// The request fee class: one on a successful legacy decision. Native-token responses and
-    /// failed units do not incur this fee.
+    /// Per-request fee class (incurred once on successful legacy decisions).
     pub const CLASS_REQUEST: &str = "request";
 
-    /// The far end's input tokens, where its answer reports them (`/usage/input_tokens`).
     const CLASS_INPUT_TOKENS: &str = "input_tokens";
-
-    /// The far end's output tokens, where its answer reports them (`/usage/output_tokens`).
     const CLASS_OUTPUT_TOKENS: &str = "output_tokens";
 
-    /// The index of [`CLASS_DECISION`] in [`BILLABLE_CLASSES`].
+    /// Index of [`CLASS_DECISION`] in [`BILLABLE_CLASSES`].
     pub const CLASS_DECISION_INDEX: u32 = 0;
 
-    /// The index of [`CLASS_REQUEST`] in [`BILLABLE_CLASSES`].
+    /// Index of [`CLASS_REQUEST`] in [`BILLABLE_CLASSES`].
     pub const CLASS_FEE_INDEX: u32 = 1;
 
-    /// The index of `CLASS_INPUT_TOKENS` in [`BILLABLE_CLASSES`].
+    /// Index of `input_tokens` in [`BILLABLE_CLASSES`].
     pub const CLASS_INPUT_TOKENS_INDEX: u32 = 2;
 
-    /// The index of `CLASS_OUTPUT_TOKENS` in [`BILLABLE_CLASSES`].
+    /// Index of `output_tokens` in [`BILLABLE_CLASSES`].
     pub const CLASS_OUTPUT_TOKENS_INDEX: u32 = 3;
 
-    /// The token classes (the classes of [`BILLABLE_CLASSES`] past `decision` and `request`), in index order: the members
-    /// of the one unit sum this plane declares.
+    /// Token ledger classes aggregated into [`TOKENS_SUM`].
     pub const TOKEN_CLASSES: [&str; 2] = [CLASS_INPUT_TOKENS, CLASS_OUTPUT_TOKENS];
 
-    /// The one unit sum this plane declares (D_LEDGER_SUM): the count of its two token classes
-    /// together, a unit in the same list as the classes, priced, limited and budgeted under this
-    /// name. `decision` and `request` are units already, as classes.
+    /// Ledger sum combining input and output token classes.
     pub const TOKENS_SUM: &str = "tokens";
 }
 
-/// A protocol's index in [`crate::dialect::DIALECTS`], where this plane speaks it.
+/// Returns the [`crate::dialect::DIALECTS`] index for `protocol`.
 #[must_use]
 pub fn dialect_of(protocol: &str) -> Option<u32> {
     crate::dialect::DIALECTS
@@ -73,8 +60,7 @@ pub fn dialect_of(protocol: &str) -> Option<u32> {
         .and_then(|i| u32::try_from(i).ok())
 }
 
-/// Which route core matched: its dialect and op class, where it is one of
-/// [`crate::dialect::ROUTES`].
+/// Returns `(dialect_index, op_class)` for a declared route id.
 #[must_use]
 pub fn route_of(route: u32) -> Option<(u32, &'static str)> {
     crate::dialect::ROUTES
@@ -83,7 +69,7 @@ pub fn route_of(route: u32) -> Option<(u32, &'static str)> {
         .map(|(_, _, dialect, op)| (*dialect, *op))
 }
 
-/// The dialect whose route `path` names (a query is not the path), where one does.
+/// Returns the dialect index for a route path (ignoring any query string).
 #[must_use]
 pub fn dialect_at(path: &str) -> Option<u32> {
     #[cfg(test)]
@@ -95,22 +81,17 @@ pub fn dialect_at(path: &str) -> Option<u32> {
         .map(|(_, _, dialect, _)| *dialect)
 }
 
-/// A request target's path: the target up to its query, if it has one.
 fn path_of(target: &str) -> &str {
     target.split_once('?').map_or(target, |(path, _)| path)
 }
 
-/// The characters of a request document, as the hook view counts them: every byte that begins
-/// one. The request is UTF-8 by the time it is counted ([`crate::ir::request::read_model`]).
+/// Counts UTF-8 scalar values in a validated request document.
 #[must_use]
 pub fn chars_of(request: &[u8]) -> usize {
     request.iter().filter(|b| **b & 0xC0 != 0x80).count()
 }
 
-/// The document a request-stage hook's rewrite names (the rewrite JSON, `{"messages": [...],
-/// "tools": [...]}`, as the kernel hands it): the last message whose `content` is a JSON object,
-/// or a string holding one. An object without either `content` or `role` supplies the document
-/// directly. A `content` field always identifies a wrapper, including on a roleless entry.
+// Extracts the last JSON object from `messages` (unwrapping `content`, or using roleless objects directly).
 fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
     if !valid(rewrite) {
         return None;
@@ -138,7 +119,6 @@ fn rewrite_document(rewrite: &[u8]) -> Option<Cow<'_, [u8]>> {
     document
 }
 
-/// The text the string `quoted` spells, where it is a JSON document whose root is an object.
 fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
     let inner = quoted.get(1..quoted.len().checked_sub(1)?)?;
     let text = if inner.contains(&b'\\') {
@@ -153,37 +133,32 @@ fn text_object(quoted: &[u8]) -> Option<Cow<'_, [u8]>> {
     (valid(&text) && doc::trimmed(&text)?.first() == Some(&b'{')).then_some(text)
 }
 
-/// A rewrite the plane will not apply: its document names a top-level `model` other than the model
-/// the request is routed over. The model is no rewritable member (a rewrite never switches the
-/// provider a request goes to); the plane REFUSES it, and the kernel refuses the unit, never
-/// forwarding the body un-rewritten (IF section 8.6, `rewrite`).
+/// Rejected hook rewrite that attempted to change the routed `model`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRewritten {
-    /// The prefix of the model name to log, or a marker for its kind.
+    /// Bounded prefix of the rewritten model value, or a kind marker, for logging.
     pub named: Cow<'static, str>,
 }
 
-/// A rewrite that cannot be applied, and how the plane answers it.
+/// Reason a hook rewrite could not be applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotApplied {
-    /// The document names another model: REFUSED, and the kernel refuses the unit.
+    /// Rewrite changed `model`, which is forbidden so hooks cannot switch providers.
     Model(ModelRewritten),
-    /// The document cannot be rewritten. The plane returns an invalid-input refusal
-    /// before the candidate body is sent.
+    /// Rewrite payload or original body was invalid.
     Fault,
 }
 
-/// What an applied rewrite leaves of the request.
+/// Outcome of applying a hook rewrite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rewrite {
-    /// The caller's own bytes are the request.
+    /// Original request bytes are unchanged.
     Unchanged,
-    /// The request is what the [`Scratch`] holds.
+    /// Rewritten request bytes were written to [`Scratch`].
     Replaced,
 }
 
-/// How a rewrite's validated model is logged: the first 64 decoded characters of a string or
-/// normalized number, or a marker for its kind (its value may carry decision content).
+// Truncates the logged model value to 64 chars so decision payloads cannot flood logs.
 fn describe(named: &[u8], scratch: &mut Scratch) -> Cow<'static, str> {
     const MAX_CHARS: usize = 64;
     let prefix = &mut scratch.out;
@@ -224,10 +199,7 @@ fn is_model(key: &[u8]) -> bool {
     Spelled(key) == Spelled(MODEL_KEY)
 }
 
-/// A rewrite applied in the dialect: the rewrite's document ([`rewrite_document`]) replaces the
-/// request wholesale. Where it changes the request, the new request is built in `scratch`.
-/// `caller_model` is the model the caller's request names, as its one read found it: a rewrite
-/// may name it, or the `routed` entry, and no other. A body that does not parse is a FAULT.
+/// Applies a hook rewrite into `scratch`, refusing any rewrite that alters the routed `model`.
 pub fn rewritten_read(
     body: &[u8],
     caller_model: Option<&ModelRead>,
@@ -271,15 +243,10 @@ pub fn rewritten_read(
     result.map(Some)
 }
 
-/// Whether no object in the JSON value `bytes` repeats a member name (compared decoded, so an
-/// escaped spelling is the same name). The value is one already known to be valid ([`valid`]);
-/// an object that does not scan counts as repeating.
+/// Returns true if no JSON object in validated `bytes` repeats a decoded member name.
 pub(crate) fn unique_names(bytes: &[u8]) -> bool {
     use crate::spans::{past_ws, string_end, value_end};
-    /// One past the value at `at` when no object in it repeats a name. Each container is walked
-    /// once, its members' ends found by walking them: a nested value is never skipped over first
-    /// and walked again, so the work is the document's length, however deep it nests. The most
-    /// nested containers walked is the same bound every body is read to.
+    // Single-pass recursion avoids quadratic rescanning of nested containers.
     fn walk(b: &[u8], at: usize, depth: usize) -> Option<usize> {
         if depth > MAX_PARSE_DEPTH {
             return None;
@@ -323,16 +290,14 @@ pub(crate) fn unique_names(bytes: &[u8]) -> bool {
                     }
                 }
             }
-            // A string or a number holds no names: it is passed by its own end alone.
             _ => value_end(b, start),
         }
     }
     walk(bytes, 0, 0).is_some()
 }
 
-/// Keep the caller's document as written where it is unchanged and has no repeated names. A
-/// replacement writes the retained members (including `model`) in the caller's last-occurrence
-/// order, then adds the members the caller did not send, in decoded name order.
+// Preserves original bytes when unchanged with unique keys; otherwise preserves caller last-occurrence
+// order for retained members and appends new members in decoded key order.
 fn apply_document(
     current: &ObjectIndex<'_>,
     document: &ObjectIndex<'_>,
@@ -427,21 +392,18 @@ fn write_key(out: &mut Vec<u8>, first: &mut bool, key: &[u8]) {
     out.push(b':');
 }
 
-/// The request bound for the far end, answered to an ATTEMPT piece.
+/// Static upstream request template for a dialect attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FarEndRequest {
-    /// The verb, explicit.
+    /// HTTP method.
     pub verb: &'static str,
-    /// The target, explicit.
+    /// Upstream target path.
     pub target: &'static str,
-    /// The dialect fields. The credential is never the plane's: core adds it from the provider's
-    /// own `auth` binding.
+    /// Plane-owned headers (credentials are injected by core from the provider `auth` binding).
     pub fields: [(&'static str, &'static [u8]); 1],
 }
 
-/// Answer an ATTEMPT piece of a unit of `dialect`: the same request on every attempt, whichever
-/// member the kernel picked, at the verb and path of the dialect's claim; `None` for a dialect no
-/// claim names.
+/// Returns the static upstream request template for `dialect`.
 #[must_use]
 pub fn attempt_request(dialect: u32) -> Option<FarEndRequest> {
     let (verb, target, _) = crate::dialect::CLAIMS
@@ -455,23 +417,18 @@ pub fn attempt_request(dialect: u32) -> Option<FarEndRequest> {
     })
 }
 
-/// THE CALLER FIELDS THE FAR END NEVER RECEIVES: the ones the plane writes itself (the document
-/// type), the one naming the hop (`host`), and `accept-encoding` so the body stays readable. The credential carriers and hop-by-hop fields
-/// (core's never-kept set) never reach the plane: busbar keeps
-/// them off every arrival.
+// Plane-stripped headers (`accept-encoding` is dropped so relayed responses remain scannable).
 pub(crate) const NOT_RELAYED: &[&str] = &[FIELD_CONTENT_TYPE, "host", "accept-encoding"];
 
-/// The caller's fields the far end receives, held in one buffer per unit: each field's name
-/// (lowercased) and value, back to back, and where each ends.
+/// Filtered caller headers stored contiguously in a single buffer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelayedFields {
     bytes: Vec<u8>,
-    /// Per field, `(end of its name, end of its value)` in `bytes`.
     ends: Vec<(usize, usize)>,
 }
 
 impl RelayedFields {
-    /// Every field, `(name, value)`, in the caller's order.
+    /// Iterates over `(lowercased_name, value)` pairs in arrival order.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> + '_ {
         let mut from = 0;
         self.ends.iter().map(move |&(name, value)| {
@@ -482,7 +439,6 @@ impl RelayedFields {
     }
 }
 
-/// Whether the caller's field `name` reaches the far end.
 fn relayed(name: &[u8]) -> bool {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::FIELD_JUDGEMENTS);
@@ -491,10 +447,7 @@ fn relayed(name: &[u8]) -> bool {
         .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
 }
 
-/// The caller's fields the far end receives, in the order the caller sent them, a repeated name
-/// keeping every value: every field the host lent but [`NOT_RELAYED`]'s (a same-dialect relay
-/// passes every header but the governed set; busbar keeps the credential carriers off the arrival).
-/// Each field is judged once.
+/// Filters caller headers for direct relay, preserving order and duplicates, judging each header once.
 #[must_use]
 pub fn relayed_fields<'f, I>(caller: I) -> RelayedFields
 where
@@ -505,8 +458,7 @@ where
     let Some((first_name, first_value)) = fields.find(|(name, _)| relayed(name)) else {
         return RelayedFields::default();
     };
-    // Sized for the first surviving field and the remaining fields: requests carrying only
-    // filtered headers allocate nothing, and each field is still judged once.
+    // Defer allocation until at least one header survives filtering, while judging each header once.
     let (mut size, mut count) = (first_name.len() + first_value.len(), 1);
     for (name, value) in fields.clone() {
         size += name.len() + value.len();
