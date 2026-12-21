@@ -81,7 +81,11 @@ mod tests {
     #[test]
     fn the_schema_owns_the_member_keys_core_forwards() {
         use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
+        fn json_val<V: JsonContainerTrait + JsonValueTrait>(v: &V) -> &V {
+            v
+        }
         let schema: Value = busbar_plugin_sdk::json::parse_str(SCHEMA).expect("the schema is JSON");
+        let schema = json_val(&schema);
         assert_eq!(schema["type"].as_str(), Some("object"));
         assert_eq!(
             schema["properties"]["models"]["additionalProperties"]["$ref"].as_str(),
@@ -93,7 +97,10 @@ mod tests {
             "a member's value is not constrained"
         );
         let properties = member["properties"].as_object().expect("the member keys");
-        let mut owned: Vec<&str> = properties.iter().map(|(key, _)| key).collect();
+        let mut owned: Vec<&str> = properties
+            .iter()
+            .map(|(key, _)| AsRef::<str>::as_ref(key))
+            .collect();
         owned.sort_unstable();
         assert_eq!(
             owned,
@@ -109,7 +116,7 @@ mod tests {
             .filter_map(|(key, property)| {
                 property
                     .get("x-busbar-role")
-                    .map(|role| (key, role.as_str()))
+                    .map(|role| (AsRef::<str>::as_ref(key), role.as_str()))
             })
             .collect();
         assert_eq!(roles, [("upstream_model", Some("upstream-name"))]);
