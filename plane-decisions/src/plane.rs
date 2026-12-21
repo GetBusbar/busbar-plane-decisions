@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use busbar_plugin_sdk::host::level;
 use busbar_plugin_sdk::plane;
 use busbar_plugin_sdk::typed::plane::{
-    Answer as Rec, Answers, Body, Items, Out, Piece, Plane, Req, Res, Sink, Staged, Target,
+    Answer as Rec, Answers, Body, Held, Items, Out, Piece, Plane, Req, Res, Sink, Staged, Target,
     LU_TRUNCATED, LU_UNREADABLE, MICROS,
 };
 use busbar_plugin_sdk::typed::{fact, failed, refused, Ctx, Describe, Endpoints, Fail, Plugin};
@@ -109,7 +109,9 @@ pub struct Session {
     dialect: u32,
     /// The classification request, on the classification route.
     classification: Option<classify::Request>,
-    /// The request body, as the caller sent it (or as a hook's rewrite left it).
+    /// Zero-copy held request body when core offered `RQ_BODY_HELD`.
+    held_body: Option<Held>,
+    /// The request body when not held zero-copy or after a hook's rewrite replaces it.
     body: Vec<u8>,
     /// Jev's `multipart/form-data` request: the caller's document type and where the JSON request
     /// part sits in `body`. `None`: `body` is the JSON request itself.
@@ -317,14 +319,14 @@ impl Plane for Decisions {
     type Session = Session;
     const METHODS: u64 = METHODS;
 
-    fn request(&self, _cx: Ctx, req: &Req, body: Body, out: &mut Out) -> Res<Session> {
+    fn request(&self, _cx: Ctx, req: &Req, lent: Body, out: &mut Out) -> Res<Session> {
         let Some((dialect, op)) = driven::route_of(req.route()) else {
             return Err(Fail::refused_because(
                 refused::R_NOT_FOUND,
                 "the request names no route this plane declares",
             ));
         };
-        let whole = body.get();
+        let whole = lent.get();
         let mut session = Session {
             dialect,
             ..Session::default()
@@ -359,31 +361,21 @@ impl Plane for Decisions {
         // What the route's dialect asks of its request beyond the one read, as its reader
         // states it.
         let rules = crate::dialect::request(dialect);
-        let refused = match op {
-            ops::OP_CLASSIFY => match classify::Request::parse(body) {
-                Ok(request) => {
-                    session.classification = Some(request);
-                    None
+        if op == ops::OP_CLASSIFY {
+            match classify::Request::parse(body) {
+                Ok(request) => session.classification = Some(request),
+                Err(why) => {
+                    respond_local(out, dialect, 400, why)?;
+                    return Ok(session);
                 }
-                Err(why) => Some(why),
-            },
-            _ => rules
-                .bound
-                .and_then(|limit| decision::bounded(body, limit).err()),
-        };
-        if let Some(why) = refused {
-            respond_local(out, dialect, 400, why)?;
-            return Ok(session);
+            }
         }
         // The body is read whole once, here: it is valid, what model it names, and where. A dialect
         // that bounds its request judges its document on the same read: sound, then naming a model.
         let facts = crate::dialect::read_facts(dialect, body);
         if rules.bound.is_some() {
             let missing = matches!(facts.model, Ok(None)).then_some(request::MISSING_MODEL);
-            if let Some(why) = decision::distinct(facts.model.is_ok(), facts.document)
-                .err()
-                .or(missing)
-            {
+            if let Some(why) = facts.document_error.or(missing) {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
@@ -424,7 +416,11 @@ impl Plane for Decisions {
             .flatten()
             .map(|(model, at)| (model, shifted(at, offset)))
             .unzip();
-        session.body.extend_from_slice(whole);
+        if let Some(held) = lent.hold() {
+            session.held_body = Some(held);
+        } else {
+            session.body.extend_from_slice(whole);
+        }
         Ok(session)
     }
 
@@ -460,9 +456,12 @@ impl Plane for Decisions {
                 upstream,
                 &mut s.encoded,
             )),
-            None => {
-                crate::dialect::write_request(dialect, &s.body, target.member(), &mut s.encoded)
-            }
+            None => crate::dialect::write_request(
+                dialect,
+                body_slice(s.held_body.as_ref(), &s.body),
+                target.member(),
+                &mut s.encoded,
+            ),
         };
         if let Some(Err(why)) = translated {
             s.encoded.clear();
@@ -470,7 +469,7 @@ impl Plane for Decisions {
             return decline(out, why);
         }
         let routed = if translated.is_none() && s.model_at.is_some() {
-            match crate::dialect::routed_parts(dialect, &s.body) {
+            match crate::dialect::routed_parts(dialect, body_slice(s.held_body.as_ref(), &s.body)) {
                 Ok(parts) => parts,
                 Err(why) => {
                     s.candidate_preparation.record_decline(why);
@@ -511,19 +510,20 @@ impl Plane for Decisions {
                 }
             }
         }
+        let body = body_slice(s.held_body.as_ref(), &s.body);
         if translated.is_some() {
             out.up_body(&s.encoded)?;
         } else if let Some(parts) = routed {
             out.up_body_parts(&parts)?;
         } else if let Some(parts) = request::splice_parts(
-            &s.body,
+            body,
             s.named.as_ref().zip(s.model_at),
             upstream,
             &mut s.encoded,
         ) {
             out.up_body_parts(&parts)?;
         } else {
-            out.up_body(&s.body)?;
+            out.up_body(body)?;
         }
         s.candidate_preparation = CandidatePreparation::Prepared;
         Ok(())
@@ -564,10 +564,8 @@ impl Plane for Decisions {
         };
         let mut scratch = doc::Scratch::default();
         // In a form, the hook's document is the request part's: the image parts stay as sent.
-        let document = s
-            .form
-            .as_ref()
-            .map_or(&s.body[..], |form| form.document(&s.body));
+        let body = body_slice(s.held_body.as_ref(), &s.body);
+        let document = s.form.as_ref().map_or(body, |form| form.document(body));
         match driven::rewritten_read(
             document,
             s.named.as_ref(),
@@ -576,9 +574,15 @@ impl Plane for Decisions {
             &mut scratch,
         ) {
             Ok(Some(driven::Rewrite::Replaced)) => {
-                if let Some(limit) = crate::dialect::request(s.dialect).bound {
-                    decision::document(&scratch.out, limit)
-                        .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
+                let facts = crate::dialect::read_facts(s.dialect, &scratch.out);
+                let (model_at, document_error) = (
+                    facts.model.ok().flatten().map(|(_, at)| at),
+                    facts.document_error,
+                );
+                if crate::dialect::request(s.dialect).bound.is_some() {
+                    if let Some(why) = document_error {
+                        return Err(Fail::refused_because(refused::R_INVALID, why));
+                    }
                 }
                 // Both the upstream writer and response reader use the parsed classification.
                 // Validate the replacement before changing the session.
@@ -588,13 +592,19 @@ impl Plane for Decisions {
                     .then(|| classify::Request::parse(&scratch.out))
                     .transpose()
                     .map_err(|why| Fail::refused_because(refused::R_INVALID, why))?;
-                let model_at = crate::dialect::read_facts(s.dialect, &scratch.out)
-                    .model
-                    .ok()
-                    .flatten()
-                    .map(|(_, at)| at);
                 let offset = match &mut s.form {
                     Some(form) => {
+                        if let Some(held) = s.held_body.as_ref() {
+                            if !form.accepts_request(held.get(), &scratch.out) {
+                                return Err(Fail::refused_because(
+                                    refused::R_INVALID,
+                                    crate::dialect::REWRITE_SPLITS,
+                                ));
+                            }
+                            s.body.clear();
+                            s.body.extend_from_slice(held.get());
+                            s.held_body = None;
+                        }
                         if !form.replace_request(&mut s.body, &scratch.out) {
                             return Err(Fail::refused_because(
                                 refused::R_INVALID,
@@ -604,6 +614,7 @@ impl Plane for Decisions {
                         form.request.start
                     }
                     None => {
+                        s.held_body = None;
                         s.body = scratch.out;
                         0
                     }
@@ -815,7 +826,12 @@ impl Decisions {
         let result = if s.overflow {
             Err("provider decision response exceeds byte limit")
         } else if (200..300).contains(&status) {
-            crate::dialect::read_answer(s.far_dialect, &s.body, &s.classified, &mut s.encoded)
+            crate::dialect::read_answer(
+                s.far_dialect,
+                body_slice(s.held_body.as_ref(), &s.body),
+                &s.classified,
+                &mut s.encoded,
+            )
         } else {
             // The far end's error is never relayed in its own envelope: the caller reads its
             // route's error document (`error_body`, the one place a caller's error shape is
@@ -895,6 +911,11 @@ fn write_status_fields(status: u32, bytes: &[u8], out: &mut impl Sink) -> Res {
         }
     }
     Ok(())
+}
+
+/// Borrows the retained request body, preferring the zero-copy held slice when present.
+fn body_slice<'a>(held: Option<&'a Held>, owned: &'a [u8]) -> &'a [u8] {
+    held.map_or(owned, Held::get)
 }
 
 /// `at`, a place in a form's request part, as a place in the whole body (`offset`: the part's start).

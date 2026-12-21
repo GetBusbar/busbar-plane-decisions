@@ -11,6 +11,10 @@ pub(crate) fn facts(body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
     crate::ir::decision::RequestFacts::read(body)
 }
 
+pub(crate) fn bounded_facts(body: &[u8], limit: usize) -> crate::ir::decision::RequestFacts<'_> {
+    crate::ir::decision::RequestFacts::read_bounded(body, limit)
+}
+
 const TOP: [&str; 6] = ["model", "input", "questions", "images", "audio", "videos"];
 
 pub(crate) fn request(body: &[u8]) -> Result<Request<'_>> {
@@ -105,7 +109,7 @@ fn level(option: &[u8]) -> Result<OptionText<'_>> {
 
 fn array_options(raw: &[u8], score: bool) -> Result<Options<'_>> {
     let limit = if score { MAX_LEVELS } else { MAX_CHOICES };
-    let mut strings = std::collections::BTreeSet::new();
+    let mut strings = doc::SmallSet::new();
     let mut booleans = [false; 2];
     let mut len = 0;
     for option in doc::Elems::new(raw).ok_or("options must be an array")? {
