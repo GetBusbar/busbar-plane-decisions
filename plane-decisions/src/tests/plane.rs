@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+//! The plane module's unit tests: the far end's head, failure classes, projections, routes and refusals.
+
 use super::*;
 use busbar_plugin_sdk::plane::{tag, RefusalRec};
 use busbar_plugin_sdk::records::{tag as rtag, Reply, U32Rec, Writer};
 
+/// THE PLANE DECLARES ONE LEDGER SUM (D_LEDGER_SUM): `tokens` over exactly its token classes
+/// (every class it declares but `decision` and `request`, each once), read back by the engine's own loader
+/// rule (`unit_sum::read`). `decision` and `request` are units as classes, outside the sum.
 #[test]
 fn the_tokens_sum_is_the_token_classes() {
     use busbar_plugin_sdk::unit_sum;
@@ -179,6 +184,9 @@ fn a_refusal_record_is_read_for_its_status_and_words() {
     assert!(refusal_of(&[]).is_err());
 }
 
+/// What `finish` states of a far end's 200 answer `body` in `dialect`, read as `finish` reads
+/// it: the LEDGER_UNREAD reasons on the wire (core audits a unit that states one
+/// `plane-usage-unread`, BUSBAR-5046), and whether the plane raised its usage diagnostic.
 fn unread_of(dialect: u32, body: &[u8], cut: bool) -> (Vec<Vec<u8>>, bool) {
     let mut reading = FarEndReading::for_dialect(dialect);
     reading.piece(body);
@@ -202,10 +210,13 @@ fn unread_of(dialect: u32, body: &[u8], cut: bool) -> (Vec<Vec<u8>>, bool) {
     (unread, diagnosed)
 }
 
+/// A native token count whose total in millionths does not fit the signed 64-bit column a ledger
+/// total is kept in is no count the ledger can hold: it is unread, never stated past the column.
 #[test]
 fn a_native_count_past_the_ledger_column_is_unread() {
     use crate::dialect::DIALECT_OPENAI;
     let past = br#"{"usage":{"input_tokens":10000000000000,"output_tokens":0}}"#;
+    // Refused by pointer, so `finish` writes its `usage.count_refused` audit row too.
     assert_eq!(
         unread_of(DIALECT_OPENAI, past, false),
         (vec![vec![LU_UNREADABLE]], true)
@@ -217,6 +228,11 @@ fn a_native_count_past_the_ledger_column_is_unread() {
     );
 }
 
+/// OWNER RULING (supersedes D330 on this point): TypeSafe's published System One `Usage`
+/// declares only `input_tokens` and `output_tokens`. A jev far end that states both and no
+/// `/usage/units` is a far end that declares no decision count: a capability, not a gap. Its
+/// success bills its tokens and request fee, states no LEDGER_UNREAD (so core writes no
+/// `plane-usage-unread` row and no BUSBAR-5046) and raises no usage diagnostic.
 #[test]
 fn a_jev_success_stating_its_declared_tokens_states_no_unread() {
     for body in [
@@ -231,18 +247,25 @@ fn a_jev_success_stating_its_declared_tokens_states_no_unread() {
     }
 }
 
+/// A usage source the far end declares and the plane fails to read still degrades: one
+/// LEDGER_UNREAD (LU_UNREADABLE whole, LU_TRUNCATED cut), so core audits the unit
+/// `plane-usage-unread`. The declared-capability rule spares only a success that states
+/// every count its far end declares.
 #[test]
 fn a_usage_read_failure_still_states_unread() {
     use crate::dialect::{DIALECT_JEV, DIALECT_NANOJEV};
     let unreadable = vec![vec![LU_UNREADABLE]];
     for (dialect, body, diagnosed) in [
+        // A jev success that states no usage at all: neither source read.
         (DIALECT_JEV, &br#"{"answers":{}}"#[..], false),
+        // A declared token count missing, and no decision count.
         (DIALECT_JEV, br#"{"usage":{"input_tokens":120}}"#, false),
         (
             DIALECT_JEV,
             br#"{"usage":{"input_tokens":120,"output_tokens":null}}"#,
             false,
         ),
+        // A declared count present and unreadable: refused, never a floor.
         (
             DIALECT_JEV,
             br#"{"usage":{"input_tokens":10000000000000,"output_tokens":12}}"#,
@@ -258,7 +281,9 @@ fn a_usage_read_failure_still_states_unread() {
             br#"{"usage":{"units":"bad","input_tokens":1,"output_tokens":1}}"#,
             true,
         ),
+        // An answer that is no object states no usage a reading can find.
         (DIALECT_JEV, br#"[]"#, true),
+        // NanoJev declares its count: a success without it failed to read.
         (DIALECT_NANOJEV, br#"{"execution":{}}"#, true),
     ] {
         let text = String::from_utf8_lossy(body);
@@ -268,6 +293,7 @@ fn a_usage_read_failure_still_states_unread() {
             "{text}"
         );
     }
+    // A cut answer hid what followed: truncated, however much it read whole.
     let (unread, _) = unread_of(
         DIALECT_JEV,
         br#"{"answers":{},"usage":{"input_tokens":120,"output_tokens":12}"#,
@@ -276,6 +302,8 @@ fn a_usage_read_failure_still_states_unread() {
     assert_eq!(unread, vec![vec![LU_TRUNCATED]]);
 }
 
+/// A present but unreadable count is refused (`usage.count_refused` is written); an absent one is
+/// not. Each refused measurement is named on its own, so each keeps its own audit row.
 #[test]
 fn refused_and_absent_counts_are_told_apart_and_each_refusal_is_named() {
     use crate::codec::{PTR_USAGE_INPUT_TOKENS, PTR_USAGE_UNITS};
@@ -305,6 +333,8 @@ fn refused_and_absent_counts_are_told_apart_and_each_refusal_is_named() {
     );
 }
 
+/// A translated far-end error is held to the rendered reply's limit: a compact error whose
+/// message fills the limit grows past it in the route's envelope and becomes the bounded 502.
 #[test]
 fn a_translated_error_is_bounded_like_a_translated_success() {
     use crate::dialect::DIALECT_OPENAI;
@@ -326,6 +356,7 @@ fn a_translated_error_is_bounded_like_a_translated_success() {
     assert!(encoded.is_empty());
 }
 
+/// The far end's wait is relayed only up to 128 bytes; a longer one is never relayed.
 #[test]
 fn a_retry_after_is_relayed_only_within_128_bytes() {
     for (len, relayed) in [(128, true), (129, false)] {
@@ -339,6 +370,8 @@ fn a_retry_after_is_relayed_only_within_128_bytes() {
     }
 }
 
+/// A buffered reply (a classifier's, or a rendered decision's) overflows one byte past its limit,
+/// however it is split, and keeps nothing once it has.
 #[test]
 fn a_buffered_reply_overflows_one_byte_past_its_limit() {
     let request = || {
