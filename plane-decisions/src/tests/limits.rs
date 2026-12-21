@@ -129,6 +129,28 @@ fn decoded_media_is_bounded_at_20_mib_in_aggregate() {
 }
 
 #[test]
+fn decision_document_validates_in_one_fused_pass() {
+    use crate::counts::{get, VALIDITY_WALKS, WALKED_BYTES};
+
+    let pad = "x".repeat(4096);
+    let body = format!(
+        r#"{{"model":"m","input":"{pad}","questions":[{{"type":"predicate","instructions":"ok"}}]}}"#
+    );
+    let walks_before = get(&VALIDITY_WALKS);
+    let walked_before = get(&WALKED_BYTES);
+    assert_eq!(
+        decision::document(body.as_bytes(), decision::REQUEST_LIMIT),
+        Ok(())
+    );
+    assert_eq!(get(&VALIDITY_WALKS) - walks_before, 1);
+    assert_eq!(
+        get(&WALKED_BYTES) - walked_before,
+        0,
+        "decision::document must validate depth, syntax, and unique keys in one fused pass"
+    );
+}
+
+#[test]
 fn decision_document_enforces_escaped_duplicates_spill_and_precedence() {
     const INVALID_OR_DUP: &str = "invalid decision JSON or duplicate object member";
     let limit = decision::REQUEST_LIMIT;

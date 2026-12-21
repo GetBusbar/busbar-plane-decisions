@@ -553,6 +553,30 @@ fn a_tier_label_is_bounded_in_utf8_bytes() {
 }
 
 #[test]
+fn classification_normalize_validates_in_one_fused_pass() {
+    use crate::counts::{get, VALIDITY_WALKS, WALKED_BYTES};
+    use crate::dialect::DIALECT_JEV;
+
+    let r = request();
+    let pad = "x".repeat(8192);
+    let body = format!(
+        r#"  {{"answers":{{"complexity":{{"type":"choice","choice":"easy"}}}},"metadata":"{pad}"}}  "#
+    );
+    let walks_before = get(&VALIDITY_WALKS);
+    let walked_before = get(&WALKED_BYTES);
+    let out = normalized(&r, body.as_bytes(), DIALECT_JEV).unwrap();
+    let walks = get(&VALIDITY_WALKS) - walks_before;
+    let walked = get(&WALKED_BYTES) - walked_before;
+    assert!(doc::names(doc::member(&out, "label"), "easy"));
+    assert_eq!(walks, 1, "expected a single validation walk");
+    assert!(
+        walked < body.len() * 3 / 2,
+        "expected fused validation without separate unique_names/trimmed walks: walked {walked} bytes for {} bytes",
+        body.len()
+    );
+}
+
+#[test]
 fn classification_handles_spilled_objects_escaped_duplicates_and_error_precedence() {
     use crate::dialect::DIALECT_JEV;
 

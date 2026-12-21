@@ -2160,6 +2160,57 @@ fn legacy_negative_signed_zero_is_a_reported_zero() {
 }
 
 #[test]
+fn relayed_fields_walks_caller_headers_in_one_pass() {
+    use std::cell::Cell;
+
+    #[derive(Clone)]
+    struct CountingIter<'a> {
+        items: &'a [(&'a [u8], &'a [u8])],
+        at: usize,
+        yields: &'a Cell<usize>,
+    }
+
+    impl<'a> Iterator for CountingIter<'a> {
+        type Item = (&'a [u8], &'a [u8]);
+
+        fn next(&mut self) -> Option<Self::Item> {
+            let item = *self.items.get(self.at)?;
+            self.at += 1;
+            self.yields.set(self.yields.get() + 1);
+            Some(item)
+        }
+    }
+
+    let caller: [(&[u8], &[u8]); 6] = [
+        (b"X-Trace", b"a"),
+        (b"content-type", b"text/plain"),
+        (b"Host", b"busbar.example"),
+        (b"x-trace", b"b"),
+        (b"Accept-Encoding", b"gzip"),
+        (b"accept-language", b"en"),
+    ];
+    let yields = Cell::new(0);
+    let kept = relayed_fields(CountingIter {
+        items: &caller,
+        at: 0,
+        yields: &yields,
+    });
+    assert_eq!(
+        kept.iter().collect::<Vec<_>>(),
+        vec![
+            (&b"x-trace"[..], &b"a"[..]),
+            (&b"x-trace"[..], &b"b"[..]),
+            (&b"accept-language"[..], &b"en"[..]),
+        ]
+    );
+    assert_eq!(
+        yields.get(),
+        caller.len(),
+        "relayed_fields must visit each caller header once without re-walking retained headers"
+    );
+}
+
+#[test]
 fn unique_names_handles_inline_and_spilled_escaped_duplicates() {
     let make_obj = |keys: &[String]| -> String {
         let pairs: Vec<String> = keys
