@@ -22,16 +22,41 @@
         "answer": {"status": 200, "body": {"model": "jev-latest", "answers": {"urgency": {"type": "score", "score": 1.7, "confidence": 0.55, "legend": {"0": "Can wait", "1": "Needs attention this week", "2": "Needs attention today"}, "probabilities": {"0": 0.1, "1": 0.1, "2": 0.8}}}, "usage": {"input_tokens": 120, "output_tokens": 12}}}
       }
     },
-    "nanojev": {},
-    "gemini-decisions": {},
-    "openai-decisions": {}
+    "nanojev": {
+      "whole": {
+        "route": "POST /api/evaluate",
+        "answer": {"status": 200, "body": {"execution": {"states": 1, "questions": 1}, "states": [{"id": "s000", "answers": {"q000": {"type": "score", "probabilities": {"0": 0.1, "1": 0.1, "2": 0.8}, "score": 1.7, "level": 2, "value": 1.7}}}]}}
+      }
+    },
+    "gemini-decisions": {
+      "whole": {
+        "route": "POST /v1beta/decisions",
+        "answer": {"status": 200, "body": {"answers": {"q000": {"type": "score", "score": 1.7, "confidence": 0.8, "legend": {"0": "Can wait", "1": "Needs attention this week", "2": "Needs attention today"}, "probabilities": {"0": 0.1, "1": 0.1, "2": 0.8}}}, "usage": {"input_tokens_by_modality": [{"modality": "text", "tokens": 152}], "total_input_tokens": 152, "total_output_tokens": 0, "total_tokens": 152}}}
+      }
+    },
+    "openai-decisions": {
+      "whole": {
+        "route": "POST /v1/decisions",
+        "answer": {"status": 200, "body": {"model": "gpt-6-luna", "answers": [{"name": "urgency", "type": "score", "score": 1.7, "confidence": 0.8, "probabilities": [{"value": 0, "label": "Can wait", "probability": 0.1}, {"value": 1, "label": "Needs attention this week", "probability": 0.1}, {"value": 2, "label": "Needs attention today", "probability": 0.8}]}], "usage": {"input_tokens": 152, "output_tokens": 0, "total_tokens": 152}}}
+      }
+    }
   },
   "facts": [
-    {"id": "model", "on": "request", "at": {"jev": "/body/model"}},
-    {"id": "state", "on": "request", "at": {"jev": "/body/state"}},
-    {"id": "questions", "on": "request", "at": {"jev": "/body/questions"}},
-    {"id": "answers", "on": "answer", "at": {"jev": "/body/answers"}},
-    {"id": "usage", "on": "answer", "at": {"jev": "/body/usage"}}
+    {"id": "model", "on": "request", "at": {"jev": "/body/model", "nanojev": "@route", "gemini-decisions": "@route", "openai-decisions": "/body/model"}, "value": {"nanojev": "m-nanojev", "gemini-decisions": "m-gemini-decisions"}},
+    {"id": "state", "on": "request", "at": {"jev": "/body/state", "nanojev": "/body/states/0/state", "gemini-decisions": "/body/input", "openai-decisions": "/body/input"}, "value": {"gemini-decisions": [{"type": "text", "text": "I was charged twice for my subscription this month. Please refund the extra charge."}]}},
+    {"id": "questions", "on": "request", "at": {"jev": "/body/questions", "nanojev": "/body/states/0/questions", "gemini-decisions": "/body/questions", "openai-decisions": "/body/questions"}, "value": {"nanojev": {"q000": {"instructions": "How urgent is this message?", "type": "score", "criteria": ["{\"label\":\"Can wait\"}", "{\"label\":\"Needs attention this week\"}", "{\"label\":\"Needs attention today\"}"]}}, "gemini-decisions": {"q000": {"instructions": "How urgent is this message?", "type": "score", "criteria": ["{\"label\":\"Can wait\"}", "{\"label\":\"Needs attention this week\"}", "{\"label\":\"Needs attention today\"}"]}}, "openai-decisions": [{"name": "urgency", "instructions": "How urgent is this message?", "type": "score", "levels": [{"label": "Can wait"}, {"label": "Needs attention this week"}, {"label": "Needs attention today"}]}]}},
+    {"id": "score", "on": "answer", "at": {"jev": "/body/answers/urgency/score", "nanojev": "/body/states/0/answers/q000/score", "gemini-decisions": "/body/answers/q000/score", "openai-decisions": "/body/answers/0/score"}, "value": {"jev": 1.7}},
+    {"id": "input_tokens", "on": "answer", "at": {"jev": "/body/usage/input_tokens", "gemini-decisions": "/body/usage/total_input_tokens", "openai-decisions": "/body/usage/input_tokens"}}
   ],
-  "units": {"input_tokens": 120, "output_tokens": 12, "request": 1}
+  "set": {
+    "nanojev": [{"at": "/body/states/0/id", "value": "s000", "why": "canonical IR assigns deterministic state id s000 for single-state NanoJev translation"}],
+    "gemini-decisions": [{"at": "/body/model", "value": "gemini-decision-1", "why": "deploy.yaml maps m-gemini-decisions to upstream_model gemini-decision-1, the one model Google's reference names"}]
+  },
+  "units": {},
+  "units_by_upstream": {
+    "jev": {"input_tokens": 120, "output_tokens": 12, "request": 1},
+    "nanojev": {"decision": 1, "request": 1},
+    "gemini-decisions": {"input_tokens": 152},
+    "openai-decisions": {"input_tokens": 152}
+  }
 }
