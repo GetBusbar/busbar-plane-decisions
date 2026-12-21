@@ -1,5 +1,9 @@
 use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
 
+fn json_val<V: JsonContainerTrait + JsonValueTrait>(v: &V) -> &V {
+    v
+}
+
 use super::{
     gemini_decisions::{read, write},
     openai_decisions,
@@ -271,6 +275,7 @@ fn multiple_user_messages_keep_distinct_boundaries_when_the_text_joins_identical
         });
         let wire = encoded(&busbar_plugin_sdk::json::to_vec(&body).unwrap()).unwrap();
         let sent: Value = busbar_plugin_sdk::json::parse(&wire).unwrap();
+        let sent = json_val(&sent);
         // Simulate Gemini's concatenation of adjacent parts, then parse each record independently.
         let joined: String = sent["input"]
             .as_array()
@@ -840,5 +845,49 @@ fn a_reply_is_read_without_a_walk_per_question_or_per_option() {
     assert_eq!(
         normalized(body.as_bytes(), empty.as_bytes()),
         Err("unnormalized provider probabilities")
+    );
+}
+
+#[test]
+fn choice_options_detect_escaped_duplicates_across_spill_boundary() {
+    let make_body = |values: &[String]| -> String {
+        let choices: Vec<String> = values
+            .iter()
+            .map(|v| format!(r#"{{"value":"{v}"}}"#))
+            .collect();
+        format!(
+            r#"{{"model":"m","input":"x","questions":[{{"type":"choice","instructions":"Pick","choices":[{}]}}]}}"#,
+            choices.join(",")
+        )
+    };
+
+    for count in [16usize, 17, 20] {
+        let values: Vec<String> = (0..count).map(|i| format!("v{i:02}")).collect();
+        assert!(
+            openai_decisions::read::request(make_body(&values).as_bytes()).is_ok(),
+            "count={count}"
+        );
+    }
+
+    let mut dup_spilled: Vec<String> = (0..18).map(|i| format!("v{i:02}")).collect();
+    dup_spilled.push(r"\u007600".to_string());
+    assert_eq!(
+        openai_decisions::read::request(make_body(&dup_spilled).as_bytes()).err(),
+        Some("duplicate typed choice value")
+    );
+
+    let mut escaped_first: Vec<String> = (0..18)
+        .map(|i| {
+            if i == 0 {
+                r"\u007600".to_string()
+            } else {
+                format!("v{i:02}")
+            }
+        })
+        .collect();
+    escaped_first.push("v00".to_string());
+    assert_eq!(
+        openai_decisions::read::request(make_body(&escaped_first).as_bytes()).err(),
+        Some("duplicate typed choice value")
     );
 }

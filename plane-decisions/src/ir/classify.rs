@@ -281,13 +281,7 @@ impl Request {
         if bytes.len() > MAX_BYTES {
             return Err("classification response exceeds byte limit");
         }
-        if !super::request::valid_classifier(bytes) {
-            return Err("invalid classifier JSON");
-        }
-        if !crate::driven::unique_names(bytes) {
-            return Err("invalid classifier JSON or duplicate object member");
-        }
-        let value = doc::trimmed(bytes).ok_or("invalid classifier JSON")?;
+        let value = super::request::validate_classifier_unique(bytes)?;
         let answer = read(self, value)?;
         let label = &self.tiers[answer.chosen].label;
         out.extend_from_slice(br#"{"confidence":"#);

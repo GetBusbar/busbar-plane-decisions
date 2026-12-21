@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 
 use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
 
+fn json_val<V: JsonContainerTrait + JsonValueTrait>(v: &V) -> &V {
+    v
+}
+
 pub const SCHEMA: &str = "busbar.conformance.report/1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,9 +120,11 @@ pub const ROSTER: &str = include_str!("../../../testing/external-compatibility/r
 pub fn jev_inventory(text: &str, not_applicable: &[String], kit: &Kit) -> Result<(), String> {
     let roster: Value = busbar_plugin_sdk::json::parse_str(ROSTER)
         .map_err(|e| format!("the roster is not JSON: {e}"))?;
-    let requirements = roster
-        .get("requirements")
-        .ok_or("the roster has no requirements")?;
+    let requirements = json_val(
+        roster
+            .get("requirements")
+            .ok_or("the roster has no requirements")?,
+    );
     if not_applicable.len() > 1
         || not_applicable
             .iter()
@@ -159,7 +165,8 @@ pub fn jev_inventory(text: &str, not_applicable: &[String], kit: &Kit) -> Result
         }
     }
     for (id, _) in requirements.as_object().ok_or("invalid roster")?.iter() {
-        if !seen.contains(id) && !not_applicable.iter().any(|n| n == id) {
+        let id: &str = id.as_ref();
+        if !seen.contains(id) && !not_applicable.iter().any(|n| n.as_str() == id) {
             return Err(format!("the results omit {id}"));
         }
     }

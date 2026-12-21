@@ -12,6 +12,7 @@ pub(crate) struct RequestFacts<'a> {
     pub(crate) document: &'a [u8],
     pub(crate) model:
         core::result::Result<Option<(request::ModelRead, request::At)>, request::Unrouted>,
+    pub(crate) document_error: Option<&'static str>,
 }
 
 impl<'a> RequestFacts<'a> {
@@ -19,6 +20,16 @@ impl<'a> RequestFacts<'a> {
         Self {
             document,
             model: request::read_model(document),
+            document_error: None,
+        }
+    }
+
+    pub(crate) fn read_bounded(document: &'a [u8], limit: usize) -> Self {
+        let read = request::read_bounded_model(document, limit, MAX_DOCUMENT_DEPTH);
+        Self {
+            document,
+            model: read.model,
+            document_error: read.document_error,
         }
     }
 
@@ -136,21 +147,14 @@ impl<'a> Output<'a> {
 }
 
 pub(crate) fn document(bytes: &[u8], limit: usize) -> Result<()> {
-    bounded(bytes, limit)?;
-    distinct(super::request::valid(bytes), bytes)
+    request::validate_bounded_unique(bytes, limit, MAX_DOCUMENT_DEPTH)
 }
 
+#[cfg(test)]
 pub(crate) fn bounded(bytes: &[u8], limit: usize) -> Result<()> {
     if bytes.len() > limit || busbar_plugin_sdk::json::exceeds_max_depth(bytes, MAX_DOCUMENT_DEPTH)
     {
-        return Err("decision document exceeds byte or depth limit");
-    }
-    Ok(())
-}
-
-pub(crate) fn distinct(valid: bool, bytes: &[u8]) -> Result<()> {
-    if !valid || !driven::unique_names(bytes) {
-        return Err("invalid decision JSON or duplicate object member");
+        return Err(request::DOCUMENT_LIMIT_ERROR);
     }
     Ok(())
 }

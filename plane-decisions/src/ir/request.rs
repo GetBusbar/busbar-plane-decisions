@@ -53,6 +53,32 @@ pub(crate) const MISSING_MODEL: &str = "Missing required parameter: 'model'.";
 
 pub(crate) const MODEL_NOT_A_STRING: &str = "The request's 'model' must be a string.";
 
+pub(crate) const DOCUMENT_LIMIT_ERROR: &str = "decision document exceeds byte or depth limit";
+
+pub(crate) const DOCUMENT_INVALID_ERROR: &str = "invalid decision JSON or duplicate object member";
+
+#[derive(Clone, Copy)]
+enum ParseErr {
+    Syntax,
+    TooDeep,
+    DuplicateKey,
+}
+
+fn is_model_key(raw_key: &[u8]) -> bool {
+    if raw_key == br#""model""# {
+        return true;
+    }
+    memchr::memchr(b'\\', raw_key).is_some() && Unescaped::of(raw_key).eq(MODEL.bytes())
+}
+
+fn bound_or_invalid(bytes: &[u8], max_depth: usize) -> &'static str {
+    if busbar_plugin_sdk::json::exceeds_max_depth(bytes, max_depth) {
+        DOCUMENT_LIMIT_ERROR
+    } else {
+        DOCUMENT_INVALID_ERROR
+    }
+}
+
 /// Maximum container nesting depth accepted by the request JSON validator.
 pub const MAX_PARSE_DEPTH: usize = 128;
 
@@ -101,6 +127,103 @@ pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
         return Err(Unrouted::Unparsable);
     }
     Ok(model)
+}
+
+/// Validates a bounded UTF-8 JSON document (byte limit, nesting depth, syntax, and unique keys)
+/// in a single pass.
+pub(crate) fn validate_bounded_unique(
+    body: &[u8],
+    limit: usize,
+    max_depth: usize,
+) -> Result<(), &'static str> {
+    if body.len() > limit {
+        return Err(DOCUMENT_LIMIT_ERROR);
+    }
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
+    if core::str::from_utf8(body).is_err() {
+        return Err(bound_or_invalid(body, max_depth));
+    }
+    let mut walk = Skip::new(body);
+    match walk.skip_unique(0, max_depth, false) {
+        Ok(()) => {
+            if walk.next_non_space().is_none() {
+                Ok(())
+            } else {
+                Err(bound_or_invalid(body, max_depth))
+            }
+        }
+        Err(ParseErr::TooDeep) => Err(DOCUMENT_LIMIT_ERROR),
+        Err(ParseErr::Syntax | ParseErr::DuplicateKey) => Err(bound_or_invalid(body, max_depth)),
+    }
+}
+
+/// Result of a single-pass bounded JSON validation and top-level `model` extraction.
+pub(crate) struct BoundedRead {
+    pub(crate) model: Result<Option<(ModelRead, At)>, Unrouted>,
+    pub(crate) document_error: Option<&'static str>,
+}
+
+/// Validates a bounded UTF-8 JSON request (byte limit, nesting depth, syntax, and unique keys)
+/// and extracts the top-level `model` value and span in a single pass.
+pub(crate) fn read_bounded_model(body: &[u8], limit: usize, max_depth: usize) -> BoundedRead {
+    let fail = |error: &'static str| BoundedRead {
+        model: Err(Unrouted::Unparsable),
+        document_error: Some(error),
+    };
+    if body.len() > limit {
+        return fail(DOCUMENT_LIMIT_ERROR);
+    }
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
+    if core::str::from_utf8(body).is_err() {
+        return fail(bound_or_invalid(body, max_depth));
+    }
+    let mut walk = Skip::new(body);
+    match walk.top_level_unique(max_depth) {
+        Ok(model) => {
+            if walk.next_non_space().is_none() {
+                BoundedRead {
+                    model: Ok(model),
+                    document_error: None,
+                }
+            } else {
+                fail(bound_or_invalid(body, max_depth))
+            }
+        }
+        Err(ParseErr::TooDeep) => fail(DOCUMENT_LIMIT_ERROR),
+        Err(ParseErr::Syntax | ParseErr::DuplicateKey) => fail(bound_or_invalid(body, max_depth)),
+    }
+}
+
+/// Validates classifier JSON (UTF-8, syntax, depth allowing empty leaf containers at
+/// [`MAX_PARSE_DEPTH`], and unique decoded object keys) and returns the trimmed root slice in one pass.
+pub(super) fn validate_classifier_unique(body: &[u8]) -> Result<&[u8], &'static str> {
+    #[cfg(test)]
+    crate::counts::bump(&crate::counts::VALIDITY_WALKS);
+    if core::str::from_utf8(body).is_err() {
+        return Err("invalid classifier JSON");
+    }
+    let mut walk = Skip::new(body);
+    walk.eat_spaces();
+    let start = walk.at;
+    match walk.skip_unique(0, MAX_PARSE_DEPTH, true) {
+        Ok(()) => {
+            let end = walk.at;
+            if walk.next_non_space().is_some() {
+                return Err("invalid classifier JSON");
+            }
+            Ok(&body[start..end])
+        }
+        Err(ParseErr::Syntax | ParseErr::TooDeep) => Err("invalid classifier JSON"),
+        Err(ParseErr::DuplicateKey) => {
+            if valid_classifier(body) {
+                Err("invalid classifier JSON or duplicate object member")
+            } else {
+                Err("invalid classifier JSON")
+            }
+        }
+    }
 }
 
 fn decoded(span: &[u8]) -> Result<ModelRead, ()> {
@@ -166,7 +289,7 @@ impl<'b> Skip<'b> {
         loop {
             let key_start = self.at - 1;
             self.skip_string()?;
-            let is_model = Unescaped::of(&self.bytes[key_start..self.at]).eq(MODEL.bytes());
+            let is_model = is_model_key(&self.bytes[key_start..self.at]);
             if self.next_non_space() != Some(b':') {
                 return Err(());
             }
@@ -188,6 +311,141 @@ impl<'b> Skip<'b> {
                 Some(b'}') => return Ok(model),
                 Some(b',') if self.next_non_space() == Some(b'"') => {}
                 _ => return Err(()),
+            }
+        }
+    }
+
+    fn top_level_unique(&mut self, room: usize) -> Result<Option<(ModelRead, At)>, ParseErr> {
+        self.eat_spaces();
+        if self.peek() == Some(b'{') {
+            self.at += 1;
+            return self.head_object_unique(room);
+        }
+        self.skip_unique(0, room, false)?;
+        Ok(None)
+    }
+
+    fn head_object_unique(&mut self, room: usize) -> Result<Option<(ModelRead, At)>, ParseErr> {
+        self.eat_spaces();
+        match self.peek().ok_or(ParseErr::Syntax)? {
+            b'}' if room > 0 => {
+                self.at += 1;
+                return Ok(None);
+            }
+            _ if room == 0 => return Err(ParseErr::TooDeep),
+            b'"' => self.at += 1,
+            _ => return Err(ParseErr::Syntax),
+        }
+        let mut model = None;
+        let mut seen = doc::SmallSet::new();
+        loop {
+            let key_start = self.at - 1;
+            self.skip_string().map_err(|()| ParseErr::Syntax)?;
+            let raw_key = &self.bytes[key_start..self.at];
+            if !seen.insert(doc::Spelled(raw_key)) {
+                return Err(ParseErr::DuplicateKey);
+            }
+            let is_model = is_model_key(raw_key);
+            if self.next_non_space() != Some(b':') {
+                return Err(ParseErr::Syntax);
+            }
+            self.eat_spaces();
+            let start = self.at;
+            self.skip_unique(1, room, false)?;
+            if is_model {
+                let at = At {
+                    start,
+                    end: self.at,
+                };
+                model = Some((
+                    decoded(&self.bytes[start..self.at]).map_err(|()| ParseErr::Syntax)?,
+                    at,
+                ));
+            }
+            match self.next_non_space() {
+                Some(b'}') => return Ok(model),
+                Some(b',') if self.next_non_space() == Some(b'"') => {}
+                _ => return Err(ParseErr::Syntax),
+            }
+        }
+    }
+
+    fn skip_unique(
+        &mut self,
+        depth: usize,
+        room: usize,
+        allow_empty_leaf_at_limit: bool,
+    ) -> Result<(), ParseErr> {
+        match self.next_non_space().ok_or(ParseErr::Syntax)? {
+            first @ (b'-' | b'0'..=b'9') => {
+                self.skip_number_token(first).map_err(|()| ParseErr::Syntax)
+            }
+            b'"' => self.skip_string().map_err(|()| ParseErr::Syntax),
+            b't' => self.skip_literal(b"rue").map_err(|()| ParseErr::Syntax),
+            b'f' => self.skip_literal(b"alse").map_err(|()| ParseErr::Syntax),
+            b'n' => self.skip_literal(b"ull").map_err(|()| ParseErr::Syntax),
+            b'{' => self.skip_unique_object(depth, room, allow_empty_leaf_at_limit),
+            b'[' => self.skip_unique_array(depth, room, allow_empty_leaf_at_limit),
+            _ => Err(ParseErr::Syntax),
+        }
+    }
+
+    fn skip_unique_object(
+        &mut self,
+        depth: usize,
+        room: usize,
+        allow_empty_leaf_at_limit: bool,
+    ) -> Result<(), ParseErr> {
+        self.eat_spaces();
+        match self.peek().ok_or(ParseErr::Syntax)? {
+            b'}' if depth < room || allow_empty_leaf_at_limit => {
+                self.at += 1;
+                return Ok(());
+            }
+            _ if depth == room => return Err(ParseErr::TooDeep),
+            b'"' => self.at += 1,
+            _ => return Err(ParseErr::Syntax),
+        }
+        let mut seen = doc::SmallSet::new();
+        loop {
+            let key_start = self.at - 1;
+            self.skip_string().map_err(|()| ParseErr::Syntax)?;
+            if !seen.insert(doc::Spelled(&self.bytes[key_start..self.at])) {
+                return Err(ParseErr::DuplicateKey);
+            }
+            if self.next_non_space() != Some(b':') {
+                return Err(ParseErr::Syntax);
+            }
+            self.skip_unique(depth + 1, room, allow_empty_leaf_at_limit)?;
+            match self.next_non_space() {
+                Some(b'}') => return Ok(()),
+                Some(b',') if self.next_non_space() == Some(b'"') => {}
+                _ => return Err(ParseErr::Syntax),
+            }
+        }
+    }
+
+    fn skip_unique_array(
+        &mut self,
+        depth: usize,
+        room: usize,
+        allow_empty_leaf_at_limit: bool,
+    ) -> Result<(), ParseErr> {
+        self.eat_spaces();
+        match self.peek().ok_or(ParseErr::Syntax)? {
+            b']' if depth < room || allow_empty_leaf_at_limit => {
+                self.at += 1;
+                return Ok(());
+            }
+            _ if depth == room => return Err(ParseErr::TooDeep),
+            _ => {}
+        }
+        loop {
+            self.skip_unique(depth + 1, room, allow_empty_leaf_at_limit)?;
+            match self.next_non_space() {
+                Some(b']') => return Ok(()),
+                Some(b',') => {}
+                _ => return Err(ParseErr::Syntax),
             }
         }
     }
@@ -399,7 +657,7 @@ pub fn valid(body: &[u8]) -> bool {
 }
 
 /// Validates classifier JSON; allows an empty leaf container at [`MAX_PARSE_DEPTH`] to match the name walk.
-pub(super) fn valid_classifier(body: &[u8]) -> bool {
+fn valid_classifier(body: &[u8]) -> bool {
     valid_document(body, true)
 }
 

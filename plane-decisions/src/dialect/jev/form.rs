@@ -6,7 +6,6 @@
 //! backslashes) so the plane and upstream cannot disagree on part boundaries.
 
 use core::ops::Range;
-use std::collections::BTreeSet;
 
 use memchr::memmem;
 
@@ -43,14 +42,18 @@ impl Form {
         body.get(self.request.clone()).unwrap_or_default()
     }
 
-    /// Replaces the `request` part in place, refusing content that would inject a form boundary.
-    pub(crate) fn replace_request(&mut self, body: &mut Vec<u8>, content: &[u8]) -> bool {
+    /// Reports whether `content` can replace the `request` part without splitting the form.
+    pub(crate) fn accepts_request(&self, body: &[u8], content: &[u8]) -> bool {
         let boundary = &self.content_type[self.boundary.clone()];
         // Reject embedded delimiters or content starting with `--<boundary>` after the header CRLF.
-        if delimiter(content, 0, boundary).is_some()
-            || past_dash_boundary(content, 0, boundary).is_some()
-            || body.get(self.request.clone()).is_none()
-        {
+        delimiter(content, 0, boundary).is_none()
+            && past_dash_boundary(content, 0, boundary).is_none()
+            && body.get(self.request.clone()).is_some()
+    }
+
+    /// Replaces the `request` part in place, refusing content that would inject a form boundary.
+    pub(crate) fn replace_request(&mut self, body: &mut Vec<u8>, content: &[u8]) -> bool {
+        if !self.accepts_request(body, content) {
             return false;
         }
         body.splice(self.request.clone(), content.iter().copied());
@@ -126,7 +129,7 @@ fn boundary_of(content_type: &[u8]) -> Result<Range<usize>, &'static str> {
 fn request_part(body: &[u8], boundary: &[u8]) -> Result<(Range<usize>, bool), &'static str> {
     // Reject any preamble before the opening boundary.
     let mut at = past_dash_boundary(body, 0, boundary).ok_or(MALFORMED)?;
-    let mut names = BTreeSet::new();
+    let mut names = crate::doc::SmallSet::new();
     let mut request = None;
     loop {
         let closing = body.get(at..at + 2) == Some(&b"--"[..]);

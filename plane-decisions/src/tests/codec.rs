@@ -53,9 +53,15 @@ fn the_error_body_is_the_dialects_shape() {
     let message = "a\\b\nline\u{1}ctl \"q\"";
     let body = error_body("not_found", message);
     use busbar_plugin_sdk::json::JsonValueTrait;
+    fn json_val<V: JsonValueTrait>(v: &V) -> &V {
+        v
+    }
     let parsed: busbar_plugin_sdk::json::Value =
         busbar_plugin_sdk::json::parse(&body).expect("valid JSON");
-    assert_eq!(parsed["detail"]["message"].as_str(), Some(message));
+    assert_eq!(
+        json_val(&parsed)["detail"]["message"].as_str(),
+        Some(message)
+    );
 }
 
 fn error_body(code: &str, message: &str) -> Vec<u8> {

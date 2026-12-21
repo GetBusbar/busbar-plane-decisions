@@ -4,7 +4,7 @@
 use crate::spans::{past_ws, scan, value_end, RawMember};
 use core::cmp::Ordering;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type Put<'p> = &'p mut dyn FnMut(&[u8]);
 
@@ -171,8 +171,21 @@ pub(crate) fn names(raw: Option<&[u8]>, want: &str) -> bool {
     raw.is_some_and(|raw| raw.first() == Some(&b'"') && Unescaped::of(raw).eq(want.bytes()))
 }
 
+fn unescaped_inner(quoted: &[u8]) -> Option<&[u8]> {
+    let inner = quoted
+        .get(1..quoted.len().saturating_sub(1))
+        .unwrap_or_default();
+    memchr::memchr(b'\\', inner).is_none().then_some(inner)
+}
+
 fn key_is(a: &[u8], b: &[u8]) -> bool {
-    a == b || Unescaped::of(a).eq(Unescaped::of(b))
+    if a == b {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (unescaped_inner(a), unescaped_inner(b)) {
+        return a == b;
+    }
+    Unescaped::of(a).eq(Unescaped::of(b))
 }
 
 pub(crate) fn trimmed(b: &[u8]) -> Option<&[u8]> {
@@ -426,11 +439,69 @@ pub(crate) fn push_number(out: &mut Vec<u8>, number: &[u8]) {
 }
 
 /// Borrowed raw JSON string ordered by its unescaped UTF-8 bytes.
+#[derive(Clone, Copy)]
 pub(crate) struct Spelled<'a>(pub(crate) &'a [u8]);
 
 impl Ord for Spelled<'_> {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        if let (Some(a), Some(b)) = (unescaped_inner(self.0), unescaped_inner(other.0)) {
+            return a.cmp(b);
+        }
         Unescaped::of(self.0).cmp(Unescaped::of(other.0))
+    }
+}
+
+const INLINE_KEYS: usize = 16;
+
+/// Stack-backed uniqueness set for up to 16 items, spilling to a `BTreeSet` on the 17th.
+pub(crate) enum SmallSet<T> {
+    Inline {
+        items: [Option<T>; INLINE_KEYS],
+        len: usize,
+    },
+    Spilled(BTreeSet<T>),
+}
+
+impl<T: Ord> SmallSet<T> {
+    pub(crate) const fn new() -> Self {
+        Self::Inline {
+            items: [const { None }; INLINE_KEYS],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Spilled(set) => set.len(),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, value: T) -> bool {
+        match self {
+            Self::Inline { items, len } => {
+                for existing in items[..*len].iter().flatten() {
+                    if *existing == value {
+                        return false;
+                    }
+                }
+                if *len < INLINE_KEYS {
+                    items[*len] = Some(value);
+                    *len += 1;
+                    return true;
+                }
+                let mut set = BTreeSet::new();
+                for slot in items.iter_mut() {
+                    if let Some(existing) = slot.take() {
+                        set.insert(existing);
+                    }
+                }
+                let fresh = set.insert(value);
+                *self = Self::Spilled(set);
+                fresh
+            }
+            Self::Spilled(set) => set.insert(value),
+        }
     }
 }
 

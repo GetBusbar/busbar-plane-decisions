@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
 
+fn json_val<V: JsonContainerTrait + JsonValueTrait>(v: &V) -> &V {
+    v
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -25,6 +29,7 @@ fn schemas() -> Vec<(String, Value)> {
             let text = fs::read(&path).unwrap();
             let value: Value = busbar_plugin_sdk::json::parse(&text)
                 .unwrap_or_else(|e| panic!("{name} is no JSON: {e}"));
+            let _ = json_val(&value);
             found.push((name, value));
         }
     }

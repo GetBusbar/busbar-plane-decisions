@@ -125,11 +125,15 @@ pub(crate) fn error_body(dialect: u32, status: u16, code: Option<&str>, text: &s
 }
 
 pub(crate) fn read_facts(ingress: u32, body: &[u8]) -> crate::ir::decision::RequestFacts<'_> {
-    match ingress {
-        DIALECT_JEV => jev::read::facts(body),
-        DIALECT_NANOJEV => nanojev::read::facts(body),
-        DIALECT_GEMINI | DIALECT_OPENAI => openai_decisions::read::facts(body),
-        _ => crate::ir::decision::RequestFacts::read(body),
+    match (ingress, request(ingress).bound) {
+        (DIALECT_JEV, _) => jev::read::facts(body),
+        (DIALECT_NANOJEV, _) => nanojev::read::facts(body),
+        (DIALECT_GEMINI | DIALECT_OPENAI, Some(limit)) => {
+            openai_decisions::read::bounded_facts(body, limit)
+        }
+        (DIALECT_GEMINI | DIALECT_OPENAI, None) => openai_decisions::read::facts(body),
+        (_, Some(limit)) => crate::ir::decision::RequestFacts::read_bounded(body, limit),
+        (_, None) => crate::ir::decision::RequestFacts::read(body),
     }
 }
 

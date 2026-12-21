@@ -254,7 +254,7 @@ pub(crate) fn unique_names(bytes: &[u8]) -> bool {
         let start = past_ws(b, at);
         match b.get(start)? {
             b'{' => {
-                let mut seen = std::collections::BTreeSet::new();
+                let mut seen = doc::SmallSet::new();
                 let mut i = past_ws(b, start + 1);
                 if b.get(i) == Some(&b'}') {
                     return Some(i + 1);
@@ -447,34 +447,48 @@ fn relayed(name: &[u8]) -> bool {
         .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
 }
 
+fn push_relayed(kept: &mut RelayedFields, name: &[u8], value: &[u8]) {
+    kept.bytes.extend(name.iter().map(u8::to_ascii_lowercase));
+    let name_end = kept.bytes.len();
+    kept.bytes.extend_from_slice(value);
+    kept.ends.push((name_end, kept.bytes.len()));
+}
+
 /// Filters caller headers for direct relay, preserving order and duplicates, judging each header once.
 #[must_use]
 pub fn relayed_fields<'f, I>(caller: I) -> RelayedFields
 where
     I: IntoIterator<Item = (&'f [u8], &'f [u8])>,
-    I::IntoIter: Clone,
 {
     let mut fields = caller.into_iter();
     let Some((first_name, first_value)) = fields.find(|(name, _)| relayed(name)) else {
         return RelayedFields::default();
     };
-    // Defer allocation until at least one header survives filtering, while judging each header once.
-    let (mut size, mut count) = (first_name.len() + first_value.len(), 1);
-    for (name, value) in fields.clone() {
-        size += name.len() + value.len();
-        count += 1;
-    }
-    let mut kept = RelayedFields {
-        bytes: Vec::with_capacity(size),
-        ends: Vec::with_capacity(count),
+    let Some((second_name, second_value)) = fields.find(|(name, _)| relayed(name)) else {
+        let mut kept = RelayedFields {
+            bytes: Vec::with_capacity(first_name.len() + first_value.len()),
+            ends: Vec::with_capacity(1),
+        };
+        push_relayed(&mut kept, first_name, first_value);
+        return kept;
     };
-    for (name, value) in
-        std::iter::once((first_name, first_value)).chain(fields.filter(|(name, _)| relayed(name)))
-    {
-        kept.bytes.extend(name.iter().map(u8::to_ascii_lowercase));
-        let name_end = kept.bytes.len();
-        kept.bytes.extend_from_slice(value);
-        kept.ends.push((name_end, kept.bytes.len()));
+    let remaining = fields.size_hint().0;
+    let mut kept = RelayedFields {
+        bytes: Vec::with_capacity(
+            first_name.len()
+                + first_value.len()
+                + second_name.len()
+                + second_value.len()
+                + remaining.saturating_mul(32),
+        ),
+        ends: Vec::with_capacity(2 + remaining),
+    };
+    push_relayed(&mut kept, first_name, first_value);
+    push_relayed(&mut kept, second_name, second_value);
+    for (name, value) in fields {
+        if relayed(name) {
+            push_relayed(&mut kept, name, value);
+        }
     }
     kept
 }
