@@ -1,23 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE PLANE'S LAYERS (card DECISIONS-IR; owner rule 21 Nov: plane core <> IR <> dialects). The
-//! decisions plane is three layers:
-//!
-//! 1. the core (config, routing, governance calls, registration), which never names a dialect;
-//! 2. the IR (`src/ir/`: the plane-owned decision request and answer, the translate rule, the
-//!    degradation record; Busbar's own classify contract lives here), which names no dialect either;
-//! 3. one module per dialect under `src/dialect/` (`jev`, `nanojev`, `openai_decisions`,
-//!    `gemini_decisions`: parse into the IR, render from it, its protocol word, its fixtures), which
-//!    imports only the IR and never another dialect. `src/dialect/mod.rs` is the one registry, the
-//!    only file outside a dialect that may name one.
-//!
-//! The rule is read on code, never on comments: an identifier or a string literal that spells a
-//! dialect word (below) outside `src/dialect/` and outside test code is a violation. Today's
-//! violations are listed in `tests/layering.tsv`, one row per file with its exact count. The list
-//! only shrinks: a file above its count, or a file not listed that names a dialect, fails; a file
-//! below its count (or gone) fails too until its row is lowered or removed (the plane-llm
-//! `red.tsv` rule), so a move that empties a file must also empty its row.
+//! Enforces three-layer isolation (core -> IR -> dialects): production code outside `src/dialect/`
+//! may not spell dialect identifiers or literals except for exact counts pinned in `tests/layering.tsv`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -26,12 +11,8 @@ use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use syn::parse::{discouraged::Speculative, ParseStream, Parser};
 use syn::visit::{self, Visit};
 
-/// The words that name a dialect of this plane, lower case: the jev and nanojev legacy wires (and
-/// their vendor and route words), OpenAI Decisions and Gemini Decisions. A word is found inside a
-/// longer identifier too (`DIALECT_NANOJEV`, `GeminiReply`, `"openai-decisions"`).
 const DIALECT_WORDS: &[&str] = &["jev", "openai", "gemini", "systemone", "typesafe"];
 
-/// The dialect modules under `src/dialect/`, by file or directory stem.
 const DIALECT_MODULES: &[&str] = &["jev", "nanojev", "openai_decisions", "gemini_decisions"];
 
 fn src() -> PathBuf {
@@ -42,7 +23,6 @@ fn known_list() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/layering.tsv")
 }
 
-/// Every `.rs` file under `dir`, as a path relative to `root` with `/` separators.
 fn files(root: &Path, dir: &Path, into: &mut Vec<(String, PathBuf)>) {
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     for entry in entries {

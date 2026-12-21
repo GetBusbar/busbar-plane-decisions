@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! LR-185 abi-names (busbar-release LINT-RULES): the plugin's source names no SDK wire path, so an ABI swap changes no
-//! line here (the SDK's typed trait and adapter own the wire). The scan is busbar-release's `abi_names`: paths rooted
-//! at `busbar_plugin_sdk`, written out or grouped; a plugin's own names are its own. Comments and string literals are
-//! left out, and `tests` directories and `*tests.rs` files are skipped.
+//! Ensures production plugin sources reference no raw `busbar_plugin_sdk` wire modules or tags.
 
-/// The SDK's crate name: every banned path starts here.
 const ROOT: &str = "busbar_plugin_sdk";
 
-/// First segments under the root a plugin may not name: the wire modules.
 const MODULES: &[&str] = &[
     "__wire", "records", "ffi", "types", "call", "wire", "bridge", "kinds",
 ];
 
-/// Two-segment paths a plugin may not name: a kind's tags, the host table, the raw NEED surface.
 const PAIRS: &[(&str, &str)] = &[
     ("need", "need"),
     ("need", "ChainBytes"),
@@ -29,7 +23,6 @@ const PAIRS: &[(&str, &str)] = &[
     ("transport", "tag"),
 ];
 
-/// Items a plugin may not name directly under the root: the call and out shapes, the status, the host table.
 const ITEMS: &[&str] = &["Call", "RawOut", "Status", "HostFns"];
 
 #[derive(PartialEq)]
@@ -41,7 +34,6 @@ enum Tok {
     Comma,
 }
 
-/// Each banned SDK path in `src`, with its 1-based line (`busbar_plugin_sdk::records`, `..::secret::tag`).
 fn scan(src: &str) -> Vec<(usize, String)> {
     let toks = tokens(src);
     let mut found = Vec::new();
@@ -54,7 +46,6 @@ fn scan(src: &str) -> Vec<(usize, String)> {
     found
 }
 
-/// The use-tree at `toks[at..]` under `prefix`; returns the index past it.
 fn walk_tree(
     toks: &[(usize, Tok)],
     at: usize,
@@ -101,7 +92,6 @@ fn banned(path: &[String]) -> bool {
     }
 }
 
-/// Words, `::`, braces and commas with their line; comments and string, char and raw-string literals left out.
 fn tokens(src: &str) -> Vec<(usize, Tok)> {
     let mut out = Vec::new();
     let (mut line, mut chars) = (1, src.chars().peekable());
@@ -147,7 +137,6 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
 
 type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
-/// Past the next `end` (counting lines).
 fn skip_to(chars: &mut Chars<'_>, line: &mut usize, end: &str) {
     let mut tail = String::new();
     for c in chars.by_ref() {
@@ -161,8 +150,6 @@ fn skip_to(chars: &mut Chars<'_>, line: &mut usize, end: &str) {
     }
 }
 
-/// Past a string literal's closing quote, counting lines: a raw one (`Some` of its `#` count) has
-/// no escapes and closes at a quote followed by as many `#`.
 fn skip_string(chars: &mut Chars<'_>, line: &mut usize, raw: Option<usize>) {
     let hashes = raw.unwrap_or(0);
     while let Some(c) = chars.next() {
@@ -213,8 +200,6 @@ fn the_source_names_no_sdk_wire_path() {
     );
 }
 
-/// The scanner reports a written-out and a grouped SDK wire path, and leaves comments and string
-/// literals alone.
 #[test]
 fn the_scanner_reports_code_paths_and_ignores_comments_and_strings() {
     let code = "use busbar_plugin_sdk::records::Reply;\n\
@@ -232,12 +217,9 @@ fn the_scanner_reports_code_paths_and_ignores_comments_and_strings() {
                  let a = \"busbar_plugin_sdk::records::Reply\";\n\
                  let b = \"use busbar_plugin_sdk::{plane::tag, ffi};\";\n";
     assert_eq!(scan(quiet), Vec::new());
-    // A path that is not a wire module is not reported.
     assert_eq!(scan("use busbar_plugin_sdk::json::Value;\n"), Vec::new());
 }
 
-/// A raw string has no escapes: one ending in a backslash closes at its quote, and what follows it
-/// is read as code (`r"data:\"` in `src/dialect/gemini_decisions/write.rs`).
 #[test]
 fn a_raw_string_ending_in_a_backslash_closes_at_its_quote() {
     let code = "let a = r\"data:\\\";\nuse busbar_plugin_sdk::records;\n";

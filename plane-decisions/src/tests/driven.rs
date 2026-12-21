@@ -5,8 +5,6 @@ use crate::ir::request::{named_in, read_model, splice_parts, At, Unrouted};
 use crate::ops;
 use crate::reading::reported;
 
-/// DES-1 Gemini inline: the public compatibility route and provider-native target
-/// are distinct; an ordinary Jev alias cannot satisfy this contract.
 #[test]
 fn gemini_decisions_endpoint_is_a_distinct_native_protocol() {
     let dialect = dialect_of("gemini-decisions").expect("Gemini Decisions is advertised");
@@ -17,8 +15,6 @@ fn gemini_decisions_endpoint_is_a_distinct_native_protocol() {
     assert_ne!(target.target, jev::PATH);
 }
 
-/// [`rewritten_read`] over the caller model a read of the body made here names, its request as
-/// bytes.
 fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>>, NotApplied> {
     let mut scratch = Scratch::default();
     let read = readable(body);
@@ -31,7 +27,6 @@ fn rewritten(body: &[u8], rewrite: &[u8], routed: &str) -> Result<Option<Vec<u8>
     })
 }
 
-/// [`refusal_body`], collected.
 fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     crate::dialect::refusal_body(dialect, status, text, &mut |piece| {
@@ -40,20 +35,16 @@ fn refusal_body(dialect: u32, status: u16, text: &str) -> Vec<u8> {
     out
 }
 
-/// [`read_model`]'s model alone, without where it sits.
 fn readable(body: &[u8]) -> Result<Option<ModelRead>, Unrouted> {
     read_model(body).map(|model| model.map(|(model, _)| model))
 }
 
-/// The splice as an attempt makes it: at the place the body's one read found its `model`, where
-/// that names another model than `upstream`.
 fn spliced(body: &[u8], upstream: &str) -> Option<Vec<u8>> {
     let (named, at) = read_model(body).ok().flatten()?;
     let mut scratch = Vec::new();
     splice_parts(body, Some((&named, at)), Some(upstream), &mut scratch).map(|parts| parts.concat())
 }
 
-/// `text` as `serde_json` spells it, where it is a document.
 fn canon(text: &str) -> Option<String> {
     if !valid(text.as_bytes()) {
         return None;
@@ -65,7 +56,6 @@ fn canon(text: &str) -> Option<String> {
 }
 
 impl RelayedFields {
-    /// Whether no field is relayed.
     fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }
@@ -177,8 +167,6 @@ fn a_dialect_is_found_by_its_word() {
     assert_eq!(dialect_of("nanojev"), Some(dialect::DIALECT_NANOJEV));
     assert_eq!(dialect_of("openai"), None);
 }
-/// `openai-decisions` is a far-end dialect at OpenAI's own path, with no route of its own: callers
-/// speak its wire on route 4, whose refusals keep the OpenAI-shaped envelope.
 #[test]
 fn openai_decisions_is_a_far_end_dialect_at_its_own_claim() {
     let dialect = dialect_of("openai-decisions").expect("OpenAI Decisions is advertised");
@@ -206,11 +194,9 @@ fn an_attempt_request_is_the_dialects_head() {
     assert_eq!(r.fields, [("content-type", &b"application/json"[..])]);
 }
 
-/// What an [`Source::Absent`] row reads as in a [`billed`] list: it carries no amount (INTERFACE-MOVE d2), and
-/// no count the reading holds equals it, so it is never mistaken for a stated zero.
+// Sentinel distinguishing `Source::Absent` from a reported zero count.
 const ABSENT: u64 = u64::MAX;
 
-/// One counted row as `(class, amount)`, an absent count as `(class, ABSENT)`.
 fn row(units: Units) -> (u32, u64) {
     if units.source == Source::Absent {
         (units.class, ABSENT)
@@ -219,7 +205,6 @@ fn row(units: Units) -> (u32, u64) {
     }
 }
 
-/// The answer's counts as `(class, amount)`, for a far end answering `status` with `body`.
 fn billed(status: u32, body: &[u8]) -> Result<Vec<(u32, u64)>, UnreadableUsage> {
     let mut reading = FarEndReading::default();
     reading.piece(body);
@@ -497,8 +482,6 @@ fn invalid_cached_model_spans_leave_the_splice_scratch_untouched() {
     }
 }
 
-/// BILLABLE SUCCESS ONLY: the request fee is counted once for a far end's 2xx answer with no
-/// `/error` member, and never for an error answer, a non-2xx status or an answer with no status.
 #[test]
 fn the_request_fee_is_counted_on_a_success_alone() {
     let mut ok = FarEndReading::default();
@@ -523,9 +506,6 @@ fn the_request_fee_is_counted_on_a_success_alone() {
     );
 }
 
-/// THE CALLER'S FIELDS REACH THE FAR END (DEC-SERVE Q2, DIALECT-FIDELITY F2): every one the host
-/// lends, in order, a repeated name keeping each value, but the plane's governed set (the document
-/// type the plane writes, the hop's `host`), compared without case.
 #[test]
 fn every_caller_field_but_the_governed_set_is_relayed() {
     let caller: [(&[u8], &[u8]); 6] = [
@@ -550,11 +530,6 @@ fn every_caller_field_but_the_governed_set_is_relayed() {
     assert!(relayed_fields(std::iter::empty()).is_empty());
 }
 
-/// SINGLE-PATH SP-P11: the plane judges a caller field against its own [`NOT_RELAYED`] list only.
-/// The credential carriers and hop-by-hop fields (`connector::NEVER_KEPT`) are busbar's to keep off
-/// the arrival, which it does before `arrive` (the root cell
-/// `a_decisions_provider_is_handed_the_planned_credential_and_never_the_callers` holds it end to
-/// end); the plane does not filter them a second time.
 #[test]
 fn only_the_planes_own_fields_are_judged_unrelayed() {
     for name in NOT_RELAYED {
@@ -574,8 +549,6 @@ fn only_the_planes_own_fields_are_judged_unrelayed() {
     );
 }
 
-/// Each caller field is judged exactly once, the dropped ones too, however many fields the host
-/// lends: sizing the buffers does not judge a field a second time.
 #[test]
 fn relayed_fields_judges_each_caller_field_exactly_once() {
     use crate::counts::{get, FIELD_JUDGEMENTS};
@@ -596,9 +569,6 @@ fn relayed_fields_judges_each_caller_field_exactly_once() {
     assert_eq!(get(&FIELD_JUDGEMENTS) - before, 0);
 }
 
-/// Requests carrying only filtered headers defer reservations and allocate neither buffer, while
-/// still judging each header once; requests with a filtered prefix reserve only from the first
-/// surviving header onward.
 #[test]
 fn relayed_fields_defers_reservations_until_first_surviving_header() {
     use crate::counts::{get, FIELD_JUDGEMENTS};
@@ -1393,8 +1363,6 @@ fn a_cut_in_a_replacement_usage_parent_cannot_bill_the_superseded_counts() {
     }
 }
 
-/// RED (audit r3 r3-prod0-1): an identity rewrite over a body with a repeated root member does not
-/// forward the caller's raw bytes: the earlier duplicate (which a hook redacted) is dropped.
 #[test]
 fn an_identity_rewrite_does_not_resurrect_an_earlier_duplicate_member() {
     let body = br#"{"model":"jev","state":"SSN 123-45-6789","state":"ok"}"#;
@@ -1412,10 +1380,6 @@ fn an_identity_rewrite_does_not_resurrect_an_earlier_duplicate_member() {
     );
 }
 
-/// A cut answer bills no count a later member of the same name superseded: a repeated count (or a
-/// repeated usage parent) replaces what was read before it from its key on, so a cut inside or right
-/// after the replacing key bills none of the superseded value, as a cut in a replacement parent
-/// already did.
 #[test]
 fn a_cut_after_a_repeated_count_cannot_bill_the_superseded_count() {
     for (dialect, prefix) in [
@@ -2087,8 +2051,6 @@ fn the_skipping_piece_reader_is_the_byte_reader() {
     }
 }
 
-/// SINGLE-PATH SP-V1: a unit's entry is resolved once, from the route core matched. A request's
-/// dialect and operation are its route's (`route_of`); no path is looked up for them.
 #[test]
 fn entry_resolved_once() {
     use crate::counts::{get, DIALECT_LOOKUPS};

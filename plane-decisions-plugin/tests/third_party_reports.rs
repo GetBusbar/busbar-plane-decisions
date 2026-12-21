@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `jev` and `decisions-openai-sdk` rows' `$CONFORMANCE_OUT/report.json` (busbar.conformance.report/1).
-//! Every count is the judge's OWN output, never a harness tally:
-//!
-//!   jev                   jevcompat's own `--json` results file of the subject leg, plus the product tool's
-//!                         verdict (controls, and the cases jevcompat's own profile declares not applicable).
-//!   decisions-openai-sdk  the SDK's pytest summary line of each leg.
-//!
-//! The fixtures are shaped as those tools write them. The driver's code is included here as it is.
+//! Unit tests for `conformance_report` (`busbar.conformance.report/1`) over `jev` and `decisions-openai-sdk` fixtures.
 
 #[path = "../examples/conformance_report/report.rs"]
 mod report;
@@ -18,7 +11,6 @@ use report::{Controls, Counts, Leg, Suite};
 
 const PIN: &str = "9f861a856ba4a2ae5e792178f649d356c783bc29";
 
-/// The product tool's verdict/2 for decisions-jev (the members the driver reads).
 const JEV_VERDICT: &str = r#"{
   "schema": "busbar.conformance.verdict/2",
   "suite": "decisions-jev",
@@ -43,7 +35,6 @@ const JEV_VERDICT: &str = r#"{
   "reason": "one case failed"
 }"#;
 
-/// jevcompat's own `--json` report of a run: results rows with id, status and reason.
 const JEV_SUBJECT: &str = r#"{
   "results": [
     { "id": "models.list", "status": "pass", "reason": "" },
@@ -431,9 +422,6 @@ fn the_product_verdict_translates_as_the_registered_suites_judge_reads_it() {
         .contains("exceeds the 1048576-byte limit"));
 }
 
-/// The product tool (busbar-conformance) now writes `busbar.conformance.verdict/3` for decisions-jev (conformance-linux
-/// job 340848: 47 of 47 passed, judged "expected busbar.conformance.verdict/2"). Its suite, status and reason members
-/// are verdict/2's, so it translates the same way.
 #[test]
 fn the_product_verdict_3_translates_as_verdict_2_does() {
     let t = report::translate_verdict;
@@ -453,8 +441,6 @@ fn the_registered_verdict_is_armed_unless_not_run() {
     assert_eq!(v["armed"].as_bool(), Some(false));
 }
 
-/// Our assertion holds only over the whole frozen inventory: an empty or partial results list, or a
-/// requirement the roster does not name, never asserts that every owed requirement passes.
 #[test]
 fn every_owed_requirement_passes_only_over_the_whole_roster() {
     let roster: Value = busbar_plugin_sdk::json::parse_str(report::ROSTER).expect("roster");

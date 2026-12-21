@@ -46,7 +46,6 @@ fn the_jev_cli_rejects_a_result_without_native_summary() {
     );
 }
 
-/// A fresh scratch directory under the system temp directory, named for `tag` and this process.
 #[cfg(unix)]
 fn scratch(tag: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!("decisions-jev-run-{tag}-{}", std::process::id()));
@@ -55,8 +54,6 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     root
 }
 
-/// `jev_run` over `out` with the product command `command`, and the exit it returns as `ExitCode`
-/// spells it (it has no equality to compare by).
 #[cfg(unix)]
 fn jev_run(out: &std::path::Path, command: &[&str]) -> String {
     let mut args = vec![out.to_str().expect("path").to_owned(), "--".to_owned()];
@@ -147,8 +144,6 @@ fn jev_run_refuses_a_suite_directory_that_is_not_a_directory() {
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
-/// A product pass whose subject evidence is gone is no pass: the previous run's `subject.json` is
-/// cleared before the product runs, and a pass without its report fails the registered verdict.
 #[cfg(unix)]
 #[test]
 fn jev_run_never_passes_on_a_stale_subject_or_without_its_report() {

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The model listing's body, written into a fixed block through the plane sink.
-
 use super::*;
 use busbar_plugin_sdk::plane::tag;
 use busbar_plugin_sdk::records::{record_size, Fixed, Records};
 
-/// A fixed block as a plane sink.
 struct Block<'a>(Fixed<'a>);
 
 impl<'a> Sink for Block<'a> {
