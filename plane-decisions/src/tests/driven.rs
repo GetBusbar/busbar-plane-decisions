@@ -2158,3 +2158,90 @@ fn legacy_negative_signed_zero_is_a_reported_zero() {
         assert_eq!((units.source, units.amount), (Source::Reported, 0));
     }
 }
+
+#[test]
+fn unique_names_handles_inline_and_spilled_escaped_duplicates() {
+    let make_obj = |keys: &[String]| -> String {
+        let pairs: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!(r#""{k}":{i}"#))
+            .collect();
+        format!("{{{}}}", pairs.join(","))
+    };
+
+    for count in [16usize, 17, 20] {
+        let keys: Vec<String> = (0..count).map(|i| format!("k{i:02}")).collect();
+        assert!(unique_names(make_obj(&keys).as_bytes()), "count={count}");
+    }
+
+    let mut dup_inline: Vec<String> = (0..15).map(|i| format!("k{i:02}")).collect();
+    dup_inline.push(r"\u006b00".to_string());
+    assert!(!unique_names(make_obj(&dup_inline).as_bytes()));
+
+    let mut dup_spilled: Vec<String> = (0..18).map(|i| format!("k{i:02}")).collect();
+    dup_spilled.push(r"\u006b00".to_string());
+    assert!(!unique_names(make_obj(&dup_spilled).as_bytes()));
+
+    let mut escaped_first: Vec<String> = (0..18)
+        .map(|i| {
+            if i == 0 {
+                r"\u006b00".to_string()
+            } else {
+                format!("k{i:02}")
+            }
+        })
+        .collect();
+    escaped_first.push("k00".to_string());
+    assert!(!unique_names(make_obj(&escaped_first).as_bytes()));
+}
+
+#[test]
+fn multipart_form_handles_inline_and_spilled_part_names() {
+    let ct: &[u8] = b"multipart/form-data; boundary=b0";
+    let build = |names: &[String]| -> Vec<u8> {
+        let mut body = Vec::new();
+        for name in names {
+            body.extend_from_slice(b"--b0\r\nContent-Disposition: form-data; name=\"");
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(b"\"\r\n\r\n{}\r\n");
+        }
+        body.extend_from_slice(b"--b0--\r\n");
+        body
+    };
+
+    for total in [16usize, 17, 20] {
+        let mut names = vec!["request".to_string()];
+        names.extend((1..total).map(|i| format!("img{i:02}")));
+        let body = build(&names);
+        let parsed = dialect::read_form(dialect::DIALECT_JEV, [ct].into_iter(), &body)
+            .expect("unique parts")
+            .expect("is multipart");
+        assert!(parsed.1, "total={total} has attachments");
+    }
+
+    let mut dup_names = vec!["request".to_string()];
+    dup_names.extend((1..18).map(|i| format!("img{i:02}")));
+    dup_names.push("img01".to_string());
+    let dup_body = build(&dup_names);
+    assert!(dialect::read_form(dialect::DIALECT_JEV, [ct].into_iter(), &dup_body).is_err());
+}
+
+#[test]
+fn escaped_model_key_and_span_are_read_for_bounded_and_unbounded_dialects() {
+    let body = br#"{"input":"hi","mo\u0064el":"alias-1","questions":[]}"#;
+    for ingress in [
+        dialect::DIALECT_JEV,
+        dialect::DIALECT_NANOJEV,
+        dialect::DIALECT_GEMINI,
+        dialect::DIALECT_OPENAI,
+    ] {
+        let facts = dialect::read_facts(ingress, body);
+        let (named, at) = facts
+            .model
+            .expect("valid JSON")
+            .expect("escaped model found");
+        assert_eq!(named, ModelRead::Text("alias-1".to_string()));
+        assert_eq!(&body[at.start..at.end], br#""alias-1""#);
+    }
+}

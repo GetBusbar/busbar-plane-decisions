@@ -5,6 +5,10 @@ use super as cli;
 
 use busbar_plugin_sdk::json::{JsonValueTrait, Value};
 
+fn json_val<V: JsonValueTrait>(v: &V) -> &V {
+    v
+}
+
 fn run_jev(tag: &str, subject: &str) -> (Result<(), String>, Option<String>) {
     let root = std::env::temp_dir().join(format!("decisions-cli-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("scratch");
@@ -25,6 +29,7 @@ fn the_jev_cli_preserves_native_verdict_beside_our_stricter_policy() {
     result.expect("read native report");
     let v: Value =
         busbar_plugin_sdk::json::parse_str(&output.expect("report written")).expect("JSON");
+    let v = json_val(&v);
     assert_eq!(v["kit"]["verdict"].as_str(), Some("conformant"));
     assert_eq!(v["ours"][0]["origin"].as_str(), Some("ours"));
     assert_eq!(v["ours"][0]["passed"].as_bool(), Some(false));

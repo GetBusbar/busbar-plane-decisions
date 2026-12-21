@@ -14,10 +14,18 @@ fn provider_body(r: &Request, dialect: u32, upstream: Option<&str>) -> Vec<u8> {
     out
 }
 // Canonical sorted-key serialization because sonic-rs does not guarantee object key order.
+fn json_val<V: JsonContainerTrait + JsonValueTrait>(v: &V) -> &V {
+    v
+}
+
 fn spelled(value: &Value) -> Vec<u8> {
     fn spell(value: &Value, out: &mut Vec<u8>) {
+        let value = json_val(value);
         if let Some(object) = value.as_object() {
-            let mut members: Vec<(&str, &Value)> = object.iter().collect();
+            let mut members: Vec<(&str, &Value)> = object
+                .iter()
+                .map(|(k, v)| (AsRef::<str>::as_ref(k), v))
+                .collect();
             members.sort_by(|a, b| a.0.cmp(b.0));
             out.push(b'{');
             for (at, (name, member)) in members.into_iter().enumerate() {
@@ -541,5 +549,45 @@ fn a_tier_label_is_bounded_in_utf8_bytes() {
     assert_eq!(
         parse(&"é".repeat(65)),
         Err("invalid classification version, tiers, or text window")
+    );
+}
+
+#[test]
+fn classification_handles_spilled_objects_escaped_duplicates_and_error_precedence() {
+    use crate::dialect::DIALECT_JEV;
+
+    let r = request();
+    let meta_body = |keys: &[String]| -> String {
+        let pairs: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!(r#""{k}":{i}"#))
+            .collect();
+        format!(
+            r#"{{"answers":{{"complexity":{{"type":"choice","choice":"easy"}}}},"metadata":{{{}}}}}"#,
+            pairs.join(",")
+        )
+    };
+
+    for count in [16usize, 17, 20] {
+        let keys: Vec<String> = (0..count).map(|i| format!("k{i:02}")).collect();
+        assert!(
+            normalized(&r, meta_body(&keys).as_bytes(), DIALECT_JEV).is_ok(),
+            "count={count}"
+        );
+    }
+
+    let mut dup_spilled: Vec<String> = (0..18).map(|i| format!("k{i:02}")).collect();
+    dup_spilled.push(r"\u006b00".to_string());
+    assert_eq!(
+        normalized(&r, meta_body(&dup_spilled).as_bytes(), DIALECT_JEV),
+        Err("invalid classifier JSON or duplicate object member")
+    );
+
+    // Syntax error retains precedence over an earlier duplicate key.
+    let dup_and_bad_syntax = br#"{"answers":{"complexity":{"type":"choice","choice":"easy"}},"metadata":{"a":1,"a":2,"bad":"\u006G"}}"#;
+    assert_eq!(
+        normalized(&r, dup_and_bad_syntax, DIALECT_JEV),
+        Err("invalid classifier JSON")
     );
 }

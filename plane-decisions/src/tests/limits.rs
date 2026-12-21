@@ -127,3 +127,70 @@ fn decoded_media_is_bounded_at_20_mib_in_aggregate() {
     let under = audio_body([each, each, each, each - 1]);
     assert!(encoded(under.as_bytes()).is_ok());
 }
+
+#[test]
+fn decision_document_enforces_escaped_duplicates_spill_and_precedence() {
+    const INVALID_OR_DUP: &str = "invalid decision JSON or duplicate object member";
+    let limit = decision::REQUEST_LIMIT;
+
+    let make_obj = |keys: &[String]| -> String {
+        let pairs: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!(r#""{k}":{i}"#))
+            .collect();
+        format!("{{{}}}", pairs.join(","))
+    };
+
+    for count in [16usize, 17, 20] {
+        let keys: Vec<String> = (0..count).map(|i| format!("k{i:02}")).collect();
+        assert_eq!(
+            decision::document(make_obj(&keys).as_bytes(), limit),
+            Ok(()),
+            "count={count}"
+        );
+    }
+
+    let mut dup_spilled: Vec<String> = (0..18).map(|i| format!("k{i:02}")).collect();
+    dup_spilled.push(r"\u006b00".to_string());
+    assert_eq!(
+        decision::document(make_obj(&dup_spilled).as_bytes(), limit),
+        Err(INVALID_OR_DUP)
+    );
+
+    let mut escaped_first: Vec<String> = (0..18)
+        .map(|i| {
+            if i == 0 {
+                r"\u006b00".to_string()
+            } else {
+                format!("k{i:02}")
+            }
+        })
+        .collect();
+    escaped_first.push("k00".to_string());
+    assert_eq!(
+        decision::document(make_obj(&escaped_first).as_bytes(), limit),
+        Err(INVALID_OR_DUP)
+    );
+
+    // Depth limit takes precedence over duplicate keys and invalid UTF-8.
+    let deep = format!(
+        r#"{{"a":1,"a":2,"deep":{}{}}}"#,
+        "[".repeat(100),
+        "]".repeat(100)
+    );
+    assert_eq!(
+        decision::document(deep.as_bytes(), limit),
+        Err(DOCUMENT_ERROR)
+    );
+
+    let mut bad_utf8_deep = vec![0xFFu8];
+    bad_utf8_deep.extend_from_slice(&nested(101));
+    assert_eq!(
+        decision::document(&bad_utf8_deep, limit),
+        Err(DOCUMENT_ERROR)
+    );
+
+    // Byte limit takes precedence over invalid syntax.
+    assert_eq!(decision::document(b"not json", 4), Err(DOCUMENT_ERROR));
+}

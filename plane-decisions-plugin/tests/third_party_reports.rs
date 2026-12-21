@@ -9,6 +9,10 @@ mod report;
 use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
 use report::{Controls, Counts, Leg, Suite};
 
+fn json_val<V: JsonContainerTrait + JsonValueTrait>(v: &V) -> &V {
+    v
+}
+
 const PIN: &str = "9f861a856ba4a2ae5e792178f649d356c783bc29";
 
 const JEV_VERDICT: &str = r#"{
@@ -51,7 +55,9 @@ const JEV_SUBJECT: &str = r#"{
 }"#;
 
 fn verdict_value(text: &str) -> Value {
-    busbar_plugin_sdk::json::parse_str(text).expect("the fixture is JSON")
+    let value: Value = busbar_plugin_sdk::json::parse_str(text).expect("the fixture is JSON");
+    let _ = json_val(&value);
+    value
 }
 
 #[test]
@@ -448,7 +454,7 @@ fn every_owed_requirement_passes_only_over_the_whole_roster() {
         .as_object()
         .expect("requirements")
         .iter()
-        .map(|(id, _)| id)
+        .map(|(id, _)| AsRef::<str>::as_ref(id))
         .collect();
     assert_eq!(ids.len(), 48, "the README's frozen inventory");
     let results = |ids: &[&str]| {
