@@ -1,29 +1,20 @@
-//! The request syntax walk locates the caller's top-level `model`. Native attempts reuse the
-//! cached name and byte span to substitute an upstream model.
-//! Each ingress dialect supplies its additional [`Rules`] through [`crate::dialect::request`].
+//! Single-pass request syntax validation and top-level `model` extraction for routing and splicing.
 
 use crate::doc::{self, Unescaped};
 
-/// What an ingress dialect's request reader asks of a caller's request beyond its one read
-/// ([`read_model`]): each dialect states its own, the core applies it.
 pub(crate) struct Rules {
-    /// The bound the request document is judged to: sound and within it before the read, its keys
-    /// distinct and a model named after it, the hook's projection of it and any rewrite of it
-    /// within it too. `None`: the read alone judges the request.
+    /// Byte limit for bounded dialects (also enforces unique keys and bounded projections/rewrites).
     pub(crate) bound: Option<usize>,
-    /// The status a body the request schema does not admit (no JSON, or a `model` that is no
-    /// string) is refused at; an empty name is an application refusal, 400, in every dialect.
+    /// Status code for malformed JSON or non-string `model` (empty `model` always returns 400).
     pub(crate) unadmitted: u16,
 }
 
 impl Rules {
-    /// The request read alone: every body it refuses is a 400.
     pub(crate) const PLAIN: Self = Self {
         bound: None,
         unadmitted: 400,
     };
 
-    /// The status `unrouted` is refused at.
     #[must_use]
     pub(crate) const fn status(&self, unrouted: &Unrouted) -> u16 {
         match unrouted {
@@ -33,21 +24,19 @@ impl Rules {
     }
 }
 
-/// Why a request body is refused before it is forwarded. Which model serves it is core's: this plane
-/// only refuses a body it cannot read or whose `model` names nothing.
+/// Local refusal reason when a request body cannot be parsed or routed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unrouted {
-    /// The request's `model` is the empty string: a model that is empty is none.
+    /// Top-level `model` is an empty string.
     NotAName,
-    /// The request's `model` is not a string: a body the request schema does not admit.
+    /// Top-level `model` is not a JSON string.
     NotAString,
-    /// The body is no JSON document this plane reads: malformed, or nested past the parse depth
-    /// ([`MAX_PARSE_DEPTH`]).
+    /// Malformed JSON, duplicate top-level `model`, or nesting past [`MAX_PARSE_DEPTH`].
     Unparsable,
 }
 
 impl Unrouted {
-    /// The words the caller reads, in the dialect's error shape ([`crate::dialect::refusal_body`]).
+    /// Returns the error message rendered in the route dialect's error envelope.
     #[must_use]
     pub const fn text(&self) -> &'static str {
         match self {
@@ -58,33 +47,27 @@ impl Unrouted {
     }
 }
 
-/// The words a body that cannot be parsed is refused in.
 pub(crate) const UNPARSABLE: &str = "We could not parse the JSON body of your request.";
 
-/// The words a request with an empty `model` is refused in, at 400.
 pub(crate) const MISSING_MODEL: &str = "Missing required parameter: 'model'.";
 
-/// The words a request whose `model` is no string is refused in.
 pub(crate) const MODEL_NOT_A_STRING: &str = "The request's 'model' must be a string.";
 
-/// The parse depth a body is read to: a body nested deeper is refused before any document is
-/// built, as one that does not parse.
+/// Maximum container nesting depth accepted by the request JSON validator.
 pub const MAX_PARSE_DEPTH: usize = 128;
 
-/// The request member a request names its model in: its top-level `model`.
 pub(crate) const MODEL: &str = "model";
 
-/// What a request's top-level `model` is, where it has one.
+/// Parsed representation of the top-level `model` field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelRead {
-    /// A string: the name, its escapes decoded.
+    /// Unescaped string model name.
     Text(String),
-    /// Any other value: a name no route can be found for.
+    /// Non-string JSON value (rejected during routing).
     NotText,
 }
 
-/// What a read of the body names as its model, as a name core can route by: the named text, none
-/// when the body names no model, or the refusal for a `model` that is no name.
+/// Extracts the routable model name from a [`read_model`] result.
 pub fn named_in(
     read: &Result<Option<(ModelRead, At)>, Unrouted>,
 ) -> Result<Option<&str>, Unrouted> {
@@ -97,20 +80,17 @@ pub fn named_in(
     }
 }
 
-/// Where a value sits in a request body: its bytes `start..end`.
+/// Byte span `start..end` of a JSON value within the request body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct At {
-    /// Its first byte.
+    /// Inclusive start byte offset.
     pub start: usize,
-    /// One past its last byte.
+    /// Exclusive end byte offset.
     pub end: usize,
 }
 
-/// Validate the bounded UTF-8 JSON document and read only its unique top-level `model`
-/// and where its value sits in `body`. Duplicate top-level `model` members (including escaped
-/// spellings) are refused as [`Unrouted::Unparsable`]. Decision content has uniform syntax rules,
-/// regardless of field names. Numeric values remain opaque. The session keeps the model and
-/// its location so native attempts can call [`splice_parts`] without searching for it again.
+/// Validates bounded UTF-8 JSON and extracts the unique top-level `model` value and span.
+/// Duplicate top-level `model` keys (including escaped spellings) return [`Unrouted::Unparsable`].
 pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
     #[cfg(test)]
     crate::counts::bump(&crate::counts::VALIDITY_WALKS);
@@ -123,8 +103,6 @@ pub fn read_model(body: &[u8]) -> Result<Option<(ModelRead, At)>, Unrouted> {
     Ok(model)
 }
 
-/// Decode only a model. Non-string models need no numeric interpretation:
-/// they are `NotText` and refused as `NotAString` by the routing check.
 fn decoded(span: &[u8]) -> Result<ModelRead, ()> {
     if span.first() == Some(&b'"') {
         busbar_plugin_sdk::json::parse::<String>(span)
@@ -135,14 +113,11 @@ fn decoded(span: &[u8]) -> Result<ModelRead, ()> {
     }
 }
 
-/// An iterative JSON syntax walk with up to [`MAX_PARSE_DEPTH`] open containers. It validates every
-/// string where it lies (nothing is decoded or copied), while keeping numbers as lexemes.
 struct Skip<'b> {
     bytes: &'b [u8],
     at: usize,
 }
 
-/// Simple JSON escapes, apart from `u`.
 const SIMPLE_ESCAPES: &[u8] = b"\"\\/bfnrt";
 
 impl<'b> Skip<'b> {
@@ -166,14 +141,11 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// Past any whitespace, the next byte, consumed.
     fn next_non_space(&mut self) -> Option<u8> {
         self.eat_spaces();
         self.bump()
     }
 
-    /// Validate any root value; only an object's model is interpreted for routing, and where its
-    /// value sits is kept.
     fn top_level(&mut self) -> Result<Option<(ModelRead, At)>, ()> {
         self.eat_spaces();
         if self.peek() == Some(b'{') {
@@ -184,8 +156,6 @@ impl<'b> Skip<'b> {
         Ok(None)
     }
 
-    /// The root object's members, its `{` consumed: the unique `model` member's value, and where
-    /// it sits. A duplicate top-level `model` member is refused.
     fn head_object(&mut self) -> Result<Option<(ModelRead, At)>, ()> {
         let mut model = None;
         match self.next_non_space() {
@@ -202,7 +172,7 @@ impl<'b> Skip<'b> {
             }
             self.eat_spaces();
             let start = self.at;
-            // The root object is one of the containers the depth allows.
+            // Root object consumes one level of MAX_PARSE_DEPTH.
             self.skip_one(MAX_PARSE_DEPTH - 1, false)?;
             if is_model {
                 if model.is_some() {
@@ -222,11 +192,8 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// One value validated without recursion, holding up to `room` open containers. If allowed, an
-    /// empty leaf at that limit is consumed without pushing it onto the stack.
     fn skip_one(&mut self, room: usize, allow_empty_leaf_at_limit: bool) -> Result<(), ()> {
-        // The containers still open, innermost in the lowest bit: `room` is at most
-        // [`MAX_PARSE_DEPTH`], which a `u128` holds.
+        // Bitmask of open containers (1 = object, 0 = array, LSB = innermost); fits in u128 because room <= 128.
         let mut open = 0_u128;
         let mut depth = 0_usize;
         loop {
@@ -285,7 +252,6 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// A skipped object's key and its colon, the key's opening quote consumed.
     fn skip_key(&mut self) -> Result<(), ()> {
         self.skip_string()?;
         if self.next_non_space() == Some(b':') {
@@ -323,7 +289,6 @@ impl<'b> Skip<'b> {
         Ok(())
     }
 
-    /// One number's grammar, its first byte consumed.
     fn skip_number_token(&mut self, mut first: u8) -> Result<(), ()> {
         if first == b'-' {
             first = self.skip_digit()?;
@@ -366,9 +331,6 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// One string, its opening quote consumed: a control character refuses, a backslash is
-    /// followed by [`Self::skip_escape`]. The body is UTF-8 before the walk begins, so a string
-    /// that passes here is one that decodes.
     fn skip_string(&mut self) -> Result<(), ()> {
         loop {
             match self.bump().ok_or(())? {
@@ -380,7 +342,6 @@ impl<'b> Skip<'b> {
         }
     }
 
-    /// The four hex digits of a `\u` escape, as the code unit they name.
     fn hex4(&mut self) -> Result<u32, ()> {
         let mut unit = 0;
         for _ in 0..4 {
@@ -390,8 +351,7 @@ impl<'b> Skip<'b> {
         Ok(unit)
     }
 
-    /// Consume a complete escape without letting invalid hex swallow structural bytes. A `\u`
-    /// surrogate stands only as a high half followed at once by its low half.
+    // Validates escapes strictly, requiring high surrogates to be paired with low surrogates.
     fn skip_escape(&mut self) -> Result<(), ()> {
         match self.bump().ok_or(())? {
             b'u' => match self.hex4()? {
@@ -411,8 +371,7 @@ impl<'b> Skip<'b> {
     }
 }
 
-/// Borrow the bytes around the cached model value and encode only its replacement.
-/// An absent target, unchanged model, or invalid span leaves the body and scratch untouched.
+/// Returns `[prefix, encoded_upstream, suffix]` around the cached `model` span when replacement is needed.
 pub(crate) fn splice_parts<'a>(
     body: &'a [u8],
     kept: Option<(&ModelRead, At)>,
@@ -433,15 +392,13 @@ pub(crate) fn splice_parts<'a>(
     Some([prefix, scratch.as_slice(), suffix])
 }
 
-/// Whether the whole body is bounded UTF-8 JSON. Numeric syntax is validated without
-/// conversion; strings must have valid escapes and paired surrogates.
+/// Returns true if `body` is valid UTF-8 JSON within [`MAX_PARSE_DEPTH`].
 #[must_use]
 pub fn valid(body: &[u8]) -> bool {
     valid_document(body, false)
 }
 
-/// Validate a classifier document. Its name walk counts the root at depth zero, so an empty
-/// object or array is allowed with [`MAX_PARSE_DEPTH`] ancestors.
+/// Validates classifier JSON; allows an empty leaf container at [`MAX_PARSE_DEPTH`] to match the name walk.
 pub(super) fn valid_classifier(body: &[u8]) -> bool {
     valid_document(body, true)
 }

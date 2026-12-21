@@ -1,10 +1,9 @@
-//! The `nanojev` writer for native and classify requests.
+//! `nanojev` request and error envelope writer.
 
 use crate::doc;
 use crate::ir::classify::{Request, Result};
 
-/// The caller already named a unique routing model. The only other member must be a
-/// nonempty states array. Borrow it verbatim so nested keys and numeric spellings survive.
+/// Borrows `states` verbatim while stripping the routing-only `model` field.
 pub(crate) fn routed(body: &[u8]) -> Result<[&[u8]; 3]> {
     let states = doc::member(body, "states")
         .filter(|_| doc::member_count(body) == Some(2))
@@ -13,12 +12,8 @@ pub(crate) fn routed(body: &[u8]) -> Result<[&[u8]; 3]> {
     Ok([br#"{"states":"#, states, b"}"])
 }
 
-/// The NanoJev request `request` asks of a member, appended to `out`: one state, `complexity`,
-/// carrying the one question as a typed-question map and the window as a JSON text. NanoJev only
-/// accepts the `states` envelope, so no model is named. Its server refuses a criteria key blank
-/// once stripped (`nonempty_text`), so such a tier label is refused before dispatch.
 pub(crate) fn classification(request: &Request, out: &mut Vec<u8>) -> Result<()> {
-    // Python str.strip also treats the four ASCII information separators as whitespace.
+    // NanoJev's Python `str.strip()` rejects blank criteria keys, including ASCII 0x1c..=0x1f.
     if request.tiers().iter().any(|tier| {
         tier.label()
             .chars()
@@ -35,9 +30,7 @@ pub(crate) fn classification(request: &Request, out: &mut Vec<u8>) -> Result<()>
     Ok(())
 }
 
-/// A refusal the kernel decided, its message unchanged, in NanoJev's server error document,
-/// `{"error": <words>}` at any status (every refusal its `serve_decisions.py` answers, NanoJev
-/// d087a10834a307b972b2062172325beb7d9d3d41), handed to `put` a piece at a time.
+// NanoJev `serve_decisions.py` renders all error statuses as `{"error": <message>}`.
 pub(crate) fn refusal(text: &str, put: doc::Put<'_>) {
     put(br#"{"error":"#);
     doc::put_string(text, &mut *put);

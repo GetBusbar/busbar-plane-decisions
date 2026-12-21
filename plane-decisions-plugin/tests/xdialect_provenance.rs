@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE TRANSCRIPTIONS' PROVENANCE: every `tests/vendor_spec/xdialect/*.schema.json` names the pinned
-//! lines it rests on (`x-rests-on`). Each named document must exist in this checkout and hold the
-//! quoted words verbatim, so a contract never rests on evidence that is gone.
+//! Verifies `x-rests-on` provenance citations in `tests/vendor_spec/xdialect/*.schema.json`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,8 +65,6 @@ fn every_transcription_rests_on_pinned_lines_that_exist() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-/// JSON Schema's `maxLength` counts characters, the plane counts UTF-8 bytes (README: at most 128
-/// UTF-8 bytes): the classify label states its byte bound beside the character bound.
 #[test]
 fn the_classify_label_bound_is_stated_in_utf8_bytes() {
     let (_, schema) = schemas()

@@ -1,20 +1,15 @@
-//! JSON read and written where it lies: the member and element spans of a document already known to
-//! parse, the characters a string spells, and a value re-spelled the way `serde_json::Value`
-//! spells it (members in name order, the last of a repeated name, strings re-escaped, an exponent
-//! as `e`, a sign and digits). No document tree is built.
+//! Zero-DOM JSON span lookup, streaming string unescaping, exact decimal comparison, and
+//! `serde_json`-compatible canonical re-spelling.
 
 use crate::spans::{past_ws, scan, value_end, RawMember};
 use core::cmp::Ordering;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-/// Where a writer sends its bytes, a piece at a time.
 pub(crate) type Put<'p> = &'p mut dyn FnMut(&[u8]);
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// The escape `serde_json` writes for `byte` inside a string, in `buf`: its length, or `None` for
-/// a byte written as it is.
 pub(crate) fn escape(byte: u8, buf: &mut [u8; 6]) -> Option<usize> {
     let short = match byte {
         b'"' => b'"',
@@ -42,7 +37,6 @@ pub(crate) fn escape(byte: u8, buf: &mut [u8; 6]) -> Option<usize> {
     Some(2)
 }
 
-/// `content` as the inside of a JSON string, handed to `put` in runs.
 pub(crate) fn put_escaped(content: &[u8], put: Put<'_>) {
     let mut buf = [0u8; 6];
     let mut from = 0;
@@ -56,14 +50,12 @@ pub(crate) fn put_escaped(content: &[u8], put: Put<'_>) {
     put(&content[from..]);
 }
 
-/// `text` as a JSON string, quotes included.
 pub(crate) fn put_string(text: &str, put: Put<'_>) {
     put(b"\"");
     put_escaped(text.as_bytes(), &mut *put);
     put(b"\"");
 }
 
-/// `content` as a JSON string, quotes included, appended to `out`.
 pub(crate) fn push_string(out: &mut Vec<u8>, content: impl Iterator<Item = u8>) {
     out.push(b'"');
     let mut buf = [0u8; 6];
@@ -76,7 +68,7 @@ pub(crate) fn push_string(out: &mut Vec<u8>, content: impl Iterator<Item = u8>) 
     out.push(b'"');
 }
 
-/// The bytes of a JSON string, its escapes decoded, read where it is written.
+/// Streaming UTF-8 byte iterator decoding escapes of a quoted JSON string in place.
 pub(crate) struct Unescaped<'a> {
     raw: &'a [u8],
     at: usize,
@@ -86,7 +78,6 @@ pub(crate) struct Unescaped<'a> {
 }
 
 impl<'a> Unescaped<'a> {
-    /// The string `quoted` writes, quotes included.
     pub(crate) fn of(quoted: &'a [u8]) -> Self {
         Self {
             raw: quoted
@@ -109,7 +100,6 @@ impl<'a> Unescaped<'a> {
         Some(value)
     }
 
-    /// The first byte of the character a `\u` escape names (its digits next), the rest queued.
     fn unicode(&mut self) -> Option<u8> {
         let mut scalar = self.hex4()?;
         if (0xD800..0xDC00).contains(&scalar)
@@ -164,7 +154,6 @@ impl Iterator for Unescaped<'_> {
     }
 }
 
-/// The text of a JSON string, borrowed when its spelling contains no escapes.
 pub(crate) fn text(raw: &[u8]) -> Option<Cow<'_, str>> {
     let [b'"', content @ .., b'"'] = raw else {
         return None;
@@ -178,24 +167,19 @@ pub(crate) fn text(raw: &[u8]) -> Option<Cow<'_, str>> {
     }
 }
 
-/// Whether `raw`, a value, is the string `want`.
 pub(crate) fn names(raw: Option<&[u8]>, want: &str) -> bool {
     raw.is_some_and(|raw| raw.first() == Some(&b'"') && Unescaped::of(raw).eq(want.bytes()))
 }
 
-/// Whether two member names, as written, are one name.
 fn key_is(a: &[u8], b: &[u8]) -> bool {
     a == b || Unescaped::of(a).eq(Unescaped::of(b))
 }
 
-/// The value `b` holds, from its first byte to its last.
 pub(crate) fn trimmed(b: &[u8]) -> Option<&[u8]> {
     let start = past_ws(b, 0);
     b.get(start..value_end(b, start)?)
 }
 
-/// The value of the last member of `object` named `key`; `None` for a name it has not, or a value
-/// that is no object.
 pub(crate) fn member<'a>(object: &'a [u8], key: &str) -> Option<&'a [u8]> {
     let mut found = None;
     scan(object, 0, |m| {
@@ -206,7 +190,6 @@ pub(crate) fn member<'a>(object: &'a [u8], key: &str) -> Option<&'a [u8]> {
     found
 }
 
-/// Where the last member of `object` named as `raw_key` (as written) has its value.
 pub(crate) fn last_value(object: &[u8], raw_key: &[u8]) -> Option<(usize, usize)> {
     let mut found = None;
     scan(object, 0, |m| {
@@ -217,27 +200,23 @@ pub(crate) fn last_value(object: &[u8], raw_key: &[u8]) -> Option<(usize, usize)
     found
 }
 
-/// The value of the last member of `object` named as `raw_key` (as written).
 pub(crate) fn member_raw<'a>(object: &'a [u8], raw_key: &[u8]) -> Option<&'a [u8]> {
     let (start, end) = last_value(object, raw_key)?;
     object.get(start..end)
 }
 
-/// How many members `object` holds, counting every occurrence of a repeated name. A name count
-/// can use this after the document has passed duplicate-name validation.
+/// Counts all member occurrences (including duplicates; valid as a key count after duplicate checks).
 pub(crate) fn member_count(object: &[u8]) -> Option<usize> {
     let mut count = 0;
     scan(object, 0, |_| count += 1)?;
     Some(count)
 }
 
-/// How many names `object` holds, a repeated one counted once.
 #[cfg(test)]
 pub(crate) fn distinct_keys(object: &[u8]) -> Option<usize> {
     Some(ObjectIndex::new(object)?.len())
 }
 
-/// The elements of the array `b`, in order.
 pub(crate) struct Elems<'a> {
     b: &'a [u8],
     at: usize,
@@ -245,7 +224,6 @@ pub(crate) struct Elems<'a> {
 }
 
 impl<'a> Elems<'a> {
-    /// The elements of `b`; `None` when it is no array.
     pub(crate) fn new(b: &'a [u8]) -> Option<Self> {
         let open = past_ws(b, 0);
         (b.get(open) == Some(&b'[')).then_some(Self {
@@ -286,9 +264,7 @@ fn is_number(first: u8) -> bool {
     first == b'-' || first.is_ascii_digit()
 }
 
-/// An optional exponent's sign and written digits.
 type Exponent<'n> = Option<(bool, &'n [u8])>;
-/// A number's written mantissa and exponent.
 type NumberParts<'n> = (&'n [u8], Exponent<'n>);
 
 fn number_parts(number: &[u8]) -> NumberParts<'_> {
@@ -306,7 +282,6 @@ fn number_parts(number: &[u8]) -> NumberParts<'_> {
     }
 }
 
-/// A JSON number for numeric comparison, borrowing the written digits.
 #[derive(Clone, Copy)]
 pub(crate) struct Decimal<'n> {
     sign: Ordering,
@@ -316,7 +291,6 @@ pub(crate) struct Decimal<'n> {
 }
 
 impl<'n> Decimal<'n> {
-    /// A number from a validated JSON value.
     pub(crate) fn from_json(value: &'n [u8]) -> Option<Self> {
         if !value.first().copied().is_some_and(is_number) {
             return None;
@@ -351,13 +325,11 @@ impl<'n> Decimal<'n> {
         })
     }
 
-    /// Whether the number lies in the inclusive interval given by two JSON number literals.
     pub(crate) fn is_between(self, min: &[u8], max: &[u8]) -> bool {
         Decimal::from_json(min).is_some_and(|min| self.cmp(min).is_ge())
             && Decimal::from_json(max).is_some_and(|max| self.cmp(max).is_le())
     }
 
-    /// Compare the exact decimal values.
     pub(crate) fn cmp(self, other: Decimal<'_>) -> Ordering {
         let signs = self.sign.cmp(&other.sign);
         if signs != Ordering::Equal || self.sign == Ordering::Equal {
@@ -379,7 +351,6 @@ impl<'n> Decimal<'n> {
     }
 }
 
-/// Compare the difference between two written exponents with the mantissas' point offset.
 fn compare_points(a: Exponent<'_>, b: Exponent<'_>, offset: i128) -> Ordering {
     let (a_negative, a) = a.unwrap_or((false, b""));
     let (b_negative, b) = b.unwrap_or((false, b""));
@@ -393,9 +364,8 @@ fn compare_points(a: Exponent<'_>, b: Exponent<'_>, offset: i128) -> Ordering {
     for (a, b) in a.zip(b) {
         difference =
             difference * 10 + a_sign * i128::from(a - b'0') - b_sign * i128::from(b - b'0');
-        // A digit pair can oppose the difference by at most 18. Beyond 2 the magnitude
-        // can only grow. Stopping past the offset keeps the arithmetic bounded by the
-        // mantissa lengths even when the exponents themselves would overflow.
+        // A digit pair can shift `difference` by at most 18; stopping once past `limit`
+        // prevents overflow even on arbitrarily large exponents.
         if difference.abs() > limit {
             break;
         }
@@ -403,9 +373,7 @@ fn compare_points(a: Exponent<'_>, b: Exponent<'_>, offset: i128) -> Ordering {
     difference.cmp(&offset)
 }
 
-/// Whether the values `a` and `b` are the one `serde_json::Value`: a string by its characters, an
-/// object by its names (the last of a repeat) and their values, an array by its elements, a number
-/// by its mantissa and exponent.
+/// Checks `serde_json::Value` equality (last-key-wins objects, decoded strings, raw number parts).
 pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     if a == b {
         return true;
@@ -444,8 +412,6 @@ fn same_objects(a: &[u8], b: &[u8]) -> bool {
             })
 }
 
-/// A number as `serde_json` keeps it: the mantissa as written, then `e`, a sign and the digits of an
-/// exponent, passed to the writer in pieces.
 pub(crate) fn put_number(number: &[u8], put: Put<'_>) {
     let (mantissa, exponent) = number_parts(number);
     put(mantissa);
@@ -455,12 +421,11 @@ pub(crate) fn put_number(number: &[u8], put: Put<'_>) {
     }
 }
 
-/// Append the normalized number to the output.
 pub(crate) fn push_number(out: &mut Vec<u8>, number: &[u8]) {
     put_number(number, &mut |piece| out.extend_from_slice(piece));
 }
 
-/// A borrowed member name, ordered by the UTF-8 bytes it spells after decoding its escapes.
+/// Borrowed raw JSON string ordered by its unescaped UTF-8 bytes.
 pub(crate) struct Spelled<'a>(pub(crate) &'a [u8]);
 
 impl Ord for Spelled<'_> {
@@ -483,7 +448,6 @@ impl PartialEq for Spelled<'_> {
 
 impl Eq for Spelled<'_> {}
 
-/// Where an object member's name and value lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
     key: (usize, usize),
@@ -506,7 +470,7 @@ impl Entry {
     }
 }
 
-/// The last member of each decoded name in an object, indexed without copying names or values.
+/// Last-occurrence index of an object's decoded member names without copying bytes.
 pub(crate) struct ObjectIndex<'o> {
     object: &'o [u8],
     members: BTreeMap<Spelled<'o>, Entry>,
@@ -514,12 +478,10 @@ pub(crate) struct ObjectIndex<'o> {
 }
 
 impl<'o> ObjectIndex<'o> {
-    /// Index an object with one span walk.
     pub(crate) fn new(object: &'o [u8]) -> Option<Self> {
         Self::scan(object, |_| {})
     }
 
-    /// Index an object and append each member span in source order, including duplicates.
     pub(crate) fn with_source(object: &'o [u8], source: &mut Vec<Entry>) -> Option<Self> {
         let base = source.len();
         let indexed = Self::scan(object, |entry| source.push(entry));
@@ -534,7 +496,7 @@ impl<'o> ObjectIndex<'o> {
         let mut unique = true;
         scan(object, 0, |member| {
             let entry = Entry::of(member);
-            // On a repeated name the map keeps the original key and replaces its span.
+            // BTreeMap::insert retains the first key but updates the value span to the last occurrence.
             unique &= members.insert(Spelled(member.raw_key), entry).is_none();
             record(entry);
         })?;
@@ -545,38 +507,32 @@ impl<'o> ObjectIndex<'o> {
         })
     }
 
-    /// The number of distinct decoded names.
     pub(crate) fn len(&self) -> usize {
         self.members.len()
     }
 
-    /// Whether every name occurs once in this object. Values may contain their own objects.
     pub(crate) fn unique(&self) -> bool {
         self.unique
     }
 
-    /// Where the last member of a name (as written) lies.
     pub(crate) fn last(&self, key: &[u8]) -> Option<Entry> {
         self.members.get(&Spelled(key)).copied()
     }
 
-    /// The last value of a name (as written).
     pub(crate) fn get(&self, key: &[u8]) -> Option<&'o [u8]> {
         self.last(key).map(|entry| self.member(entry).1)
     }
 
-    /// The last spelling of each name and its value, in decoded name order.
     pub(crate) fn sorted(&self) -> impl Iterator<Item = (&'o [u8], &'o [u8])> + '_ {
         self.members.values().map(move |&entry| self.member(entry))
     }
 
-    /// A member's raw name and value from a span in this object.
     pub(crate) fn member(&self, entry: Entry) -> (&'o [u8], &'o [u8]) {
         entry.in_object(self.object)
     }
 }
 
-/// Append `value` spelled the way `serde_json::Value` spells it; whether it could be read.
+/// Appends `value` in canonical `serde_json::Value` form.
 pub(crate) fn respell(value: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>) -> bool {
     match value.first() {
         Some(b'{') => respell_object(value, out, entries),
@@ -632,10 +588,7 @@ fn respell_object(object: &[u8], out: &mut Vec<u8>, entries: &mut Vec<Entry>) ->
     sound
 }
 
-/// Each member of the object `document` that `serde_json` would hold (the last of a name), in name
-/// order, as `(name as written, value)`, to `each`, which says whether to go on. The callback can
-/// reuse `entries` for nested objects while the current object's spans stay at their original
-/// offsets.
+/// Iterates last-occurrence members in decoded key order; `entries` acts as a stack for recursion.
 pub(crate) fn each_sorted<'o>(
     document: &'o [u8],
     entries: &mut Vec<Entry>,
@@ -661,16 +614,13 @@ pub(crate) fn each_sorted<'o>(
     sound
 }
 
-/// The buffers one rewrite is re-spelled in: made for it and released with it.
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
-    /// What the last write built.
     pub(crate) out: Vec<u8>,
     entries: Vec<Entry>,
 }
 
 impl Scratch {
-    /// `out` and the entries it is built with, apart.
     pub(crate) fn parts(&mut self) -> (&mut Vec<u8>, &mut Vec<Entry>) {
         (&mut self.out, &mut self.entries)
     }

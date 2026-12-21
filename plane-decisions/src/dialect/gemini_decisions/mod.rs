@@ -1,20 +1,12 @@
-//! The `gemini-decisions` dialect: Gemini's native Decisions API. Its writer renders the decision
-//! IR as the native request ([`write`]); its reader judges the native answer against the IR and
-//! states it as the IR's answer ([`read`]). It imports only the IR.
+//! Gemini native Decisions (`gemini-decisions`) dialect.
 
 pub(crate) mod read;
 pub(crate) mod write;
 
-/// The one native model this dialect's requests are encoded for ([`write::encode`] refuses any
-/// other, and [`read::answer`] names it in the answer).
 pub(crate) const MODEL: &str = "gemini-decision-1";
 
-/// The header Gemini's decisions endpoint takes the key in; the other dialects take
-/// `Authorization: Bearer` (no key header).
 pub(crate) const KEY_HEADER: &str = "x-goog-api-key";
 
-/// A native answer is read whole and the caller's decision answer rendered from it
-/// ([`read::answer`]); the far end's wait reaches the caller with it.
 pub(crate) const ANSWER: Answer = Answer {
     rendered: true,
     relays_wait: false,
@@ -24,8 +16,7 @@ use crate::ir::answer::Answer;
 use crate::ir::request::Rules;
 use crate::ir::usage::Usage;
 
-/// Where a native Decisions answer states what it bills: native tokens. Google bills input tokens
-/// alone: its total is judged with them, and its output tokens settle only as a stated zero.
+// Gemini bills input tokens only; total must equal input tokens and output must be 0.
 pub(crate) const USAGE: Usage = Usage {
     parent: b"usage",
     counted: &[
@@ -39,9 +30,6 @@ pub(crate) const USAGE: Usage = Usage {
     tokens_suffice: false,
 };
 
-/// What a caller's request at the Gemini ingress (route 4) asks beyond the plane's read: its
-/// document is judged to the decision IR's request bound (sound and within it, its keys distinct
-/// and a model named, the hook's projection and any rewrite within it too).
 pub(crate) const REQUEST: Rules = Rules {
     bound: Some(crate::ir::decision::REQUEST_LIMIT),
     ..Rules::PLAIN

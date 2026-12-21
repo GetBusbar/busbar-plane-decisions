@@ -1,11 +1,9 @@
-//! The `openai-decisions` writer: renders decision IR answers for the caller and classify
-//! contract requests for a member.
+//! `openai-decisions` response and classify request writer.
 
 use crate::doc;
 use crate::ir::classify::{Request as ClassifyRequest, INSTRUCTIONS};
 use crate::ir::decision::{self, Answer, Options, Output, Probabilities, Request, Result, Verdict};
 
-/// `answer`, the far end's answer to `request`, rendered for the caller in `bytes`.
 pub(crate) fn answer(
     request: &Request<'_>,
     answer: &Answer<'_>,
@@ -22,8 +20,7 @@ pub(crate) fn answer(
         }
         let verdict = answer.verdict(at, &question)?;
         out.raw(b"{");
-        // OpenAI's answer states its question's `name` always: the name, or `null` for an
-        // unnamed question.
+        // OpenAI answers always include `name` (`null` when the question was unnamed).
         out.raw(b"\"name\":");
         out.raw(question.name.unwrap_or(b"null".as_slice()));
         out.raw(b",");
@@ -68,8 +65,7 @@ pub(crate) fn answer(
             ("output_tokens", usage.output_tokens),
             ("total_tokens", usage.total_tokens),
         ] {
-            // OpenAI publishes its token counts as int32: a larger count is omitted, never stated
-            // out of range (the ledger reads the far end's own counts apart from this rendering).
+            // OpenAI schema types token counts as int32; omit larger counts (ledger meters raw values separately).
             let representable =
                 |v: &&[u8]| decision::token(v).is_some_and(|n| n <= i32::MAX as u64);
             if let Some(value) = value.filter(representable) {
@@ -88,8 +84,6 @@ pub(crate) fn answer(
     out.finish()
 }
 
-/// A choice or score answer's confidence and each option's probability, in the options' order
-/// (a score's options are its rubric points, each stated with its value and its label).
 fn spread(
     out: &mut Output<'_>,
     confidence: &[u8],
@@ -121,9 +115,6 @@ fn spread(
     Ok(())
 }
 
-/// The OpenAI Decisions request `request` asks of a member, for `upstream` (else the caller's own
-/// model), appended to `out`: the window as `input` messages and the one `choice` question, whose
-/// choices are the tiers (a value, and the criterion JSON text as its description).
 pub(crate) fn classification(request: &ClassifyRequest, upstream: Option<&str>, out: &mut Vec<u8>) {
     let mut put = |piece: &[u8]| out.extend_from_slice(piece);
     put(br#"{"input":["#);

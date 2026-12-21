@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
-//! image (describe, check, open; the conformance requests it refuses itself; a forwarded decision per dialect through
-//! `upstream`, the upstream's head, body and end, and `end`; a translated decision; a hook's rewrite; a retried and an
-//! exhausted attempt; an upstream that fails mid-response; a cancelled session; and the refusal and catalog renders)
-//! was recorded from the image before its port to the typed interface, and the image must answer exactly it. A changed
-//! byte fails here with the transcript.
+//! Byte-for-byte wire-golden test pinning all plugin FFI crossings against `wire_golden.txt`.
 
 mod golden;
 
@@ -21,7 +16,6 @@ const SETTINGS: &[u8] =
 
 const JSON: &[(&str, &str)] = &[("content-type", "application/json")];
 
-/// The member every attempt goes to, in `protocol`'s dialect.
 fn member(protocol: &str) -> Tgt<'_> {
     Tgt {
         protocol,
@@ -41,7 +35,6 @@ fn req(route: u32, path: &'static str, body: &'static [u8]) -> Req<'static> {
     }
 }
 
-/// A forwarded request through one attempt answered `status` with `body`, then ended.
 fn relayed(
     label: &'static str,
     request: Req<'static>,
@@ -62,7 +55,6 @@ fn relayed(
     }
 }
 
-/// A request the plane answers itself, then ended.
 fn local(label: &'static str, request: Req<'static>) -> Script<'static> {
     Script {
         label,
@@ -246,7 +238,6 @@ fn the_wire_is_the_recorded_golden() {
     );
 }
 
-/// The transcript's spelling of `text`: its bytes in lower-case hex.
 fn hex(text: &str) -> String {
     use std::fmt::Write as _;
     text.bytes().fold(String::new(), |mut out, b| {
@@ -255,20 +246,16 @@ fn hex(text: &str) -> String {
     })
 }
 
-/// The transcript line of the crossing labelled `label`.
 fn crossing<'w>(wire: &'w str, label: &str) -> &'w str {
     wire.lines()
         .find(|line| line.starts_with(&format!("{label} ")))
         .unwrap_or_else(|| panic!("no {label} crossing in:\n{wire}"))
 }
 
-/// A typed-question decision on OpenAI's wire, as the public `/v1/decisions` route takes it.
 const PREDICATE: &[u8] = br#"{"model":"public-alias","input":"Evidence","questions":[{"type":"predicate","instructions":"Is it true?"}]}"#;
 
-/// Google's native answer to [`PREDICATE`].
 const GEMINI_ANSWER: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.8}},"usage":{"total_input_tokens":31,"total_output_tokens":0,"total_tokens":31}}"#;
 
-/// The caller's head on a decision call: its document type and its SDK's own fields.
 const CALLER_HEAD: &[(&str, &str)] = &[
     ("content-type", "application/json"),
     ("user-agent", "caller-sdk/1"),
@@ -282,7 +269,6 @@ fn decision_call() -> Req<'static> {
     }
 }
 
-/// A Gemini Decisions member, its upstream model the one Google serves.
 fn gemini_member() -> Tgt<'static> {
     Tgt {
         member: "gemini-decision-1",
@@ -290,8 +276,6 @@ fn gemini_member() -> Tgt<'static> {
     }
 }
 
-/// Only a relay of the caller's own protocol hands the far end the caller's head (D_HEAD_READ): a
-/// request the plane renders for another dialect's member carries none of the caller's SDK fields.
 #[test]
 fn the_callers_head_reaches_only_a_relay_of_its_own_protocol() {
     let scripts = [
@@ -318,8 +302,6 @@ fn the_callers_head_reaches_only_a_relay_of_its_own_protocol() {
     }
 }
 
-/// A far end's `Retry-After` is kept only on a preserved non-success: a translated success answers
-/// without it.
 #[test]
 fn a_translated_success_carries_no_retry_after() {
     let answered = |status: u32, body: &[u8]| Script {
@@ -351,9 +333,6 @@ fn a_translated_success_carries_no_retry_after() {
     assert!(limited.contains(&hex("retry-after")), "{wire}");
 }
 
-/// A hook's rewrite naming a whole request document in `content` is applied: the attempt carries
-/// the rewritten window, never the caller's. A rewrite naming no document is refused and the
-/// caller's request goes on unchanged.
 #[test]
 fn an_applied_rewrite_reaches_the_attempt() {
     const APPLIED: &[u8] = br#"{"messages":[{"role":"user","content":{"version":1,"model":"jev","messages":[{"role":"user","text":"rewritten"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}}]}"#;

@@ -1,11 +1,8 @@
-//! The `/v1/decisions` limits at their boundaries: the document's bytes and nesting, the options
-//! of a choice and the levels of a score, and the decoded inline media a request carries.
 use crate::dialect::{gemini_decisions::write, openai_decisions};
 use crate::ir::decision::{self, Request};
 
 const DOCUMENT_ERROR: &str = "decision document exceeds byte or depth limit";
 
-/// The request as an attempt reads it: the document check, then the parse.
 fn parsed(body: &[u8]) -> Result<Request<'_>, &'static str> {
     decision::document(body, decision::REQUEST_LIMIT)?;
     openai_decisions::read::request(body)
@@ -97,8 +94,6 @@ fn a_score_question_has_two_to_ten_levels() {
 
 const MEDIA_LIMIT: usize = 20 * 1024 * 1024;
 
-/// A request carrying four audio clips whose decoded sizes are `sizes`, each a `wav` of `A` bytes
-/// base64-encoded (a size that is not a multiple of three ends in padding).
 fn audio_body(sizes: [usize; 4]) -> String {
     let clip = |size: usize| {
         let mut data = "AAAA".repeat(size / 3);
@@ -119,19 +114,16 @@ fn audio_body(sizes: [usize; 4]) -> String {
 #[test]
 fn decoded_media_is_bounded_at_20_mib_in_aggregate() {
     let each = MEDIA_LIMIT / 4;
-    // Exactly the limit: accepted.
     let at_limit = audio_body([each; 4]);
     let out = encoded(at_limit.as_bytes()).expect("media at the limit is accepted");
     assert!(out.len() > MEDIA_LIMIT);
     drop(out);
     drop(at_limit);
-    // One decoded byte over: refused, though no one clip is large.
     let over = audio_body([each, each, each, each + 1]);
     assert_eq!(
         encoded(over.as_bytes()),
         Err("decoded media exceeds 20 MiB")
     );
-    // Just under is accepted.
     let under = audio_body([each, each, each, each - 1]);
     assert!(encoded(under.as_bytes()).is_ok());
 }

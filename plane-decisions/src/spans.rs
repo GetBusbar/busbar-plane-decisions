@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The closed JSON span walk this plane reads decision documents with: where a value's bytes begin and
-//! end, member by member, without converting a number or re-spelling anything. The member walk is this
-//! plane's own; the string body walk and the depth check are the sdk's (`json::past_string_body`,
-//! `json::exceeds_max_depth`), a string is decoded through `json::parse`.
+//! Allocation-free JSON span scanner over raw byte slices.
 
-/// `i` moved past the JSON whitespace (space, tab, line feed, carriage return) at it.
 pub(crate) fn past_ws(b: &[u8], mut i: usize) -> usize {
     while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
         i += 1;
@@ -14,8 +10,6 @@ pub(crate) fn past_ws(b: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// One past the closing quote of the JSON string whose opening quote is at `open_quote`, honouring
-/// `\` escapes; `None` when it is not a string or never closes.
 #[must_use]
 pub(crate) fn string_end(b: &[u8], open_quote: usize) -> Option<usize> {
     if b.get(open_quote) != Some(&b'"') {
@@ -24,8 +18,6 @@ pub(crate) fn string_end(b: &[u8], open_quote: usize) -> Option<usize> {
     busbar_plugin_sdk::json::past_string_body(b, open_quote + 1)
 }
 
-/// One past the JSON value that starts at `start` (whitespace before it allowed), respecting nested
-/// strings, objects and arrays; a scalar ends at the first delimiter.
 #[must_use]
 pub(crate) fn value_end(b: &[u8], start: usize) -> Option<usize> {
     let end = walk_value(b, start);
@@ -36,7 +28,6 @@ pub(crate) fn value_end(b: &[u8], start: usize) -> Option<usize> {
     end
 }
 
-/// [`value_end`]'s walk.
 fn walk_value(b: &[u8], start: usize) -> Option<usize> {
     let mut i = past_ws(b, start);
     match b.get(i)? {
@@ -75,22 +66,16 @@ fn walk_value(b: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-/// One member as [`scan`] meets it: the raw key (quotes included, escapes as written) and the
-/// member's positions.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RawMember<'a> {
-    /// The key as written, quotes included.
     pub(crate) raw_key: &'a [u8],
-    /// The key's opening quote.
     pub(crate) key_start: usize,
-    /// The value's first byte.
     pub(crate) value_start: usize,
-    /// One past the value's last byte.
     pub(crate) value_end: usize,
 }
 
 impl RawMember<'_> {
-    /// Match an already validated JSON member name without allocating a decoded string.
+    /// Matches a key from an already-validated JSON document without allocating.
     pub(crate) fn validated_is(&self, key: &str) -> bool {
         self.raw_key
             .get(1..self.raw_key.len().saturating_sub(1))
@@ -103,7 +88,7 @@ impl RawMember<'_> {
             })
     }
 
-    /// Compare a member from a structural scan that may include invalid escapes.
+    /// Matches a key from an unvalidated scan, verifying escapes via `json::parse`.
     #[must_use]
     pub(crate) fn is(&self, key: &str) -> bool {
         let inner = self
@@ -118,10 +103,7 @@ impl RawMember<'_> {
     }
 }
 
-/// Locate the object starting at the first significant byte at or after `at`, visiting
-/// its member spans in order, including repeated names. A caller that needs valid JSON
-/// must validate the input separately. The scan returns the brace offsets and stops at
-/// the closing brace, or returns `None` if it cannot locate the member boundaries.
+/// Visits object member spans in order without validating JSON; returns `(open_brace, close_brace)`.
 pub(crate) fn scan<'a>(
     b: &'a [u8],
     at: usize,

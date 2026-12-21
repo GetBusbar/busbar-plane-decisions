@@ -1,5 +1,3 @@
-//! The classify contract read and written through each dialect of the registry: the requests a
-//! member is sent and the normalized answer its reply becomes.
 use super::*;
 use busbar_plugin_sdk::json::{json, JsonContainerTrait, JsonValueTrait, Value};
 fn request() -> Request {
@@ -15,9 +13,7 @@ fn provider_body(r: &Request, dialect: u32, upstream: Option<&str>) -> Vec<u8> {
         .expect("the dialect writes this classify request");
     out
 }
-/// `value` as the document writer spells it (`doc`: members in name order, the way
-/// `serde_json::Value` spelled them). A sonic-rs object keeps no member order of its own, so
-/// its `to_vec` cannot be the oracle.
+// Canonical sorted-key serialization because sonic-rs does not guarantee object key order.
 fn spelled(value: &Value) -> Vec<u8> {
     fn spell(value: &Value, out: &mut Vec<u8>) {
         if let Some(object) = value.as_object() {
@@ -50,7 +46,6 @@ fn spelled(value: &Value) -> Vec<u8> {
     spell(value, &mut out);
     out
 }
-/// [`spelled`], as the text a JSON string carries.
 fn spelled_text(value: &Value) -> String {
     String::from_utf8(spelled(value)).unwrap()
 }
@@ -521,8 +516,6 @@ fn openai_classify_writer_writes_the_upstream_model_else_the_callers() {
     assert!(!own.contains("gpt-up"));
 }
 
-/// NanoJev's server refuses a criteria key blank once stripped, so a whitespace-only tier label is
-/// declined before dispatch to it; other dialects still carry it.
 #[test]
 fn nanojev_declines_a_whitespace_only_tier_label_before_dispatch() {
     use crate::dialect::{classify_request, DIALECT_JEV, DIALECT_NANOJEV};
@@ -536,8 +529,6 @@ fn nanojev_declines_a_whitespace_only_tier_label_before_dispatch() {
     }
 }
 
-/// A tier label is bounded in UTF-8 bytes, not characters: 64 `é` (128 bytes) fit, 65 (130 bytes,
-/// 65 characters, within the schema's character `maxLength`) do not.
 #[test]
 fn a_tier_label_is_bounded_in_utf8_bytes() {
     let parse = |label: &str| {

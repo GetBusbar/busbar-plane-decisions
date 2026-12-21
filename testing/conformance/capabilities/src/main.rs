@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Refuse suites whose isolated runtime was not provisioned by the controller.
-//!
-//! The manifest is a read-only controller mount, not candidate authorization. It
-//! allows the driver to preserve an honest verdict for each required suite while
-//! the controller continues to enforce filesystem, process and network isolation.
-//! No manifest field is an executable, endpoint, environment variable or command.
-//!
-//! Usage: `busbar-conformance-capabilities <suite> <verdict.json>` with
-//! `CONFORMANCE_CAPABILITIES`, `CONF_REPO` and `CONF_HEAD` in the environment.
-//! Exit 0 when the suite may execute; otherwise write a failing verdict and exit 1.
+//! Gate CLI refusing conformance suites whose isolated runtime was not provisioned by the controller.
+//! Exits 0 if allowed; otherwise writes a failing verdict and exits 1.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -78,8 +70,7 @@ fn parse_row(name: &str, row: &Value) -> Result<Row, String> {
     Ok(Row { available, reason })
 }
 
-/// Read and validate the manifest. The error is a bounded public detail: file errors can
-/// embed host paths, so only controlled validation text or a bare error class is returned.
+// Return only controlled validation text or a bare error class so host paths never leak into verdicts.
 fn load(path: &Path, repo: &str, source: &str) -> Result<Record, String> {
     let io_error = |_| "OSError".to_string();
     let stream = File::open(path).map_err(io_error)?;
@@ -129,7 +120,6 @@ fn load(path: &Path, repo: &str, source: &str) -> Result<Record, String> {
     })
 }
 
-/// Return a bounded public limitation, or None when the suite can execute.
 fn unavailable(path: &Path, repo: &str, source: &str, suite: &str) -> Option<String> {
     let record = match load(path, repo, source) {
         Ok(record) => record,
@@ -194,7 +184,6 @@ mod tests {
     const SOURCE: &str = "0123456789abcdef0123456789abcdef01234567";
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-    /// Write `text` to a unique temp file and judge `suite` against it.
     fn judge_text(text: &str, repo: &str, source: &str, suite: &str) -> Option<String> {
         let name = format!(
             "busbar-capabilities-{}-{}.json",

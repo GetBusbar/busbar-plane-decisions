@@ -1,11 +1,7 @@
 use super::*;
 
-/// The pointer a request names the model it is routed over at: its top-level `model`. Routing
-/// metadata, never decision content.
 const PTR_MODEL: &str = "/model";
 
-/// The raw bytes at one declared pointer of a body: the crate's tests' reference reader (the plane
-/// reads the far end's answer in one pass instead).
 pub(crate) fn read_raw<'u>(body: &'u [u8], pointer: &str) -> Option<&'u [u8]> {
     let mut at = crate::doc::trimmed(body)?;
     for key in pointer.split('/').skip(1) {
@@ -23,8 +19,6 @@ fn reads_the_declared_pointers_off_a_success_body() {
     assert_eq!(read_raw(SUCCESS, PTR_USAGE_INPUT_TOKENS), None);
 }
 
-/// A request is read at its top-level `model` alone (DECISIONS D8b), never at a `model` nested in
-/// its `state`.
 #[test]
 fn a_request_is_read_at_its_top_level_model() {
     assert_eq!(
@@ -34,8 +28,6 @@ fn a_request_is_read_at_its_top_level_model() {
     assert_eq!(read_raw(br#"{"state":{"model":"inner"}}"#, PTR_MODEL), None);
 }
 
-/// No pointer the plane reads passes through a `state` or `answers` member (a member merely
-/// spelled with those letters, as NanoJev's `/execution/states`, is another member).
 #[test]
 fn no_declared_pointer_names_state_or_answers() {
     for p in [
@@ -66,7 +58,6 @@ fn the_error_body_is_the_dialects_shape() {
     assert_eq!(parsed["detail"]["message"].as_str(), Some(message));
 }
 
-/// [`put_error_body`], collected.
 fn error_body(code: &str, message: &str) -> Vec<u8> {
     let mut out = Vec::new();
     put_error_body(code, message, &mut |piece| out.extend_from_slice(piece));
