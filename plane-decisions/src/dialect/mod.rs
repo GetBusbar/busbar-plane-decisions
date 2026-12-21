@@ -1,5 +1,6 @@
 //! Dialect registry indexed by [`DIALECTS`]. Dialects import only [`crate::ir`]; cross-dialect
-//! translations join one dialect's reader with another's writer here.
+//! translations join one dialect's reader with another's writer here through the canonical
+//! decision IR.
 
 pub(crate) mod gemini_decisions;
 pub(crate) mod jev;
@@ -9,7 +10,7 @@ pub(crate) mod openai_decisions;
 use crate::doc::Put;
 use crate::ir::answer::Answer;
 use crate::ir::classify;
-use crate::ir::decision::Result;
+use crate::ir::decision::{self, FarError, Result};
 use crate::ir::request::Rules;
 use crate::ir::usage::Usage;
 use crate::ops;
@@ -53,11 +54,28 @@ pub(crate) const HEAD_READ: &[&str] = &[
     "x-goog-*",
 ];
 
-pub(crate) const fn answer(far: u32) -> Answer {
-    match far {
-        DIALECT_GEMINI => gemini_decisions::ANSWER,
-        DIALECT_OPENAI => openai_decisions::ANSWER,
-        _ => Answer::RELAYED,
+/// Returns true when `ingress` and `target` speak the same native wire and use the zero-overhead
+/// relay fast path.
+pub(crate) const fn is_native_relay(ingress: u32, target: u32) -> bool {
+    matches!(
+        (ingress, target),
+        (DIALECT_JEV, DIALECT_JEV)
+            | (DIALECT_NANOJEV, DIALECT_NANOJEV)
+            | (DIALECT_GEMINI | DIALECT_OPENAI, DIALECT_OPENAI)
+    )
+}
+
+pub(crate) const fn answer(ingress: u32, far: u32) -> Answer {
+    if is_native_relay(ingress, far) {
+        match far {
+            DIALECT_OPENAI => openai_decisions::ANSWER,
+            _ => Answer::RELAYED,
+        }
+    } else {
+        Answer {
+            rendered: true,
+            relays_wait: false,
+        }
     }
 }
 
@@ -74,24 +92,15 @@ pub(crate) fn read_form<'t>(
     }
 }
 
-const NO_LEGACY_MAPPING: &str = "jev and nanojev have no published mapping between them";
-
-// Legacy keyed ingress uses a preselection jev admission estimate until host selects per profile.
-const LEGACY_ADMISSION: &str = "a legacy Decisions ingress reaches only a member of its own dialect until the host selects an admission estimate per profile";
-
-const NO_LEGACY_WRITER: &str =
-    "an OpenAI Decisions request has no published mapping to a legacy Decisions dialect";
-
-/// Checks whether `ingress` can target `target`; refusal matrix is pinned in
-/// `plane-decisions-plugin/tests/vendor_spec/xdialect/cells.tsv`.
+/// Checks whether `ingress` can target `target`; every known `(ingress, target)` pair is served
+/// either by native relay or canonical-IR cross-translation.
 pub(crate) const fn reaches(ingress: u32, target: u32) -> Result<()> {
     match (ingress, target) {
-        (DIALECT_GEMINI | DIALECT_OPENAI, DIALECT_GEMINI | DIALECT_OPENAI)
-        | (DIALECT_JEV, DIALECT_JEV)
-        | (DIALECT_NANOJEV, DIALECT_NANOJEV) => Ok(()),
-        (DIALECT_GEMINI | DIALECT_OPENAI, _) => Err(NO_LEGACY_WRITER),
-        (DIALECT_JEV, DIALECT_NANOJEV) | (DIALECT_NANOJEV, DIALECT_JEV) => Err(NO_LEGACY_MAPPING),
-        _ => Err(LEGACY_ADMISSION),
+        (
+            DIALECT_JEV | DIALECT_NANOJEV | DIALECT_GEMINI | DIALECT_OPENAI,
+            DIALECT_JEV | DIALECT_NANOJEV | DIALECT_GEMINI | DIALECT_OPENAI,
+        ) => Ok(()),
+        _ => Err(crate::plane::FOREIGN_DIALECT),
     }
 }
 
@@ -118,7 +127,7 @@ pub(crate) fn refusal_body(dialect: u32, status: u16, text: &str, put: Put<'_>) 
 /// Renders an error in `dialect`'s envelope (falling back to `jev`; envelopes without `code` drop it).
 pub(crate) fn error_body(dialect: u32, status: u16, code: Option<&str>, text: &str, put: Put<'_>) {
     match dialect {
-        DIALECT_GEMINI => gemini_decisions::write::error(status, code, text, put),
+        DIALECT_GEMINI | DIALECT_OPENAI => gemini_decisions::write::error(status, code, text, put),
         DIALECT_NANOJEV => nanojev::write::refusal(text, put),
         _ => jev::write::refusal(status, text, put),
     }
@@ -145,29 +154,82 @@ pub(crate) fn routed_parts(target: u32, body: &[u8]) -> Result<Option<[&[u8]; 3]
     }
 }
 
-/// Translates `body` for `target` into `bytes`, or returns `None` for direct relay.
-pub(crate) fn write_request(
-    target: u32,
-    body: &[u8],
-    model: &str,
-    bytes: &mut Vec<u8>,
-) -> Option<Result<()>> {
-    match target {
-        DIALECT_GEMINI => Some(
-            openai_decisions::read::request(body)
-                .and_then(|request| gemini_decisions::write::encode(&request, model, bytes)),
-        ),
-        _ => None,
+fn read_request(ingress: u32, body: &[u8]) -> Result<decision::Request<'_>> {
+    match ingress {
+        DIALECT_JEV => jev::read::request(body),
+        DIALECT_NANOJEV => nanojev::read::request(body),
+        DIALECT_GEMINI | DIALECT_OPENAI => openai_decisions::read::request(body),
+        _ => Err(crate::plane::FOREIGN_DIALECT),
     }
 }
 
-pub(crate) fn read_answer(far: u32, body: &[u8], reply: &[u8], bytes: &mut Vec<u8>) -> Result<()> {
-    match far {
-        DIALECT_GEMINI => openai_decisions::read::request(body).and_then(|request| {
-            let answer = gemini_decisions::read::answer(&request, reply)?;
+/// Translates `body` from `ingress` to `target` through the canonical decision IR into `bytes`,
+/// or returns `None` for the zero-overhead native relay fast path.
+pub(crate) fn write_request(
+    ingress: u32,
+    target: u32,
+    body: &[u8],
+    has_attachments: bool,
+    model: &str,
+    bytes: &mut Vec<u8>,
+) -> Option<Result<()>> {
+    if is_native_relay(ingress, target) {
+        return None;
+    }
+    if has_attachments {
+        return Some(Err(
+            "multipart attachments cannot be translated to another dialect",
+        ));
+    }
+    Some(
+        decision::document(body, decision::REQUEST_LIMIT)
+            .and_then(|()| read_request(ingress, body))
+            .and_then(|request| match target {
+                DIALECT_GEMINI => gemini_decisions::write::encode(&request, model, bytes),
+                DIALECT_OPENAI => openai_decisions::write::encode(&request, model, bytes),
+                DIALECT_JEV => jev::write::encode(&request, model, bytes),
+                DIALECT_NANOJEV => nanojev::write::encode(&request, bytes),
+                _ => Err(crate::plane::FOREIGN_DIALECT),
+            }),
+    )
+}
+
+/// Translates `reply` from `far` back into `ingress`'s wire response format through the canonical
+/// decision IR.
+pub(crate) fn read_answer(
+    ingress: u32,
+    far: u32,
+    body: &[u8],
+    reply: &[u8],
+    fallback_model: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
+    let request = read_request(ingress, body)?;
+    let answer = match far {
+        DIALECT_GEMINI => gemini_decisions::read::answer(&request, reply)?,
+        DIALECT_OPENAI => openai_decisions::read::answer(&request, reply)?,
+        DIALECT_JEV => jev::read::answer(&request, reply)?,
+        DIALECT_NANOJEV => nanojev::read::answer(&request, reply, fallback_model)?,
+        _ => return Err(crate::plane::FOREIGN_DIALECT),
+    };
+    match ingress {
+        DIALECT_GEMINI | DIALECT_OPENAI => {
             openai_decisions::write::answer(&request, &answer, bytes)
-        }),
-        _ => Err("the member's dialect relays its answer as it is"),
+        }
+        DIALECT_JEV => jev::write::answer(&request, &answer, bytes),
+        DIALECT_NANOJEV => nanojev::write::answer(&request, &answer, bytes),
+        _ => Err(crate::plane::FOREIGN_DIALECT),
+    }
+}
+
+/// Parses an upstream error body in `far`'s error envelope.
+pub(crate) fn read_error(far: u32, reply: &[u8]) -> Result<FarError<'_>> {
+    match far {
+        DIALECT_GEMINI => gemini_decisions::read::error(reply),
+        DIALECT_OPENAI => openai_decisions::read::error(reply),
+        DIALECT_JEV => jev::read::error(reply),
+        DIALECT_NANOJEV => nanojev::read::error(reply),
+        _ => Err(crate::plane::FOREIGN_DIALECT),
     }
 }
 

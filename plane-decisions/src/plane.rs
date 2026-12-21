@@ -5,7 +5,6 @@
 //! the request read for its model, the one upstream decision call, the far end's answer relayed and its
 //! usage stated, a hook's rewrite and the sessionless refusal.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -113,9 +112,13 @@ pub struct Session {
     held_body: Option<Held>,
     /// The request body when not held zero-copy or after a hook's rewrite replaces it.
     body: Vec<u8>,
-    /// Jev's `multipart/form-data` request: the caller's document type and where the JSON request
+    /// Multipart form state: the caller's document type and where the JSON request
     /// part sits in `body`. `None`: `body` is the JSON request itself.
     form: Option<crate::dialect::Form>,
+    /// Whether `form` carried attachment parts beyond the JSON request part.
+    has_attachments: bool,
+    /// Effective model name selected for the current attempt.
+    far_model: Vec<u8>,
     /// The top-level `model` the caller named, as the one read of the body found it.
     named: Option<ModelRead>,
     /// Where that `model`'s value sits in `body`: the place an attempt splices the member's model.
@@ -343,6 +346,7 @@ impl Plane for Decisions {
             match crate::dialect::read_form(dialect, types, whole) {
                 Ok(Some((form, has_attachments))) => {
                     session.form = Some(form);
+                    session.has_attachments = has_attachments;
                     has_attachments
                 }
                 Ok(None) => false,
@@ -446,9 +450,15 @@ impl Plane for Decisions {
         s.encoded.clear();
         let upstream = target.member();
         let upstream = (!upstream.is_empty()).then_some(upstream);
+        let effective_model = upstream.unwrap_or(match &s.named {
+            Some(ModelRead::Text(name)) => name.as_str(),
+            _ => "",
+        });
+        let body = body_slice(s.held_body.as_ref(), &s.body);
+        let doc_body = s.form.as_ref().map_or(body, |form| form.document(body));
         // A classification is rendered by the member's dialect writer; any other request, for a
-        // member of another dialect, is read into the IR and rendered by that dialect's writer;
-        // a member the registry names no writer for is relayed the caller's bytes.
+        // member of another dialect, is read into the canonical IR and rendered by that dialect's
+        // writer; a same-dialect pair takes the zero-overhead native relay fast path.
         let translated = match &s.classification {
             Some(request) => Some(crate::dialect::classify_request(
                 dialect,
@@ -457,9 +467,11 @@ impl Plane for Decisions {
                 &mut s.encoded,
             )),
             None => crate::dialect::write_request(
+                s.dialect,
                 dialect,
-                body_slice(s.held_body.as_ref(), &s.body),
-                target.member(),
+                doc_body,
+                s.has_attachments,
+                effective_model,
                 &mut s.encoded,
             ),
         };
@@ -481,7 +493,13 @@ impl Plane for Decisions {
         };
         // A new attempt starts a new far-end answer.
         s.far_dialect = dialect;
-        s.far_answer = crate::dialect::answer(dialect);
+        s.far_answer = if s.classification.is_some() {
+            Answer::RELAYED
+        } else {
+            crate::dialect::answer(s.dialect, dialect)
+        };
+        s.far_model.clear();
+        s.far_model.extend_from_slice(effective_model.as_bytes());
         s.reading = FarEndReading::for_dialect(dialect);
         s.status = None;
         s.classified.clear();
@@ -494,9 +512,12 @@ impl Plane for Decisions {
         out.method(request.verb)?;
         out.path_parts(&[base.as_bytes(), request.target.as_bytes()])?;
         for (name, value) in request.fields {
-            // A form goes on under the caller's own document type: its boundary is the form's.
+            // A native form relay keeps the caller's own document type (its boundary); a
+            // cross-translated request is always encoded as JSON.
             let value = match &s.form {
-                Some(form) if name == FIELD_CONTENT_TYPE => form.content_type.as_slice(),
+                Some(form) if translated.is_none() && name == FIELD_CONTENT_TYPE => {
+                    form.content_type.as_slice()
+                }
                 _ => value,
             };
             out.pair(name, value)?;
@@ -823,20 +844,31 @@ impl Decisions {
     fn rendered_reply(&self, s: &mut Session, out: &mut Out) -> Res {
         s.encoded.clear();
         let status = s.status.unwrap_or(502);
+        let body = body_slice(s.held_body.as_ref(), &s.body);
+        let doc_body = s.form.as_ref().map_or(body, |form| form.document(body));
+        let fallback_model = core::str::from_utf8(&s.far_model).unwrap_or("");
         let result = if s.overflow {
             Err("provider decision response exceeds byte limit")
         } else if (200..300).contains(&status) {
             crate::dialect::read_answer(
+                s.dialect,
                 s.far_dialect,
-                body_slice(s.held_body.as_ref(), &s.body),
+                doc_body,
                 &s.classified,
+                fallback_model,
                 &mut s.encoded,
             )
         } else {
             // The far end's error is never relayed in its own envelope: the caller reads its
             // route's error document (`error_body`, the one place a caller's error shape is
             // chosen), the far end's status, code and words unchanged.
-            translated_error(s.dialect, status, &s.classified, &mut s.encoded)
+            translated_far_error(
+                s.dialect,
+                s.far_dialect,
+                status,
+                &s.classified,
+                &mut s.encoded,
+            )
         };
         if let Err(why) = result {
             // END belongs to finish, so render just this bounded error body here.
@@ -861,39 +893,32 @@ impl Decisions {
     }
 }
 
-/// A far end's error: its code, where it states one as a string, and its words.
-type FarError<'a> = (Option<Cow<'a, str>>, Cow<'a, str>);
-
-/// A far end's error document, `{"error": {"message": <string>, "code"?: ...}}`: its code where
-/// it is a string (Gemini's `safety`; a number or none is no code) and its words, or why the reply
-/// is no such document.
-fn far_error(reply: &[u8]) -> decision::Result<FarError<'_>> {
-    decision::document(reply, decision::REPLY_LIMIT)?;
-    let error = decision::member(reply, "error")?;
-    if error.first() != Some(&b'{') {
-        return Err("invalid provider error envelope");
-    }
-    let message = decision::member(error, "message")?;
-    decision::string(message, false)?;
-    let words = doc::text(message).ok_or("invalid provider error envelope")?;
-    Ok((doc::member(error, "code").and_then(doc::text), words))
-}
-
 /// The far end's error `reply` in the route `dialect`'s error document, written to `encoded` and
 /// bounded like a translated success: an over-limit rendering is an error, never sent.
-fn translated_error(
+fn translated_far_error(
     dialect: u32,
+    far_dialect: u32,
     status: u32,
     reply: &[u8],
     encoded: &mut Vec<u8>,
 ) -> decision::Result<()> {
-    let (code, words) = far_error(reply)?;
+    let (code, words) = crate::dialect::read_error(far_dialect, reply)?;
     let status = u16::try_from(status).unwrap_or(502);
     let mut put = decision::Output::new(encoded, decision::REPLY_LIMIT);
     crate::dialect::error_body(dialect, status, code.as_deref(), &words, &mut |p| {
         put.raw(p)
     });
     put.finish()
+}
+
+#[cfg(test)]
+fn translated_error(
+    dialect: u32,
+    status: u32,
+    reply: &[u8],
+    encoded: &mut Vec<u8>,
+) -> decision::Result<()> {
+    translated_far_error(dialect, dialect, status, reply, encoded)
 }
 
 /// Relay all delivered challenges on a 401 or method fields on a 405, in provider order.

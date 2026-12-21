@@ -62,6 +62,119 @@ down	body	{\"answers\":{\"billing\":{\"noul\":0.98,\"type\":\"noul\"}},\"model\"
 down	ledger	output_tokens	12000000
 down	ledger	request	1000000
 down	audit	2	usage.count_refused	/usage/input_tokens
+cell	jev	nanojev	jev-predicate
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":{\"q000\":{\"instructions\":\"Is this message about billing?\",\"type\":\"boolean\"}}}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"m-nanojev\",\"answers\":{\"billing\":{\"type\":\"noul\",\"noul\":0.98}},\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}
+down	ledger	decision	1000000
+down	ledger	request	1000000
+cell	jev	nanojev	jev-choice
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":{\"q000\":{\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"angry\\\",\\\"description\\\":\\\"An upset or hostile message\\\"}\",\"c001\":\"{\\\"value\\\":\\\"calm\\\",\\\"description\\\":\\\"A neutral or polite message\\\"}\",\"c002\":\"{\\\"value\\\":\\\"excited\\\",\\\"description\\\":\\\"An enthusiastic or eager message\\\"}\"}}}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"m-nanojev\",\"answers\":{\"tone\":{\"type\":\"choice\",\"choice\":\"calm\",\"confidence\":0.8,\"probabilities\":{\"angry\":0.15,\"calm\":0.8,\"excited\":0.05}}},\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}
+down	ledger	decision	1000000
+down	ledger	request	1000000
+cell	jev	nanojev	jev-score
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":{\"q000\":{\"instructions\":\"How urgent is this message?\",\"type\":\"score\",\"criteria\":[\"{\\\"label\\\":\\\"Can wait\\\"}\",\"{\\\"label\\\":\\\"Needs attention this week\\\"}\",\"{\\\"label\\\":\\\"Needs attention today\\\"}\"]}}}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"m-nanojev\",\"answers\":{\"urgency\":{\"type\":\"score\",\"score\":1.7,\"confidence\":0.8,\"legend\":{\"0\":\"Can wait\",\"1\":\"Needs attention this week\",\"2\":\"Needs attention today\"},\"probabilities\":{\"0\":0.1,\"1\":0.1,\"2\":0.8}}},\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}
+down	ledger	decision	1000000
+down	ledger	request	1000000
+cell	jev	gemini-decisions	jev-predicate
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}],\"questions\":{\"q000\":{\"instructions\":\"Is this message about billing?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":{\"billing\":{\"type\":\"noul\",\"noul\":0.98}},\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+cell	jev	gemini-decisions	jev-choice
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}],\"questions\":{\"q000\":{\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"angry\\\",\\\"description\\\":\\\"An upset or hostile message\\\"}\",\"c001\":\"{\\\"value\\\":\\\"calm\\\",\\\"description\\\":\\\"A neutral or polite message\\\"}\",\"c002\":\"{\\\"value\\\":\\\"excited\\\",\\\"description\\\":\\\"An enthusiastic or eager message\\\"}\"}}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":{\"tone\":{\"type\":\"choice\",\"choice\":\"calm\",\"confidence\":0.8,\"probabilities\":{\"angry\":0.15,\"calm\":0.8,\"excited\":0.05}}},\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+cell	jev	gemini-decisions	jev-score
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"I was charged twice for my subscription this month. Please refund the extra charge.\"}],\"questions\":{\"q000\":{\"instructions\":\"How urgent is this message?\",\"type\":\"score\",\"criteria\":[\"{\\\"label\\\":\\\"Can wait\\\"}\",\"{\\\"label\\\":\\\"Needs attention this week\\\"}\",\"{\\\"label\\\":\\\"Needs attention today\\\"}\"]}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gemini-decision-1\",\"answers\":{\"urgency\":{\"type\":\"score\",\"score\":1.7,\"confidence\":0.8,\"legend\":{\"0\":\"Can wait\",\"1\":\"Needs attention this week\",\"2\":\"Needs attention today\"},\"probabilities\":{\"0\":0.1,\"1\":0.1,\"2\":0.8}}},\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+cell	jev	openai-decisions	jev-predicate
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"m-openai-decisions\",\"input\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":[{\"name\":\"billing\",\"instructions\":\"Is this message about billing?\",\"type\":\"predicate\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gpt-6-luna\",\"answers\":{\"billing\":{\"type\":\"noul\",\"noul\":0.98}},\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+cell	jev	openai-decisions	jev-choice
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"m-openai-decisions\",\"input\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":[{\"name\":\"tone\",\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\",\"choices\":[{\"value\":\"angry\",\"description\":\"An upset or hostile message\"},{\"value\":\"calm\",\"description\":\"A neutral or polite message\"},{\"value\":\"excited\",\"description\":\"An enthusiastic or eager message\"}]}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gpt-6-luna\",\"answers\":{\"tone\":{\"type\":\"choice\",\"choice\":\"calm\",\"confidence\":0.8,\"probabilities\":{\"angry\":0.15,\"calm\":0.8,\"excited\":0.05}}},\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+cell	jev	openai-decisions	jev-score
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"m-openai-decisions\",\"input\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":[{\"name\":\"urgency\",\"instructions\":\"How urgent is this message?\",\"type\":\"score\",\"levels\":[{\"label\":\"Can wait\"},{\"label\":\"Needs attention this week\"},{\"label\":\"Needs attention today\"}]}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"gpt-6-luna\",\"answers\":{\"urgency\":{\"type\":\"score\",\"score\":1.7,\"confidence\":0.8,\"legend\":{\"0\":\"Can wait\",\"1\":\"Needs attention this week\",\"2\":\"Needs attention today\"},\"probabilities\":{\"0\":0.1,\"1\":0.1,\"2\":0.8}}},\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+cell	nanojev	jev	nanojev-routed
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"state\":\"I was charged twice.\",\"questions\":{\"q000\":{\"instructions\":\"Is this message about billing?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"states\":1,\"questions\":1},\"states\":[{\"id\":\"s1\",\"answers\":{\"billing\":{\"type\":\"boolean\",\"probabilities\":{\"false\":0.1,\"true\":0.9},\"p_true\":0.9,\"value\":true}}}]}
+down	ledger	input_tokens	120000000
+down	ledger	output_tokens	12000000
+down	ledger	request	1000000
+cell	nanojev	gemini-decisions	nanojev-routed
+up	method	POST
+up	path	/v1beta/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"gemini-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"I was charged twice.\"}],\"questions\":{\"q000\":{\"instructions\":\"Is this message about billing?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"states\":1,\"questions\":1},\"states\":[{\"id\":\"s1\",\"answers\":{\"billing\":{\"type\":\"boolean\",\"probabilities\":{\"false\":0.1,\"true\":0.9},\"p_true\":0.9,\"value\":true}}}]}
+down	ledger	input_tokens	152000000
+cell	nanojev	openai-decisions	nanojev-routed
+up	method	POST
+up	path	/v1/decisions
+up	header	content-type	application/json
+up	body	{\"model\":\"m-openai-decisions\",\"input\":\"I was charged twice.\",\"questions\":[{\"name\":\"billing\",\"instructions\":\"Is this message about billing?\",\"type\":\"predicate\"}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"execution\":{\"states\":1,\"questions\":1},\"states\":[{\"id\":\"s1\",\"answers\":{\"billing\":{\"type\":\"boolean\",\"probabilities\":{\"false\":0.1,\"true\":0.9},\"p_true\":0.9,\"value\":true}}}]}
+down	ledger	input_tokens	152000000
 cell	openai-decisions	gemini-decisions	openai-predicate
 up	method	POST
 up	path	/v1beta/decisions
@@ -169,6 +282,66 @@ down	status	200
 down	header	content-type	application/json
 down	body	{\"answers\":[{\"name\":\"damaged\",\"probability\":0.97,\"type\":\"predicate\"}],\"model\":\"gpt-6-luna\",\"usage\":{\"input_tokens\":-1,\"output_tokens\":0,\"total_tokens\":-1}}
 down	audit	2	usage.count_refused	/usage/input_tokens
+cell	openai-decisions	jev	openai-predicate
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"state\":\"The package arrived with a broken screen.\",\"questions\":{\"q000\":{\"instructions\":\"Does the customer report a damaged item?\",\"type\":\"noul\"}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"jev-latest\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+down	ledger	request	1000000
+cell	openai-decisions	jev	openai-choice
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"state\":\"I was charged twice this month.\",\"questions\":{\"q000\":{\"instructions\":\"Which team should handle this ticket?\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"billing\\\",\\\"description\\\":\\\"Charges and refunds\\\"}\",\"c001\":\"{\\\"value\\\":\\\"technical_support\\\"}\"}}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"jev-latest\",\"answers\":[{\"name\":\"route\",\"type\":\"choice\",\"choice\":\"billing\",\"confidence\":0.9,\"probabilities\":[{\"value\":\"billing\",\"probability\":0.9},{\"value\":\"technical_support\",\"probability\":0.1}]}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+down	ledger	request	1000000
+cell	openai-decisions	jev	openai-score
+up	method	POST
+up	path	/v1/systemone
+up	header	content-type	application/json
+up	body	{\"model\":\"m-jev\",\"state\":\"The checkout page is down for every customer.\",\"questions\":{\"q000\":{\"instructions\":\"How urgent is this ticket?\",\"type\":\"score\",\"criteria\":[\"{\\\"label\\\":\\\"Can wait\\\"}\",\"{\\\"label\\\":\\\"Needs attention today\\\",\\\"description\\\":\\\"Customers are blocked\\\"}\"]}}}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"jev-latest\",\"answers\":[{\"name\":\"urgency\",\"type\":\"score\",\"score\":0.8,\"confidence\":0.8,\"probabilities\":[{\"value\":0,\"label\":\"Can wait\",\"probability\":0.2},{\"value\":1,\"label\":\"Needs attention today\",\"probability\":0.8}]}],\"usage\":{\"input_tokens\":152,\"output_tokens\":0}}
+down	ledger	input_tokens	152000000
+down	ledger	request	1000000
+cell	openai-decisions	nanojev	openai-predicate
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"The package arrived with a broken screen.\",\"questions\":{\"q000\":{\"instructions\":\"Does the customer report a damaged item?\",\"type\":\"boolean\"}}}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"m-nanojev\",\"answers\":[{\"name\":\"damaged\",\"type\":\"predicate\",\"probability\":0.97}]}
+down	ledger	decision	1000000
+down	ledger	request	1000000
+cell	openai-decisions	nanojev	openai-choice
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"I was charged twice this month.\",\"questions\":{\"q000\":{\"instructions\":\"Which team should handle this ticket?\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"billing\\\",\\\"description\\\":\\\"Charges and refunds\\\"}\",\"c001\":\"{\\\"value\\\":\\\"technical_support\\\"}\"}}}}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"m-nanojev\",\"answers\":[{\"name\":\"route\",\"type\":\"choice\",\"choice\":\"billing\",\"confidence\":0.9,\"probabilities\":[{\"value\":\"billing\",\"probability\":0.9},{\"value\":\"technical_support\",\"probability\":0.1}]}]}
+down	ledger	decision	1000000
+down	ledger	request	1000000
+cell	openai-decisions	nanojev	openai-score
+up	method	POST
+up	path	/api/evaluate
+up	header	content-type	application/json
+up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"The checkout page is down for every customer.\",\"questions\":{\"q000\":{\"instructions\":\"How urgent is this ticket?\",\"type\":\"score\",\"criteria\":[\"{\\\"label\\\":\\\"Can wait\\\"}\",\"{\\\"label\\\":\\\"Needs attention today\\\",\\\"description\\\":\\\"Customers are blocked\\\"}\"]}}}]}
+down	status	200
+down	header	content-type	application/json
+down	body	{\"model\":\"m-nanojev\",\"answers\":[{\"name\":\"urgency\",\"type\":\"score\",\"score\":0.8,\"confidence\":0.8,\"probabilities\":[{\"value\":0,\"label\":\"Can wait\",\"probability\":0.2},{\"value\":1,\"label\":\"Needs attention today\",\"probability\":0.8}]}]}
+down	ledger	decision	1000000
+down	ledger	request	1000000
 cell	classify	jev	classify-jev
 up	method	POST
 up	path	/v1/systemone

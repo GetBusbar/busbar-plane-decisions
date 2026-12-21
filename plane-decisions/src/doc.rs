@@ -1,7 +1,7 @@
 //! Zero-DOM JSON span lookup, streaming string unescaping, exact decimal comparison, and
 //! `serde_json`-compatible canonical re-spelling.
 
-use crate::spans::{past_ws, scan, value_end, RawMember};
+use crate::spans::{past_ws, scan, string_end, value_end, RawMember};
 use core::cmp::Ordering;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -270,6 +270,63 @@ impl<'a> Iterator for Elems<'a> {
             _ => self.done = true,
         }
         self.b.get(start..end)
+    }
+}
+
+/// Zero-allocation iterator over validated JSON object members `(raw_key, raw_value)` in order.
+pub(crate) struct Members<'a> {
+    b: &'a [u8],
+    at: usize,
+    done: bool,
+}
+
+impl<'a> Members<'a> {
+    pub(crate) fn new(b: &'a [u8]) -> Option<Self> {
+        let open = past_ws(b, 0);
+        (b.get(open) == Some(&b'{')).then_some(Self {
+            b,
+            at: open + 1,
+            done: false,
+        })
+    }
+}
+
+impl<'a> Iterator for Members<'a> {
+    type Item = (&'a [u8], &'a [u8]);
+
+    fn next(&mut self) -> Option<(&'a [u8], &'a [u8])> {
+        if self.done {
+            return None;
+        }
+        let key_start = past_ws(self.b, self.at);
+        if self.b.get(key_start) == Some(&b'}') {
+            self.done = true;
+            return None;
+        }
+        let Some(key_end) = string_end(self.b, key_start) else {
+            self.done = true;
+            return None;
+        };
+        let colon = past_ws(self.b, key_end);
+        if self.b.get(colon) != Some(&b':') {
+            self.done = true;
+            return None;
+        }
+        let val_start = past_ws(self.b, colon + 1);
+        let Some(val_end) = value_end(self.b, val_start) else {
+            self.done = true;
+            return None;
+        };
+        let after = past_ws(self.b, val_end);
+        match self.b.get(after) {
+            Some(b',') => self.at = after + 1,
+            Some(b'}') => self.at = after,
+            _ => self.done = true,
+        }
+        Some((
+            self.b.get(key_start..key_end)?,
+            self.b.get(val_start..val_end)?,
+        ))
     }
 }
 
