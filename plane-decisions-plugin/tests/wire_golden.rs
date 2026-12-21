@@ -355,3 +355,278 @@ fn an_applied_rewrite_reaches_the_attempt() {
     assert!(refused.contains(&hex("hello")), "{wire}");
     assert!(!refused.contains(&hex("rewritten")), "{wire}");
 }
+
+#[test]
+fn ntom_cross_translation_round_trips_every_foreign_pair_over_the_ffi_wire() {
+    const JEV_REQ: &[u8] = br#"{"model":"alias","state":"Charged twice.","questions":{"billing":{"type":"noul","instructions":"Is this billing?"}}}"#;
+    const NANOJEV_REQ: &[u8] = br#"{"model":"alias","states":[{"id":"s1","state":"Charged twice.","questions":{"billing":{"type":"boolean","instructions":"Is this billing?"}}}]}"#;
+    const OPENAI_REQ: &[u8] = br#"{"model":"alias","input":"Charged twice.","questions":[{"name":"billing","type":"predicate","instructions":"Is this billing?"}]}"#;
+
+    const JEV_UP_ANS: &[u8] = br#"{"model":"jev-latest","answers":{"q000":{"type":"noul","noul":0.98}},"usage":{"input_tokens":120,"output_tokens":12}}"#;
+    const NANOJEV_UP_ANS: &[u8] = br#"{"execution":{"states":1,"questions":1},"states":[{"id":"s000","answers":{"q000":{"type":"boolean","probabilities":{"false":0.02,"true":0.98},"p_true":0.98,"value":true}}}]}"#;
+    const OPENAI_UP_ANS: &[u8] = br#"{"model":"gpt-decisions","answers":[{"name":"billing","type":"predicate","probability":0.98}],"usage":{"input_tokens":152,"output_tokens":0,"total_tokens":152}}"#;
+    const GEMINI_UP_ANS: &[u8] = br#"{"answers":{"q000":{"type":"noul","noul":0.98,"confidence":0.98}},"usage":{"total_input_tokens":152,"total_output_tokens":0,"total_tokens":152}}"#;
+
+    let script = |label: &'static str,
+                  route: u32,
+                  path: &'static str,
+                  req_body: &'static [u8],
+                  protocol: &'static str,
+                  upstream_model: &'static str,
+                  up_body: &'static [u8]| Script {
+        label,
+        open: Open::Request(Req {
+            headers: CALLER_HEAD,
+            ..req(route, path, req_body)
+        }),
+        steps: vec![
+            Step::Upstream(Tgt {
+                protocol,
+                member: upstream_model,
+                upstream: protocol,
+                ..Tgt::default()
+            }),
+            up(P_HEAD, head(200, JSON)),
+            up(P_BODY, up_body.to_vec()),
+            up(P_END, Vec::new()),
+            Step::End,
+        ],
+    };
+
+    let scripts = [
+        script(
+            "jev_to_nanojev",
+            1,
+            "/v1/systemone",
+            JEV_REQ,
+            "nanojev",
+            "m-nano",
+            NANOJEV_UP_ANS,
+        ),
+        script(
+            "jev_to_openai",
+            1,
+            "/v1/systemone",
+            JEV_REQ,
+            "openai-decisions",
+            "gpt-decisions",
+            OPENAI_UP_ANS,
+        ),
+        script(
+            "jev_to_gemini",
+            1,
+            "/v1/systemone",
+            JEV_REQ,
+            "gemini-decisions",
+            "gemini-decision-1",
+            GEMINI_UP_ANS,
+        ),
+        script(
+            "nanojev_to_jev",
+            2,
+            "/api/evaluate",
+            NANOJEV_REQ,
+            "jev",
+            "jev-latest",
+            JEV_UP_ANS,
+        ),
+        script(
+            "nanojev_to_openai",
+            2,
+            "/api/evaluate",
+            NANOJEV_REQ,
+            "openai-decisions",
+            "gpt-decisions",
+            OPENAI_UP_ANS,
+        ),
+        script(
+            "nanojev_to_gemini",
+            2,
+            "/api/evaluate",
+            NANOJEV_REQ,
+            "gemini-decisions",
+            "gemini-decision-1",
+            GEMINI_UP_ANS,
+        ),
+        script(
+            "openai_to_jev",
+            4,
+            "/v1/decisions",
+            OPENAI_REQ,
+            "jev",
+            "jev-latest",
+            JEV_UP_ANS,
+        ),
+        script(
+            "openai_to_nanojev",
+            4,
+            "/v1/decisions",
+            OPENAI_REQ,
+            "nanojev",
+            "m-nano",
+            NANOJEV_UP_ANS,
+        ),
+        script(
+            "openai_to_gemini",
+            4,
+            "/v1/decisions",
+            OPENAI_REQ,
+            "gemini-decisions",
+            "gemini-decision-1",
+            GEMINI_UP_ANS,
+        ),
+    ];
+
+    let wire = golden::plane(&busbar_plane_decisions::PLUGIN, SETTINGS, &scripts, &[]);
+    for (label, up_path, down_needle, ledger_class) in [
+        (
+            "jev_to_nanojev",
+            "/api/evaluate",
+            r#""noul":0.98"#,
+            "decision",
+        ),
+        (
+            "jev_to_openai",
+            "/v1/decisions",
+            r#""noul":0.98"#,
+            "input_tokens",
+        ),
+        (
+            "jev_to_gemini",
+            "/v1beta/decisions",
+            r#""noul":0.98"#,
+            "input_tokens",
+        ),
+        (
+            "nanojev_to_jev",
+            "/v1/systemone",
+            r#""p_true":0.98"#,
+            "request",
+        ),
+        (
+            "nanojev_to_openai",
+            "/v1/decisions",
+            r#""p_true":0.98"#,
+            "input_tokens",
+        ),
+        (
+            "nanojev_to_gemini",
+            "/v1beta/decisions",
+            r#""p_true":0.98"#,
+            "input_tokens",
+        ),
+        (
+            "openai_to_jev",
+            "/v1/systemone",
+            r#""probability":0.98"#,
+            "request",
+        ),
+        (
+            "openai_to_nanojev",
+            "/api/evaluate",
+            r#""probability":0.98"#,
+            "decision",
+        ),
+        (
+            "openai_to_gemini",
+            "/v1beta/decisions",
+            r#""probability":0.98"#,
+            "input_tokens",
+        ),
+    ] {
+        let up_line = crossing(&wire, &format!("{label}.0.upstream"));
+        let down_line = crossing(&wire, &format!("{label}.3.piece"));
+        assert!(up_line.contains(&hex(up_path)), "{label} path:\n{wire}");
+        assert!(
+            !up_line.contains(&hex("openai-organization")),
+            "{label} must not relay caller headers on translated call:\n{wire}"
+        );
+        assert!(
+            down_line.contains(&hex(down_needle)),
+            "{label} translated answer missing {down_needle}:\n{wire}"
+        );
+        assert!(
+            down_line.contains(&hex(ledger_class)),
+            "{label} missing ledger class {ledger_class}:\n{wire}"
+        );
+    }
+}
+
+#[test]
+fn untranslatable_features_fail_closed_with_400_in_callers_envelope() {
+    const JEV_BOX: &[u8] = br#"{"model":"alias","state":"photo","questions":{"rect":{"type":"box","instructions":"Find it"}}}"#;
+    const NANOJEV_MULTI: &[u8] = br#"{"model":"alias","states":[{"id":"s1","state":"a","questions":{"q":{"type":"boolean","instructions":"x"}}},{"id":"s2","state":"b","questions":{"q":{"type":"boolean","instructions":"y"}}}]}"#;
+    const OPENAI_IMG: &[u8] = br#"{"model":"alias","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}],"questions":[{"type":"predicate","instructions":"Check"}]}"#;
+    const JEV_MULTIPART: &[u8] = b"--b0\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{\"model\":\"alias\",\"state\":\"photo\",\"questions\":{\"q\":{\"type\":\"noul\",\"instructions\":\"Check\"}}}\r\n--b0\r\nContent-Disposition: form-data; name=\"img\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--b0--\r\n";
+
+    let fail_script = |label: &'static str, request: Req<'static>, protocol: &'static str| Script {
+        label,
+        open: Open::Request(request),
+        steps: vec![
+            Step::Upstream(Tgt {
+                protocol,
+                member: "target",
+                upstream: protocol,
+                ..Tgt::default()
+            }),
+            core(P_EXHAUSTED, refusal(503, refused::R_NO_ROUTE, "exhausted")),
+            Step::End,
+        ],
+    };
+
+    let scripts = [
+        fail_script(
+            "jev_box",
+            req(1, "/v1/systemone", JEV_BOX),
+            "openai-decisions",
+        ),
+        fail_script(
+            "jev_multipart",
+            Req {
+                headers: &[("content-type", "multipart/form-data; boundary=b0")],
+                ..req(1, "/v1/systemone", JEV_MULTIPART)
+            },
+            "nanojev",
+        ),
+        fail_script(
+            "nanojev_multi",
+            req(2, "/api/evaluate", NANOJEV_MULTI),
+            "jev",
+        ),
+        fail_script("openai_img", req(4, "/v1/decisions", OPENAI_IMG), "nanojev"),
+    ];
+
+    let wire = golden::plane(&busbar_plane_decisions::PLUGIN, SETTINGS, &scripts, &[]);
+    for (label, envelope_needle, reason_needle) in [
+        (
+            "jev_box",
+            r#""error_type":"api_usage_error""#,
+            "Jev box questions cannot be translated",
+        ),
+        (
+            "jev_multipart",
+            r#""error_type":"api_usage_error""#,
+            "multipart attachments cannot be translated",
+        ),
+        (
+            "nanojev_multi",
+            r#"{"error":""#,
+            "multi-state NanoJev batch requests cannot be translated",
+        ),
+        (
+            "openai_img",
+            r#""type":"invalid_request_error""#,
+            "image input cannot be translated",
+        ),
+    ] {
+        let exhausted = crossing(&wire, &format!("{label}.1.piece"));
+        assert!(
+            exhausted.contains(&hex(envelope_needle)),
+            "{label} expected 400 in caller envelope ({envelope_needle}):\n{wire}"
+        );
+        assert!(
+            exhausted.contains(&hex(reason_needle)),
+            "{label} expected feature refusal reason ({reason_needle}):\n{wire}"
+        );
+    }
+}

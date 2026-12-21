@@ -1,33 +1,26 @@
-use super::{classify_reaches, reaches, LEGACY_ADMISSION, NO_LEGACY_MAPPING, NO_LEGACY_WRITER};
+use super::{classify_reaches, reaches};
 use crate::dialect;
-use crate::driven;
+use crate::plane::FOREIGN_DIALECT;
+
+const ALL_DIALECTS: [u32; 4] = [
+    dialect::DIALECT_JEV,
+    dialect::DIALECT_NANOJEV,
+    dialect::DIALECT_GEMINI,
+    dialect::DIALECT_OPENAI,
+];
 
 #[test]
-fn gemini_ingress_and_target_are_explicitly_paired() {
-    assert!(reaches(dialect::DIALECT_GEMINI, dialect::DIALECT_GEMINI).is_ok());
-    for legacy in [dialect::DIALECT_JEV, dialect::DIALECT_NANOJEV] {
-        assert_eq!(
-            reaches(legacy, dialect::DIALECT_GEMINI),
-            Err(LEGACY_ADMISSION)
-        );
-        assert_eq!(
-            reaches(dialect::DIALECT_GEMINI, legacy),
-            Err(NO_LEGACY_WRITER)
-        );
-        assert!(reaches(legacy, legacy).is_ok());
+fn every_known_ingress_and_target_pair_is_reachable() {
+    for ingress in ALL_DIALECTS {
+        for target in ALL_DIALECTS {
+            assert!(
+                reaches(ingress, target).is_ok(),
+                "expected ({ingress}, {target}) to be reachable"
+            );
+        }
+        assert_eq!(reaches(ingress, 99), Err(FOREIGN_DIALECT));
+        assert_eq!(reaches(99, ingress), Err(FOREIGN_DIALECT));
     }
-}
-
-#[test]
-fn a_legacy_ingress_reaches_no_member_of_the_other_legacy_dialect() {
-    assert_eq!(
-        reaches(dialect::DIALECT_JEV, dialect::DIALECT_NANOJEV),
-        Err(NO_LEGACY_MAPPING)
-    );
-    assert_eq!(
-        reaches(dialect::DIALECT_NANOJEV, dialect::DIALECT_JEV),
-        Err(NO_LEGACY_MAPPING)
-    );
 }
 
 #[test]
@@ -39,18 +32,5 @@ fn classify_reaches_the_members_it_writes_a_request_for() {
         dialect::DIALECT_GEMINI,
     ] {
         assert!(classify_reaches(served).is_ok());
-    }
-}
-
-#[test]
-fn the_openai_decisions_wire_alone_reaches_an_openai_decisions_member() {
-    let openai = driven::dialect_of("openai-decisions").expect("openai-decisions is a dialect");
-    let (ingress, _) = driven::route_of(4).expect("route 4 is OpenAI's wire");
-    assert!(reaches(ingress, openai).is_ok());
-    assert!(reaches(ingress, dialect::DIALECT_GEMINI).is_ok());
-    for legacy in [dialect::DIALECT_JEV, dialect::DIALECT_NANOJEV] {
-        assert_eq!(reaches(legacy, openai), Err(LEGACY_ADMISSION));
-        assert_eq!(reaches(openai, legacy), Err(NO_LEGACY_WRITER));
-        assert_eq!(reaches(ingress, legacy), Err(NO_LEGACY_WRITER));
     }
 }
