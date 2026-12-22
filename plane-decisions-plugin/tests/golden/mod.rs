@@ -121,16 +121,30 @@ static HOST: Host = Host::new(
 
 const MAX_OUT: usize = 16 << 20;
 
-fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status) {
+fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status) -> bool {
     let mut lease = OutLease::new(vec![0; MAX_OUT], MAX_OUT).expect("an out lease");
     let status = f(&mut lease);
     let _ = write!(log, "{label} {} ", status.0);
+    let mut finish_closed = false;
     lease.with_answer(|bytes| {
+        finish_closed = answer_has_tag(bytes, wire::tag::FINISH_CLOSED);
         for b in &recorded(label, bytes) {
             let _ = write!(log, "{b:02x}");
         }
     });
     log.push('\n');
+    finish_closed
+}
+
+fn answer_has_tag(bytes: &[u8], target: u16) -> bool {
+    let mut at = 0;
+    while let Some((rec_tag, len)) = record_head(bytes, at) {
+        if rec_tag == target {
+            return true;
+        }
+        at = at + 8 + len.next_multiple_of(8);
+    }
+    false
 }
 
 // Zero out the per-run heap pointer inside `open` INSTANCE records so transcripts stay deterministic.
@@ -361,6 +375,24 @@ pub fn catalog(members: &[&str]) -> Vec<u8> {
     r.as_bytes().to_vec()
 }
 
+pub fn candidate_identity(target: &Tgt<'_>) -> Vec<u8> {
+    let mut r = Reply::new();
+    target.with(|t| wire::encode_candidate_target(&mut r, t).expect("CANDIDATE_TARGET"));
+    r.as_bytes().to_vec()
+}
+
+pub fn coalesced(head_bytes: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut framed = Vec::with_capacity(4 + head_bytes.len() + body.len());
+    framed.extend_from_slice(
+        &u32::try_from(head_bytes.len())
+            .expect("head fits u32")
+            .to_le_bytes(),
+    );
+    framed.extend_from_slice(head_bytes);
+    framed.extend_from_slice(body);
+    framed
+}
+
 pub fn plane(
     plugin: &'static LinkedPlugin,
     settings: &[u8],
@@ -395,51 +427,63 @@ pub fn plane(
         let mut session: Option<Session<wire::Marker>> = None;
         let label = script.label;
         match &script.open {
-            Open::Request(req) => cross(&mut log, &format!("{label}.request"), |lease| {
-                req.with(|r| {
-                    wire::pack::request(MONO_NS, r, Bytes::new(req.body), |call| {
-                        let (status, opened) = inst.open_session(wire::slot::request, call, lease);
-                        session = opened;
-                        status
+            Open::Request(req) => {
+                let _ = cross(&mut log, &format!("{label}.request"), |lease| {
+                    req.with(|r| {
+                        wire::pack::request(MONO_NS, r, Bytes::new(req.body), |call| {
+                            let (status, opened) =
+                                inst.open_session(wire::slot::request, call, lease);
+                            session = opened;
+                            status
+                        })
                     })
-                })
-            }),
+                });
+            }
         }
         for (n, step) in script.steps.iter().enumerate() {
             let Some(s) = session.as_mut() else { break };
             match step {
-                Step::Upstream(tgt) => cross(&mut log, &format!("{label}.{n}.upstream"), |lease| {
-                    tgt.with(|t| {
-                        wire::pack::upstream(MONO_NS, t, |call| {
-                            s.call(wire::slot::upstream, call, lease)
+                Step::Upstream(tgt) => {
+                    let _ = cross(&mut log, &format!("{label}.{n}.upstream"), |lease| {
+                        tgt.with(|t| {
+                            wire::pack::upstream(MONO_NS, t, |call| {
+                                s.call(wire::slot::upstream, call, lease)
+                            })
                         })
-                    })
-                }),
+                    });
+                }
                 Step::Piece {
                     from,
                     exchange,
                     flags,
                     bytes,
-                } => cross(&mut log, &format!("{label}.{n}.piece"), |lease| {
-                    wire::pack::piece(
-                        MONO_NS,
-                        *from,
-                        *exchange,
-                        *flags,
-                        Bytes::new(bytes),
-                        |call| s.call(wire::slot::piece, call, lease),
-                    )
-                }),
+                } => {
+                    let closed = cross(&mut log, &format!("{label}.{n}.piece"), |lease| {
+                        wire::pack::piece(
+                            MONO_NS,
+                            *from,
+                            *exchange,
+                            *flags,
+                            Bytes::new(bytes),
+                            |call| s.call(wire::slot::piece, call, lease),
+                        )
+                    });
+                    if closed {
+                        if let Some(mut retired) = session.take() {
+                            retired.retire();
+                        }
+                    }
+                }
                 Step::Rewrite(conversation) => {
-                    cross(&mut log, &format!("{label}.{n}.rewrite"), |lease| {
+                    let _ = cross(&mut log, &format!("{label}.{n}.rewrite"), |lease| {
                         wire::pack::rewrite(MONO_NS, Bytes::new(conversation), |call| {
                             s.call(wire::slot::rewrite, call, lease)
                         })
-                    })
+                    });
                 }
                 Step::End => {
                     let s = session.take().expect("an open session");
-                    cross(&mut log, &format!("{label}.{n}.end"), |lease| {
+                    let _ = cross(&mut log, &format!("{label}.{n}.end"), |lease| {
                         wire::pack::end(MONO_NS, |call| s.end(wire::slot::end, call, lease))
                     });
                 }

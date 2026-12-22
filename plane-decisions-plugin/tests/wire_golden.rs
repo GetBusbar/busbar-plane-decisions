@@ -7,9 +7,12 @@ mod golden;
 
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::plane::{
-    P_BODY, P_END, P_ERROR, P_EXHAUSTED, P_HEAD, RENDER_CATALOG, RENDER_REFUSAL,
+    P_BODY, P_END, P_ERROR, P_EXHAUSTED, P_HEAD, RENDER_CATALOG, RENDER_REFUSAL, RQ_INLINE_TARGET,
 };
-use golden::{catalog, core, head, refusal, up, Open, Render, Req, Script, Step, Tgt};
+use golden::{
+    candidate_identity, catalog, coalesced, core, head, refusal, up, Open, Render, Req, Script,
+    Step, Tgt,
+};
 
 const SETTINGS: &[u8] =
     br#"{"models":{"jev":{"provider":"typesafe","upstream_model":"jev-1.13.0"}},"hooks":[]}"#;
@@ -629,4 +632,72 @@ fn untranslatable_features_fail_closed_with_400_in_callers_envelope() {
             "{label} expected feature refusal reason ({reason_needle}):\n{wire}"
         );
     }
+}
+
+#[test]
+fn single_ask_request_and_coalesced_piece_complete_in_two_ffi_calls() {
+    let cand = Tgt {
+        attempt: 1,
+        ..member("jev")
+    };
+    let identity = candidate_identity(&cand);
+    let head_bytes = head(200, JSON);
+    let scripts = [
+        Script {
+            label: "single_ask",
+            open: Open::Request(Req {
+                flags: RQ_INLINE_TARGET,
+                identity: &identity,
+                ..req(1, "/v1/systemone", JEV)
+            }),
+            steps: vec![
+                up(P_HEAD | P_BODY | P_END, coalesced(&head_bytes, JEV_ANSWER)),
+                Step::End,
+            ],
+        },
+        Script {
+            label: "failover",
+            open: Open::Request(Req {
+                flags: RQ_INLINE_TARGET,
+                identity: &identity,
+                ..req(1, "/v1/systemone", JEV)
+            }),
+            steps: vec![
+                Step::Upstream(Tgt {
+                    attempt: 1,
+                    protocol: "unknown-dialect",
+                    member: "jev",
+                    upstream: "typesafe",
+                    ..Tgt::default()
+                }),
+                core(P_EXHAUSTED, refusal(503, refused::R_NO_ROUTE, "exhausted")),
+                Step::End,
+            ],
+        },
+    ];
+    let wire = golden::plane(&busbar_plane_decisions::PLUGIN, SETTINGS, &scripts, &[]);
+
+    // Describe declares D_SINGLE_ASK (0x01D0).
+    let describe = crossing(&wire, "describe");
+    assert!(describe.contains("d001000000000000"), "{describe}");
+
+    // Single-ask request emits inline upstream with UP_BODY_UNCHANGED (0x0206).
+    let req_line = crossing(&wire, "single_ask.request");
+    assert!(req_line.contains("0602000000000000"), "{req_line}");
+    assert!(req_line.contains(&hex("/v1/systemone")), "{req_line}");
+
+    // Coalesced piece emits RESPOND, CL_BODY_UNCHANGED (0x0207), END, LEDGER, FINISH_CLOSED (0x0209).
+    let piece_line = crossing(&wire, "single_ask.0.piece");
+    assert!(piece_line.contains("0702000000000000"), "{piece_line}");
+    assert!(piece_line.contains("0902000000000000"), "{piece_line}");
+    assert!(piece_line.contains(&hex("decision")), "{piece_line}");
+    // Session was retired by FINISH_CLOSED, so Step::End was never invoked.
+    assert!(!wire.contains("single_ask.1.end"), "{wire}");
+
+    // Failover when core discards inline and calls upstream(attempt=1) still surfaces the decline.
+    let failover_up = crossing(&wire, "failover.0.upstream");
+    assert!(
+        failover_up.contains(&hex("the member speaks a dialect")),
+        "{failover_up}"
+    );
 }
