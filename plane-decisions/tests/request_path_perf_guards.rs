@@ -105,3 +105,43 @@ fn upstream_reuses_validated_document_state() {
         "upstream must pass session.document_validated to write_request_with to avoid redundant full-body validation"
     );
 }
+
+#[test]
+fn hot_modules_keep_request_path_markers_and_zero_serde_json_value_dom() {
+    let lib = read_src("lib.rs");
+    for module in [
+        "mod codec;",
+        "mod dialect;",
+        "mod doc;",
+        "mod driven;",
+        "mod ir;",
+        "mod ops;",
+        "mod plane;",
+        "mod listing;",
+        "mod reading;",
+        "mod spans;",
+    ] {
+        let pos = lib
+            .find(module)
+            .unwrap_or_else(|| panic!("missing `{module}` in lib.rs"));
+        let window_start = pos.saturating_sub(500);
+        let preamble = &lib[window_start..pos];
+        assert!(
+            preamble.contains("// busbar:request-path"),
+            "`{module}` in lib.rs is missing `// busbar:request-path` marker"
+        );
+    }
+
+    let doc = read_src("doc.rs");
+    let prod_doc = doc.split("#[cfg(test)]\nmod tests").next().unwrap_or(&doc);
+    for line in prod_doc.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        assert!(
+            !trimmed.contains("serde_json::Value"),
+            "doc.rs production code must not use serde_json::Value: {trimmed}"
+        );
+    }
+}

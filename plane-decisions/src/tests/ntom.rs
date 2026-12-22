@@ -831,3 +831,100 @@ fn billing_uses_exact_upstream_dialect_classes_regardless_of_ingress() {
     assert_eq!(counts[2].unwrap().amount, 12);
     assert_eq!(counts[3].unwrap().amount, 1);
 }
+
+#[test]
+fn write_request_with_skips_redundant_document_validation_and_latches_for_failover() {
+    use crate::counts::{get, VALIDITY_WALKS};
+    use crate::dialect::write_request_with;
+
+    let mut out = Vec::new();
+    let mut already_validated = true;
+    let walks_before = get(&VALIDITY_WALKS);
+    let res = write_request_with(
+        (DIALECT_GEMINI, DIALECT_GEMINI),
+        OPENAI_PREDICATE,
+        false,
+        &mut already_validated,
+        "gemini-decision-1",
+        &mut out,
+    )
+    .expect("gemini cross-translation");
+    assert!(res.is_ok());
+    assert_eq!(
+        get(&VALIDITY_WALKS) - walks_before,
+        0,
+        "already-validated bounded request must not re-run decision::document"
+    );
+
+    let mut validated = false;
+    let walks_before = get(&VALIDITY_WALKS);
+    out.clear();
+    write_request_with(
+        (DIALECT_JEV, DIALECT_NANOJEV),
+        JEV_PREDICATE,
+        false,
+        &mut validated,
+        "m-nanojev",
+        &mut out,
+    )
+    .expect("jev -> nanojev")
+    .unwrap();
+    assert!(validated);
+    assert_eq!(get(&VALIDITY_WALKS) - walks_before, 1);
+
+    // Failover to a second foreign backend reuses the latched validation.
+    out.clear();
+    write_request_with(
+        (DIALECT_JEV, DIALECT_OPENAI),
+        JEV_PREDICATE,
+        false,
+        &mut validated,
+        "m-openai",
+        &mut out,
+    )
+    .expect("jev -> openai")
+    .unwrap();
+    assert_eq!(
+        get(&VALIDITY_WALKS) - walks_before,
+        1,
+        "failover cross-translation must reuse latched document validation"
+    );
+}
+
+#[test]
+fn choice_response_translation_handles_inline_and_spilled_option_counts() {
+    for count in [16usize, 20] {
+        let criteria: Vec<String> = (0..count)
+            .map(|i| format!(r#""c{i:02}":"option {i}""#))
+            .collect();
+        let req = format!(
+            r#"{{"model":"m","state":"s","questions":{{"pick":{{"type":"choice","instructions":"i","criteria":{{{}}}}}}}}}"#,
+            criteria.join(",")
+        );
+        // Use an escaped spelling for c00 and reverse the remaining probabilities to exercise lookup.
+        let mut probs = Vec::with_capacity(count);
+        for i in (0..count).rev() {
+            let value = if i == 0 {
+                r#"\u006300"#.to_string()
+            } else {
+                format!("c{i:02}")
+            };
+            let p = if i == 0 { "1" } else { "0" };
+            probs.push(format!(r#"{{"value":"{value}","probability":{p}}}"#));
+        }
+        let reply = format!(
+            r#"{{"model":"m-openai","answers":[{{"name":"pick","type":"choice","choice":"\u006300","confidence":1,"probabilities":[{}]}}],"usage":{{"input_tokens":5,"output_tokens":1,"total_tokens":6}}}}"#,
+            probs.join(",")
+        );
+        let translated = translate_resp(
+            DIALECT_JEV,
+            DIALECT_OPENAI,
+            req.as_bytes(),
+            reply.as_bytes(),
+            "m-openai",
+        )
+        .unwrap_or_else(|e| panic!("count={count} failed: {e}"));
+        let v = parse_json(&translated);
+        assert_eq!(v["answers"]["pick"]["choice"].as_str(), Some("c00"));
+    }
+}
