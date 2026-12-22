@@ -82,6 +82,23 @@ fn fn_body<'a>(source: &'a str, needle: &str) -> &'a str {
     panic!("unterminated body for `{needle}`");
 }
 
+/// The text of `lib` between the previous declaration and the declaration `module`: its own marker
+/// and attributes, never those of the module before it.
+fn module_preamble<'a>(lib: &'a str, module: &str) -> &'a str {
+    let pos = lib
+        .find(module)
+        .unwrap_or_else(|| panic!("missing `{module}` in lib.rs"));
+    let start = lib[..pos].rfind(';').map_or(0, |at| at + 1);
+    &lib[start..pos]
+}
+
+#[test]
+fn a_module_preamble_excludes_the_previous_modules_marker() {
+    let lib = "// busbar:request-path\nmod codec;\nmod dialect;\n";
+    assert!(module_preamble(lib, "mod codec;").contains("// busbar:request-path"));
+    assert!(!module_preamble(lib, "mod dialect;").contains("// busbar:request-path"));
+}
+
 #[test]
 fn array_slots_uses_stack_backed_small_map() {
     let decision = read_src("ir/decision.rs");
@@ -126,14 +143,14 @@ fn hot_modules_keep_request_path_markers_and_zero_serde_json_value_dom() {
         "mod reading;",
         "mod spans;",
     ] {
-        let pos = lib
-            .find(module)
-            .unwrap_or_else(|| panic!("missing `{module}` in lib.rs"));
-        let window_start = pos.saturating_sub(500);
-        let preamble = &lib[window_start..pos];
+        let preamble = module_preamble(&lib, module);
         assert!(
             preamble.contains("// busbar:request-path"),
             "`{module}` in lib.rs is missing `// busbar:request-path` marker"
+        );
+        assert!(
+            preamble.contains("clippy::disallowed_methods"),
+            "`{module}` in lib.rs is missing the request-path deny block"
         );
     }
 

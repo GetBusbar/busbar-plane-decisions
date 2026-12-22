@@ -149,8 +149,8 @@ Malformed or negative counts are excluded from billing.
 An upstream answer cut before its end (its connection failed or its deadline passed) bills only the counts
 it reported whole before the cut and no `request` fee. A cut success whose billed count was not read whole
 is marked usage-unread as truncated (`LEDGER_UNREAD` `LU_TRUNCATED`). For Jev and NanoJev that is
-the decision count not read whole, or an `input_tokens` or `output_tokens` value begun and not
-finished at the cut; for `gemini-decisions` and `openai-decisions` it is a billed token count not
+the decision count not read whole, or an `input_tokens` or `output_tokens` member whose name was read
+but whose value was not finished at the cut; for `gemini-decisions` and `openai-decisions` it is a billed token count not
 read as a whole integer. The counts read whole before the cut still stand. The answer carries one
 mark, never two, however many counts the cut hid. A cut failure bills nothing and is not marked.
 

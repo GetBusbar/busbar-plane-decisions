@@ -243,6 +243,18 @@ impl Scope {
             .is_some_and(|(_, names)| names.aliases.contains(name))
     }
 
+    /// The names of the ancestor module a glob of `super`, `super::super`, ... imports.
+    fn glob_ancestor(&self, path: &[String]) -> Option<&Names> {
+        if path.is_empty() || !path.iter().all(|part| part == "super") {
+            return None;
+        }
+        self.ancestors
+            .iter()
+            .rev()
+            .nth(path.len() - 1)
+            .map(|(_, names)| names)
+    }
+
     fn qualified_glob_reader(&self, path: &[String], module: &Names) -> Option<String> {
         let (name, prefix) = path.split_last()?;
         let depth = self.ancestors.len();
@@ -353,6 +365,17 @@ fn scope_for(
 ) -> Scope {
     let bindings = || uses.values().flat_map(|item| &item.bindings);
     let mut scope = inherited.clone();
+    // A glob of an ancestor imports its private names too. The removals below let explicit
+    // local imports and declarations shadow them.
+    for binding in bindings().filter(|binding| binding.kind == UseKind::Glob) {
+        if let Some(names) = inherited.glob_ancestor(&binding.path) {
+            scope.names.aliases.extend(names.aliases.iter().cloned());
+            scope
+                .names
+                .glob_readers
+                .extend(names.glob_readers.iter().copied());
+        }
+    }
     for pair in tokens.windows(2) {
         if let [TokenTree::Ident(keyword), TokenTree::Ident(name)] = pair {
             if keyword == "mod" {
@@ -1568,6 +1591,50 @@ fn external_children_resolve_inline_parents_and_crate_aliases() {
             "wires::jev"
         ]
     );
+}
+
+/// A child's `use super::*` sees its parent's private imports, so a renamed module and the readers
+/// of a globbed one stay in reach there; an explicit import in the child still shadows them.
+#[test]
+fn parent_globs_carry_module_aliases_and_readers() {
+    let dialect = r"
+        use crate::dialect as registry;
+        mod inner { use super::*; fn f() { registry::jev::read(); } }
+    ";
+    assert_eq!(
+        PathRule::Dialect("nanojev")
+            .scan("dialect/nanojev/mod.rs", dialect)
+            .unwrap(),
+        ["registry::jev"]
+    );
+    let renamed = r"
+        use crate::driven as facts;
+        mod inner { use super::*; fn f(b: &[u8]) { facts::chars_of(b); } }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", renamed).unwrap(),
+        ["facts::chars_of"]
+    );
+    let globbed = r"
+        use crate::driven::*;
+        mod inner { use super::*; fn f(b: &[u8]) { chars_of(b); } }
+    ";
+    assert_eq!(
+        PathRule::Governance.scan("plane.rs", globbed).unwrap(),
+        ["chars_of"]
+    );
+    let shadowed = r"
+        use crate::dialect as registry;
+        mod inner {
+            use super::*;
+            use crate::other as registry;
+            fn f() { registry::jev::read(); }
+        }
+    ";
+    assert!(PathRule::Dialect("nanojev")
+        .scan("dialect/nanojev/mod.rs", shadowed)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
