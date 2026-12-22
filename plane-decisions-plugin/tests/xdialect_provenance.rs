@@ -70,6 +70,32 @@ fn every_transcription_rests_on_pinned_lines_that_exist() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// Each `up body` golden row holds the body as the inside of a JSON string; unescaped, it is the
+/// JSON document the far end receives.
+#[test]
+fn every_golden_upstream_body_is_json() {
+    let path = root().join("plane-decisions-plugin/tests/vendor_spec/xdialect/goldens.tsv");
+    let text = fs::read_to_string(&path).expect("the goldens are readable");
+    let mut checked = 0;
+    let mut faults = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let Some(raw) = line.strip_prefix("up\tbody\t") else {
+            continue;
+        };
+        let at = n + 1;
+        let body: String = busbar_plugin_sdk::json::parse(format!("\"{raw}\"").as_bytes())
+            .unwrap_or_else(|e| panic!("goldens.tsv:{at}: the body does not unescape: {e}"));
+        if let Err(e) = busbar_plugin_sdk::json::parse::<Value>(body.as_bytes()) {
+            faults.push(format!(
+                "goldens.tsv:{at}: the upstream body is no JSON: {e}"
+            ));
+        }
+        checked += 1;
+    }
+    assert!(checked > 0, "no upstream body found in {}", path.display());
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 #[test]
 fn the_classify_label_bound_is_stated_in_utf8_bytes() {
     let (_, schema) = schemas()

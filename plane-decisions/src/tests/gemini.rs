@@ -469,16 +469,43 @@ fn unsupported_and_ambiguous_requests_are_refused_before_encoding() {
 
 #[test]
 fn malformed_provider_answers_do_not_become_success() {
-    for answer in [
-        br#"{"answers":{"unknown":{"type":"noul","noul":0.8,"confidence":0.4}}}"#.as_slice(),
-        br#"{"answers":{"q000":{"type":"noul","noul":0.8}}}"#,
-        br#"{"answers":{"q000":{"type":"noul","noul":0.2,"confidence":0.2}}}"#,
-        br#"{"answers":{"q000":{"type":"noul","noul":1,"confidence":0.4}}}"#,
-        br#"{"answers":{"q000":{"type":"choice","noul":0.8,"confidence":0.4}}}"#,
-        br#"{"error":{"code":400},"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.4}}}"#,
-        br#"{"answers":{"q000":{"type":"noul","noul":0.8,"noul":0.7,"confidence":0.7}}}"#,
+    // Each answer has one fault, so the refusal it names is the check that found it.
+    for (answer, expected) in [
+        (
+            br#"{"answers":{"unknown":{"type":"noul","noul":0.8,"confidence":0.8}}}"#.as_slice(),
+            decision::MISSING,
+        ),
+        (
+            br#"{"answers":{"q000":{"type":"noul","noul":0.8}}}"#,
+            decision::MISSING,
+        ),
+        (
+            br#"{"answers":{"q000":{"type":"noul","noul":0.2,"confidence":0.2}}}"#,
+            "confidence contradicts probabilities",
+        ),
+        (
+            br#"{"answers":{"q000":{"type":"noul","noul":1,"confidence":1}}}"#,
+            "invalid noul probability",
+        ),
+        (
+            br#"{"answers":{"q000":{"type":"choice","noul":0.8,"confidence":0.8}}}"#,
+            "provider answer type mismatch",
+        ),
+        (
+            br#"{"error":{"code":400},"answers":{"q000":{"type":"noul","noul":0.8,"confidence":0.8}}}"#,
+            "provider returned an error in a success response",
+        ),
+        (
+            br#"{"answers":{"q000":{"type":"noul","noul":0.8,"noul":0.7,"confidence":0.7}}}"#,
+            crate::ir::request::DOCUMENT_INVALID_ERROR,
+        ),
     ] {
-        assert!(normalized(PREDICATE, answer).is_err());
+        assert_eq!(
+            normalized(PREDICATE, answer),
+            Err(expected),
+            "{}",
+            String::from_utf8_lossy(answer)
+        );
     }
 }
 

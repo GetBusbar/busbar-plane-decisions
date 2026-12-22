@@ -76,7 +76,7 @@ cell	jev	nanojev	jev-choice
 up	method	POST
 up	path	/api/evaluate
 up	header	content-type	application/json
-up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":{\"q000\":{\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"angry\\\",\\\"description\\\":\\\"An upset or hostile message\\\"}\",\"c001\":\"{\\\"value\\\":\\\"calm\\\",\\\"description\\\":\\\"A neutral or polite message\\\"}\",\"c002\":\"{\\\"value\\\":\\\"excited\\\",\\\"description\\\":\\\"An enthusiastic or eager message\\\"}\"}}}]}
+up	body	{\"states\":[{\"id\":\"s000\",\"state\":\"I was charged twice for my subscription this month. Please refund the extra charge.\",\"questions\":{\"q000\":{\"instructions\":\"What is the tone of this message?\",\"type\":\"choice\",\"criteria\":{\"c000\":\"{\\\"value\\\":\\\"angry\\\",\\\"description\\\":\\\"An upset or hostile message\\\"}\",\"c001\":\"{\\\"value\\\":\\\"calm\\\",\\\"description\\\":\\\"A neutral or polite message\\\"}\",\"c002\":\"{\\\"value\\\":\\\"excited\\\",\\\"description\\\":\\\"An enthusiastic or eager message\\\"}\"}}}}]}
 down	status	200
 down	header	content-type	application/json
 down	body	{\"model\":\"m-nanojev\",\"answers\":{\"tone\":{\"type\":\"choice\",\"choice\":\"calm\",\"confidence\":0.8,\"probabilities\":{\"angry\":0.15,\"calm\":0.8,\"excited\":0.05}}},\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}
