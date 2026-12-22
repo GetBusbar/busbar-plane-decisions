@@ -302,6 +302,31 @@ fn a_usage_read_failure_still_states_unread() {
     assert_eq!(unread, vec![vec![LU_TRUNCATED]]);
 }
 
+/// A cut between a token member's name and the end of its value hid that count: the answer is
+/// stated truncated, never a silent zero. A cut after a token count read whole states no gap.
+#[test]
+fn a_cut_after_a_token_member_name_states_the_answer_truncated() {
+    use crate::dialect::DIALECT_JEV;
+    for body in [
+        &br#"{"usage":{"units":1,"input_tokens""#[..],
+        br#"{"usage":{"units":1,"input_tokens":"#,
+        br#"{"usage":{"units":1,"output_tokens": "#,
+        br#"{"usage":{"units":1,"input_tokens":50,"input_tokens":"#,
+    ] {
+        assert_eq!(
+            unread_of(DIALECT_JEV, body, true),
+            (vec![vec![LU_TRUNCATED]], false),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    let whole = br#"{"usage":{"units":1,"input_tokens":5,"#;
+    assert_eq!(
+        unread_of(DIALECT_JEV, whole, true),
+        (Vec::<Vec<u8>>::new(), false)
+    );
+}
+
 /// A present but unreadable count is refused (`usage.count_refused` is written); an absent one is
 /// not. Each refused measurement is named on its own, so each keeps its own audit row.
 #[test]
