@@ -161,8 +161,8 @@ fn a_body_with_a_known_non_success_status_skips_only_the_usage_scan() {
                 assert!(out.is_empty());
             } else {
                 let mut expected = Staged::new();
-                expected.body(body).unwrap();
-                assert_eq!(out.len(), expected.len());
+                expected.body_unchanged().unwrap();
+                assert_eq!(out.as_bytes(), expected.as_bytes());
             }
         }
     }
@@ -398,4 +398,128 @@ fn a_buffered_reply_overflows_one_byte_past_its_limit() {
             assert!(out.is_empty());
         }
     }
+}
+
+#[test]
+fn prepare_upstream_emits_up_body_unchanged_until_rewrite_and_omits_inline_on_mismatch() {
+    use busbar_plugin_sdk::records::Records;
+
+    let body = br#"{"model":"jev","state":{"amount":12}}"#;
+    let facts = crate::dialect::read_facts(crate::dialect::DIALECT_JEV, body);
+    let (named, model_at) = facts.model.ok().flatten().unzip();
+    let mut session = Session {
+        dialect: crate::dialect::DIALECT_JEV,
+        body: body.to_vec(),
+        named,
+        model_at,
+        ..Session::default()
+    };
+
+    // Inline candidate with an unknown protocol emits no records and records no decline.
+    let mut skipped = Staged::new();
+    Decisions::prepare_upstream(
+        &mut session,
+        UpstreamTarget {
+            protocol: "unknown-dialect",
+            member: "jev",
+            base_path: "",
+        },
+        true,
+        &mut skipped,
+    )
+    .unwrap();
+    assert!(skipped.is_empty());
+    assert!(matches!(
+        session.candidate_preparation,
+        CandidatePreparation::Pending
+    ));
+
+    // Inline candidate with matching dialect and model emits UP_BODY_UNCHANGED and InlinePrepared.
+    let mut inline_out = Staged::new();
+    Decisions::prepare_upstream(
+        &mut session,
+        UpstreamTarget {
+            protocol: "jev",
+            member: "jev",
+            base_path: "",
+        },
+        true,
+        &mut inline_out,
+    )
+    .unwrap();
+    let tags: Vec<u16> = Records::new(inline_out.as_bytes())
+        .map(|r| r.unwrap().tag)
+        .collect();
+    assert!(tags.contains(&tag::UP_BODY_UNCHANGED));
+    assert!(!tags.contains(&tag::UP_BODY));
+    assert!(matches!(
+        session.candidate_preparation,
+        CandidatePreparation::InlinePrepared
+    ));
+
+    // After a hook rewrite, UP_BODY_UNCHANGED is forbidden and UP_BODY is emitted instead.
+    session.rewrote = true;
+    let mut rewritten_out = Staged::new();
+    Decisions::prepare_upstream(
+        &mut session,
+        UpstreamTarget {
+            protocol: "jev",
+            member: "jev",
+            base_path: "",
+        },
+        false,
+        &mut rewritten_out,
+    )
+    .unwrap();
+    let tags: Vec<u16> = Records::new(rewritten_out.as_bytes())
+        .map(|r| r.unwrap().tag)
+        .collect();
+    assert!(tags.contains(&tag::UP_BODY));
+    assert!(!tags.contains(&tag::UP_BODY_UNCHANGED));
+    assert!(matches!(
+        session.candidate_preparation,
+        CandidatePreparation::Prepared
+    ));
+}
+
+#[test]
+fn coalesced_head_and_body_splits_and_emits_body_unchanged() {
+    use busbar_plugin_sdk::records::Records;
+
+    let mut head = Reply::new();
+    head.put_pod(rtag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .unwrap();
+    head.put_pair(rtag::PAIR, "content-type", b"application/json")
+        .unwrap();
+    let body = br#"{"usage":{"units":3},"answers":{"ok":true}}"#;
+    let mut framed = Vec::new();
+    framed.extend_from_slice(&u32::try_from(head.as_bytes().len()).unwrap().to_le_bytes());
+    framed.extend_from_slice(head.as_bytes());
+    framed.extend_from_slice(body);
+
+    let (head_bytes, body_bytes) =
+        plane::split_head_body(plane::P_HEAD | plane::P_BODY | plane::P_END, &framed)
+            .expect("coalesced head and body");
+    assert_eq!(head_bytes, head.as_bytes());
+    assert_eq!(body_bytes, body);
+
+    let mut session = Session {
+        dialect: crate::dialect::DIALECT_JEV,
+        far_dialect: crate::dialect::DIALECT_JEV,
+        far_answer: Answer::RELAYED,
+        reading: FarEndReading::for_dialect(crate::dialect::DIALECT_JEV),
+        ..Session::default()
+    };
+    let mut out = Staged::new();
+    Decisions::far_end_head(&mut session, head_bytes, &mut out).unwrap();
+    Decisions::far_end_body(&mut session, body_bytes, &mut out).unwrap();
+
+    let tags: Vec<u16> = Records::new(out.as_bytes())
+        .map(|r| r.unwrap().tag)
+        .collect();
+    assert!(tags.contains(&tag::RESPOND));
+    assert!(tags.contains(&tag::CL_BODY_UNCHANGED));
+    assert!(!tags.contains(&tag::BODY));
+    let counts = session.reading.counts(Some(200)).unwrap();
+    assert_eq!(counts[0].map(|u| u.amount), Some(3));
 }

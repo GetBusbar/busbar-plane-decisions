@@ -99,10 +99,15 @@ fn array_slots_uses_stack_backed_small_map() {
 #[test]
 fn upstream_reuses_validated_document_state() {
     let plane = read_src("plane.rs");
-    let body = fn_body(&plane, "fn upstream(");
+    let upstream = fn_body(&plane, "fn upstream(");
+    assert!(
+        upstream.contains("Self::prepare_upstream("),
+        "upstream must delegate preparation to Decisions::prepare_upstream"
+    );
+    let body = fn_body(&plane, "fn prepare_upstream(");
     assert!(
         body.contains("write_request_with(") && body.contains("document_validated"),
-        "upstream must pass session.document_validated to write_request_with to avoid redundant full-body validation"
+        "prepare_upstream must pass session.document_validated to write_request_with to avoid redundant full-body validation"
     );
 }
 

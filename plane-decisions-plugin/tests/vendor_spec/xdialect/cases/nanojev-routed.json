@@ -36,7 +36,7 @@
   },
   "facts": [
     {"id": "model", "on": "request", "at": {"nanojev": "/body/model", "jev": "/body/model", "gemini-decisions": "@route", "openai-decisions": "/body/model"}, "value": {"gemini-decisions": "m-gemini-decisions"}},
-    {"id": "state_id", "on": "request", "at": {"nanojev": "/body/states/0/id", "jev": "@route", "gemini-decisions": "@route", "openai-decisions": "@route"}},
+    {"id": "state_id", "on": "request", "at": {"nanojev": "/body/states/0/id", "jev": "@route", "gemini-decisions": "@route", "openai-decisions": "@route"}, "value": {"jev": "s1", "gemini-decisions": "s1", "openai-decisions": "s1"}},
     {"id": "state", "on": "request", "at": {"nanojev": "/body/states/0/state", "jev": "/body/state", "gemini-decisions": "/body/input", "openai-decisions": "/body/input"}, "value": {"gemini-decisions": [{"type": "text", "text": "I was charged twice."}]}},
     {"id": "questions", "on": "request", "at": {"nanojev": "/body/states/0/questions", "jev": "/body/questions", "gemini-decisions": "/body/questions", "openai-decisions": "/body/questions"}, "value": {"jev": {"q000": {"instructions": "Is this message about billing?", "type": "noul"}}, "gemini-decisions": {"q000": {"instructions": "Is this message about billing?", "type": "noul"}}, "openai-decisions": [{"name": "billing", "instructions": "Is this message about billing?", "type": "predicate"}]}},
     {"id": "answers", "on": "answer", "at": {"jev": "/body/answers", "gemini-decisions": "/body/answers", "openai-decisions": "/body/answers", "nanojev": "/body/states/0/answers"}, "value": {"nanojev": {"billing": {"type": "boolean", "probabilities": {"false": 0.1, "true": 0.9}, "p_true": 0.9, "value": true}}}}

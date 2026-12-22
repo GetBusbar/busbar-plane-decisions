@@ -119,6 +119,8 @@ pub struct Session {
     has_attachments: bool,
     /// Whether the current request document already passed bounded unique-key validation.
     document_validated: bool,
+    /// Whether a hook rewrite replaced the client request body (forbids `UP_BODY_UNCHANGED`).
+    rewrote: bool,
     /// Effective model name selected for the current attempt.
     far_model: Vec<u8>,
     /// The top-level `model` the caller named, as the one read of the body found it.
@@ -167,15 +169,25 @@ enum CandidatePreparation {
     #[default]
     Pending,
     Declined(&'static str),
+    /// Speculatively prepared inline during `request`; reset if core calls `upstream` on attempt 1.
+    InlinePrepared,
     Prepared,
 }
 
 impl CandidatePreparation {
     fn record_decline(&mut self, why: &'static str) {
-        if !matches!(self, Self::Prepared) {
+        if !matches!(self, Self::Prepared | Self::InlinePrepared) {
             *self = Self::Declined(why);
         }
     }
+}
+
+/// Target identity shared between `Plane::request` inline candidates and `Plane::upstream`.
+#[derive(Clone, Copy)]
+struct UpstreamTarget<'a> {
+    protocol: &'a str,
+    member: &'a str,
+    base_path: &'a str,
 }
 
 impl Plugin for Decisions {
@@ -244,6 +256,7 @@ impl Plugin for Decisions {
         for name in HEAD_READ {
             plane::head_read(d, name);
         }
+        d.single_ask();
     }
 }
 
@@ -354,6 +367,7 @@ impl Plane for Decisions {
                 Ok(None) => false,
                 Err(why) => {
                     respond_local(out, dialect, 422, why)?;
+                    out.finish_closed()?;
                     return Ok(session);
                 }
             }
@@ -372,6 +386,7 @@ impl Plane for Decisions {
                 Ok(request) => session.classification = Some(request),
                 Err(why) => {
                     respond_local(out, dialect, 400, why)?;
+                    out.finish_closed()?;
                     return Ok(session);
                 }
             }
@@ -383,6 +398,7 @@ impl Plane for Decisions {
             let missing = matches!(facts.model, Ok(None)).then_some(request::MISSING_MODEL);
             if let Some(why) = facts.document_error.or(missing) {
                 respond_local(out, dialect, 400, why)?;
+                out.finish_closed()?;
                 return Ok(session);
             }
             session.document_validated = rules.bound == Some(decision::REQUEST_LIMIT);
@@ -391,6 +407,7 @@ impl Plane for Decisions {
             Ok(model) => model,
             Err(unrouted) => {
                 respond_local(out, dialect, rules.status(&unrouted), unrouted.text())?;
+                out.finish_closed()?;
                 return Ok(session);
             }
         };
@@ -402,6 +419,7 @@ impl Plane for Decisions {
             let limit = rules.bound.unwrap_or(usize::MAX);
             if let Err(why) = bounded_projection(facts.document, limit, &mut session.encoded) {
                 respond_local(out, dialect, 400, why)?;
+                out.finish_closed()?;
                 return Ok(session);
             }
         }
@@ -428,129 +446,41 @@ impl Plane for Decisions {
         } else {
             session.body.extend_from_slice(whole);
         }
+        if !projected {
+            if let Some(cand) = req.candidate_target() {
+                let target = UpstreamTarget {
+                    protocol: cand.protocol,
+                    member: cand.member,
+                    base_path: cand.base_path,
+                };
+                Self::prepare_upstream(&mut session, target, true, out)?;
+            }
+        }
         Ok(session)
     }
 
     fn upstream(&self, _cx: Ctx, s: &mut Session, target: &Target, out: &mut Out) -> Res {
-        // A dialect no claim of this plane names is declined, never dialled at another dialect's path.
-        let Some((dialect, request)) = driven::dialect_of(target.protocol())
-            .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
-        else {
-            return decline(out, FOREIGN_DIALECT);
-        };
-        // The registry decides whether the caller's request is represented to this member: the
-        // classify contract where the member's dialect writes it, any other request where the
-        // member's dialect relays or renders it. A pair it refuses is declined before dialling.
-        let represented = if s.classification.is_some() {
-            crate::dialect::classify_reaches(dialect)
-        } else {
-            crate::dialect::reaches(s.dialect, dialect)
-        };
-        if let Err(why) = represented {
-            s.candidate_preparation.record_decline(why);
-            return decline(out, why);
-        }
-        s.encoded.clear();
-        let upstream = target.member();
-        let upstream = (!upstream.is_empty()).then_some(upstream);
-        let effective_model = upstream.unwrap_or(match &s.named {
-            Some(ModelRead::Text(name)) => name.as_str(),
-            _ => "",
-        });
-        let body = body_slice(s.held_body.as_ref(), &s.body);
-        let doc_body = s.form.as_ref().map_or(body, |form| form.document(body));
-        // A classification is rendered by the member's dialect writer; any other request, for a
-        // member of another dialect, is read into the canonical IR and rendered by that dialect's
-        // writer; a same-dialect pair takes the zero-overhead native relay fast path.
-        let translated = match &s.classification {
-            Some(request) => Some(crate::dialect::classify_request(
-                dialect,
-                request,
-                upstream,
-                &mut s.encoded,
-            )),
-            None => crate::dialect::write_request_with(
-                (s.dialect, dialect),
-                doc_body,
-                s.has_attachments,
-                &mut s.document_validated,
-                effective_model,
-                &mut s.encoded,
-            ),
-        };
-        if let Some(Err(why)) = translated {
-            s.encoded.clear();
-            s.candidate_preparation.record_decline(why);
-            return decline(out, why);
-        }
-        let routed = if translated.is_none() && s.model_at.is_some() {
-            match crate::dialect::routed_parts(dialect, body_slice(s.held_body.as_ref(), &s.body)) {
-                Ok(parts) => parts,
-                Err(why) => {
-                    s.candidate_preparation.record_decline(why);
-                    return decline(out, why);
-                }
-            }
-        } else {
-            None
-        };
-        // A new attempt starts a new far-end answer.
-        s.far_dialect = dialect;
-        s.far_answer = if s.classification.is_some() {
-            Answer::RELAYED
-        } else {
-            crate::dialect::answer(s.dialect, dialect)
-        };
-        s.far_model.clear();
-        s.far_model.extend_from_slice(effective_model.as_bytes());
-        s.reading = FarEndReading::for_dialect(dialect);
-        s.status = None;
-        s.classified.clear();
-        s.overflow = false;
-        s.retry_after.clear();
-        s.status_fields = StatusFields::default();
-
-        // The path is the member's base and the claim's target, written as the one record's two parts.
-        let base = target.base_path().trim_end_matches('/');
-        out.method(request.verb)?;
-        out.path_parts(&[base.as_bytes(), request.target.as_bytes()])?;
-        for (name, value) in request.fields {
-            // A native form relay keeps the caller's own document type (its boundary); a
-            // cross-translated request is always encoded as JSON.
-            let value = match &s.form {
-                Some(form) if translated.is_none() && name == FIELD_CONTENT_TYPE => {
-                    form.content_type.as_slice()
-                }
-                _ => value,
-            };
-            out.pair(name, value)?;
-        }
-        // Only a relay of the caller's own protocol hands the far end the caller's head ([`HEAD_READ`]):
-        // a request this plane renders for another dialect, or a classification, carries none of it.
-        if translated.is_none() {
-            for (name, value) in s.caller.iter() {
-                if let Ok(name) = core::str::from_utf8(name) {
-                    out.pair(name, value)?;
-                }
-            }
-        }
-        let body = body_slice(s.held_body.as_ref(), &s.body);
-        if translated.is_some() {
-            out.up_body(&s.encoded)?;
-        } else if let Some(parts) = routed {
-            out.up_body_parts(&parts)?;
-        } else if let Some(parts) = request::splice_parts(
-            body,
-            s.named.as_ref().zip(s.model_at),
-            upstream,
-            &mut s.encoded,
+        if matches!(
+            s.candidate_preparation,
+            CandidatePreparation::InlinePrepared
         ) {
-            out.up_body_parts(&parts)?;
-        } else {
-            out.up_body(body)?;
+            // Attempt <= 1 means core discarded the speculative inline plan without dialing it.
+            s.candidate_preparation = if target.attempt() <= 1 {
+                CandidatePreparation::Pending
+            } else {
+                CandidatePreparation::Prepared
+            };
         }
-        s.candidate_preparation = CandidatePreparation::Prepared;
-        Ok(())
+        Self::prepare_upstream(
+            s,
+            UpstreamTarget {
+                protocol: target.protocol(),
+                member: target.member(),
+                base_path: target.base_path(),
+            },
+            false,
+            out,
+        )
     }
 
     fn piece(&self, cx: Ctx, s: &mut Session, piece: Piece, out: &mut Out) -> Res {
@@ -561,7 +491,7 @@ impl Plane for Decisions {
             bytes,
         } = piece;
         match from {
-            plane::FROM_UPSTREAM if exchange == 0 => self.far_end(cx, s, flags, bytes, out),
+            plane::FROM_UPSTREAM if exchange == 0 => self.far_end(cx, s, piece, out),
             // Render exhaustion in the caller's dialect. An all-local failure gets its own 400.
             plane::FROM_CORE if flags & plane::P_EXHAUSTED != 0 => {
                 if let CandidatePreparation::Declined(why) = s.candidate_preparation {
@@ -646,6 +576,7 @@ impl Plane for Decisions {
                 // The rewrite keeps the caller's `model` and moves it: its place is read again.
                 s.model_at = model_at.map(|at| shifted(at, offset));
                 s.classification = classification;
+                s.rewrote = true;
                 s.document_validated =
                     crate::dialect::request(s.dialect).bound == Some(decision::REQUEST_LIMIT);
                 Ok(())
@@ -686,45 +617,212 @@ impl Plane for Decisions {
 }
 
 impl Decisions {
-    /// One FROM_UPSTREAM piece of exchange 0: its head, a body piece, its end or its failure.
-    fn far_end(&self, cx: Ctx, s: &mut Session, flags: u32, bytes: &[u8], out: &mut Out) -> Res {
-        if flags & plane::P_HEAD != 0 {
-            let head = Head::of(bytes)?;
-            s.status = Some(head.status);
-            if s.far_answer.rendered {
-                if let Some(retry_after) = head.retry_after {
-                    s.retry_after.extend_from_slice(retry_after);
-                }
-                if s.classification.is_none() {
-                    write_status_fields(head.status, bytes, &mut s.status_fields.0)?;
-                }
+    /// Prepare exchange 0 upstream records for `target`. When `inline` is true (called from
+    /// `Plane::request`), any mismatch or inability to format returns `Ok(())` without writing
+    /// upstream records or recording a decline so core falls back to `Plane::upstream`.
+    fn prepare_upstream(
+        s: &mut Session,
+        target: UpstreamTarget<'_>,
+        inline: bool,
+        out: &mut impl Sink,
+    ) -> Res {
+        // A dialect no claim of this plane names is declined, never dialled at another dialect's path.
+        let Some((dialect, request)) = driven::dialect_of(target.protocol)
+            .and_then(|d| driven::attempt_request(d).map(|r| (d, r)))
+        else {
+            return if inline {
+                Ok(())
+            } else {
+                decline(out, FOREIGN_DIALECT)
+            };
+        };
+        // The registry decides whether the caller's request is represented to this member: the
+        // classify contract where the member's dialect writes it, any other request where the
+        // member's dialect relays or renders it. A pair it refuses is declined before dialling.
+        let represented = if s.classification.is_some() {
+            crate::dialect::classify_reaches(dialect)
+        } else {
+            crate::dialect::reaches(s.dialect, dialect)
+        };
+        if let Err(why) = represented {
+            if inline {
+                return Ok(());
             }
-            // A provider non-success ends target selection. Buffered routes still
-            // validate or replace that reply before responding to the caller.
-            if let Some(class) = failure_class(head.status) {
-                out.attempt(plane::ATT_RELAY, class, head.retry_after_s, "")?;
-            }
-            if s.classification.is_none() && !s.far_answer.rendered {
-                out.respond(head.status, 0)?;
-                if let Some(content_type) = head.content_type {
-                    out.pair(FIELD_CONTENT_TYPE, content_type)?;
-                }
-                // A dialect whose wait is relayed hands it to the caller with its answer.
-                if s.far_answer.relays_wait {
-                    if let Some(wait) = head.retry_after {
-                        out.pair(crate::codec::FIELD_RETRY_AFTER, wait)?;
-                    }
-                }
-                write_status_fields(head.status, bytes, out)?;
-            }
-            return Ok(());
+            s.candidate_preparation.record_decline(why);
+            return decline(out, why);
         }
+        s.encoded.clear();
+        let upstream = (!target.member.is_empty()).then_some(target.member);
+        let effective_model = upstream.unwrap_or(match &s.named {
+            Some(ModelRead::Text(name)) => name.as_str(),
+            _ => "",
+        });
+        let body = body_slice(s.held_body.as_ref(), &s.body);
+        let doc_body = s.form.as_ref().map_or(body, |form| form.document(body));
+        // A classification is rendered by the member's dialect writer; any other request, for a
+        // member of another dialect, is read into the canonical IR and rendered by that dialect's
+        // writer; a same-dialect pair takes the zero-overhead native relay fast path.
+        let translated = match &s.classification {
+            Some(request) => Some(crate::dialect::classify_request(
+                dialect,
+                request,
+                upstream,
+                &mut s.encoded,
+            )),
+            None => crate::dialect::write_request_with(
+                (s.dialect, dialect),
+                doc_body,
+                s.has_attachments,
+                &mut s.document_validated,
+                effective_model,
+                &mut s.encoded,
+            ),
+        };
+        if let Some(Err(why)) = translated {
+            s.encoded.clear();
+            if inline {
+                return Ok(());
+            }
+            s.candidate_preparation.record_decline(why);
+            return decline(out, why);
+        }
+        let routed = if translated.is_none() && s.model_at.is_some() {
+            match crate::dialect::routed_parts(dialect, body_slice(s.held_body.as_ref(), &s.body)) {
+                Ok(parts) => parts,
+                Err(why) => {
+                    if inline {
+                        return Ok(());
+                    }
+                    s.candidate_preparation.record_decline(why);
+                    return decline(out, why);
+                }
+            }
+        } else {
+            None
+        };
+        // A new attempt starts a new far-end answer.
+        s.far_dialect = dialect;
+        s.far_answer = if s.classification.is_some() {
+            Answer::RELAYED
+        } else {
+            crate::dialect::answer(s.dialect, dialect)
+        };
+        s.far_model.clear();
+        s.far_model.extend_from_slice(effective_model.as_bytes());
+        s.reading = FarEndReading::for_dialect(dialect);
+        s.status = None;
+        s.classified.clear();
+        s.overflow = false;
+        s.retry_after.clear();
+        s.status_fields = StatusFields::default();
+
+        // The path is the member's base and the claim's target, written as the one record's two parts.
+        let base = target.base_path.trim_end_matches('/');
+        out.method(request.verb)?;
+        out.path_parts(&[base.as_bytes(), request.target.as_bytes()])?;
+        for (name, value) in request.fields {
+            // A native form relay keeps the caller's own document type (its boundary); a
+            // cross-translated request is always encoded as JSON.
+            let value = match &s.form {
+                Some(form) if translated.is_none() && name == FIELD_CONTENT_TYPE => {
+                    form.content_type.as_slice()
+                }
+                _ => value,
+            };
+            out.pair(name, value)?;
+        }
+        // Only a relay of the caller's own protocol hands the far end the caller's head ([`HEAD_READ`]):
+        // a request this plane renders for another dialect, or a classification, carries none of it.
+        if translated.is_none() {
+            for (name, value) in s.caller.iter() {
+                if let Ok(name) = core::str::from_utf8(name) {
+                    out.pair(name, value)?;
+                }
+            }
+        }
+        let body = body_slice(s.held_body.as_ref(), &s.body);
+        if translated.is_some() {
+            out.up_body(&s.encoded)?;
+        } else if let Some(parts) = routed {
+            out.up_body_parts(&parts)?;
+        } else if let Some(parts) = request::splice_parts(
+            body,
+            s.named.as_ref().zip(s.model_at),
+            upstream,
+            &mut s.encoded,
+        ) {
+            out.up_body_parts(&parts)?;
+        } else if !s.rewrote {
+            out.up_body_unchanged()?;
+        } else {
+            out.up_body(body)?;
+        }
+        s.candidate_preparation = if inline {
+            CandidatePreparation::InlinePrepared
+        } else {
+            CandidatePreparation::Prepared
+        };
+        Ok(())
+    }
+
+    /// One FROM_UPSTREAM piece of exchange 0: its head, a body piece, its end or its failure.
+    /// Handles both split framing and coalesced single-ask (`P_HEAD | P_BODY | P_END`) framing.
+    fn far_end(&self, cx: Ctx, s: &mut Session, piece: Piece, out: &mut Out) -> Res {
+        let flags = piece.flags;
+        let body_bytes = if flags & plane::P_HEAD != 0 {
+            let Some((head_bytes, body_bytes)) = piece.head_and_body() else {
+                return Err(Fail::failed_because(
+                    failed::F_PROTOCOL,
+                    "the far end's coalesced piece has a malformed head",
+                ));
+            };
+            Self::far_end_head(s, head_bytes, out)?;
+            body_bytes
+        } else {
+            piece.bytes
+        };
         if flags & plane::P_BODY != 0 {
-            Self::far_end_body(s, bytes, out)?;
+            Self::far_end_body(s, body_bytes, out)?;
         }
         let cut = flags & plane::P_ERROR != 0;
         if flags & plane::P_END != 0 || cut {
             self.finish(cx, s, cut, out)?;
+            if !cut && s.status.is_some_and(|status| (200..300).contains(&status)) {
+                out.finish_closed()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Parse and relay (or retain for buffered rendering) the upstream response head records.
+    fn far_end_head(s: &mut Session, head_bytes: &[u8], out: &mut impl Sink) -> Res {
+        let head = Head::of(head_bytes)?;
+        s.status = Some(head.status);
+        if s.far_answer.rendered {
+            if let Some(retry_after) = head.retry_after {
+                s.retry_after.extend_from_slice(retry_after);
+            }
+            if s.classification.is_none() {
+                write_status_fields(head.status, head_bytes, &mut s.status_fields.0)?;
+            }
+        }
+        // A provider non-success ends target selection. Buffered routes still
+        // validate or replace that reply before responding to the caller.
+        if let Some(class) = failure_class(head.status) {
+            out.attempt(plane::ATT_RELAY, class, head.retry_after_s, "")?;
+        }
+        if s.classification.is_none() && !s.far_answer.rendered {
+            out.respond(head.status, 0)?;
+            if let Some(content_type) = head.content_type {
+                out.pair(FIELD_CONTENT_TYPE, content_type)?;
+            }
+            // A dialect whose wait is relayed hands it to the caller with its answer.
+            if s.far_answer.relays_wait {
+                if let Some(wait) = head.retry_after {
+                    out.pair(crate::codec::FIELD_RETRY_AFTER, wait)?;
+                }
+            }
+            write_status_fields(head.status, head_bytes, out)?;
         }
         Ok(())
     }
@@ -749,7 +847,7 @@ impl Decisions {
                 }
             }
         } else if !bytes.is_empty() {
-            out.body(bytes)?;
+            out.body_unchanged()?;
         }
         Ok(())
     }
@@ -1015,7 +1113,7 @@ fn failure_class(status: u32) -> Option<u32> {
 }
 
 /// ATTEMPT(ATT_DECLINE) alone, with the reason this member cannot serve the request.
-fn decline(out: &mut Out, why: &str) -> Res {
+fn decline(out: &mut impl Sink, why: &str) -> Res {
     out.attempt(plane::ATT_DECLINE, plane::FC_PROTOCOL, 0, why)?;
     Ok(())
 }
