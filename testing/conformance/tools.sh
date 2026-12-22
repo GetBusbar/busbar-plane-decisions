@@ -173,12 +173,16 @@ try:
             marker = entry / ".lease"
             if marker.is_symlink() or not marker.is_file():
                 continue
-            with marker.open("r+") as lease:
-                try:
-                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                shutil.rmtree(entry)
+            try:
+                with marker.open("r+") as lease:
+                    try:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    shutil.rmtree(entry)
+            except FileNotFoundError:
+                # The owner's EXIT cleanup, which takes no namespace lock, already removed the entry.
+                continue
 except OSError as error:
     print(f"tools.sh: cannot prune managed scratch: {error}", file=sys.stderr)
     sys.exit(1)
