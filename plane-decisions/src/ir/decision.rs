@@ -1,7 +1,6 @@
 //! Borrowed canonical decision IR shared between dialect readers and writers.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 use super::{classify, request};
 use crate::{doc, driven, spans};
@@ -681,7 +680,7 @@ pub(crate) fn array_slots<'a>(
             count += 1;
         }
     } else {
-        let mut strings: BTreeMap<doc::Spelled<'a>, usize> = BTreeMap::new();
+        let mut strings: doc::SmallMap<doc::Spelled<'a>, usize> = doc::SmallMap::new();
         let mut booleans: [Option<usize>; 2] = [None; 2];
         for (at, opt) in options.iter().enumerate() {
             let value = opt?.value;

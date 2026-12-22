@@ -562,6 +562,62 @@ impl<T: Ord> SmallSet<T> {
     }
 }
 
+/// Stack-backed map for up to 16 entries, spilling to a `BTreeMap` on the 17th.
+pub(crate) enum SmallMap<K, V> {
+    Inline {
+        entries: [Option<(K, V)>; INLINE_KEYS],
+        len: usize,
+    },
+    Spilled(BTreeMap<K, V>),
+}
+
+impl<K: Ord, V> SmallMap<K, V> {
+    pub(crate) const fn new() -> Self {
+        Self::Inline {
+            entries: [const { None }; INLINE_KEYS],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        match self {
+            Self::Inline { entries, len } => {
+                for (existing_key, existing_val) in entries[..*len].iter_mut().flatten() {
+                    if *existing_key == key {
+                        return Some(core::mem::replace(existing_val, value));
+                    }
+                }
+                if *len < INLINE_KEYS {
+                    entries[*len] = Some((key, value));
+                    *len += 1;
+                    return None;
+                }
+                let mut map = BTreeMap::new();
+                for slot in entries.iter_mut() {
+                    if let Some((existing_key, existing_val)) = slot.take() {
+                        map.insert(existing_key, existing_val);
+                    }
+                }
+                let prev = map.insert(key, value);
+                *self = Self::Spilled(map);
+                prev
+            }
+            Self::Spilled(map) => map.insert(key, value),
+        }
+    }
+
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        match self {
+            Self::Inline { entries, len } => entries[..*len]
+                .iter()
+                .flatten()
+                .find(|(existing_key, _)| existing_key == key)
+                .map(|(_, value)| value),
+            Self::Spilled(map) => map.get(key),
+        }
+    }
+}
+
 impl PartialOrd for Spelled<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
@@ -826,5 +882,29 @@ mod tests {
             (&br#""\u0061""#[..], &b"3"[..]),
             (&br#""b""#[..], &b"2"[..]),
         ]));
+    }
+
+    #[test]
+    fn small_map_inline_and_spilled_preserve_spelled_key_equality() {
+        let raw_keys: Vec<Vec<u8>> = (0..24)
+            .map(|i| format!(r#""k{i:02}""#).into_bytes())
+            .collect();
+        let mut map: SmallMap<Spelled<'_>, usize> = SmallMap::new();
+        for (i, key) in raw_keys.iter().enumerate() {
+            assert_eq!(map.insert(Spelled(key), i), None);
+            assert!(matches!(map, SmallMap::Inline { .. }) == (i < INLINE_KEYS));
+            assert_eq!(map.get(&Spelled(key)), Some(&i));
+        }
+        assert!(matches!(map, SmallMap::Spilled(_)));
+        assert_eq!(map.get(&Spelled(br#""\u006b00""#)), Some(&0));
+        assert_eq!(map.insert(Spelled(br#""\u006b00""#), 99), Some(0));
+        assert_eq!(map.get(&Spelled(br#""k00""#)), Some(&99));
+
+        let mut small: SmallMap<Spelled<'_>, usize> = SmallMap::new();
+        assert_eq!(small.insert(Spelled(br#""alpha""#), 1), None);
+        assert_eq!(small.get(&Spelled(br#""\u0061lpha""#)), Some(&1));
+        assert_eq!(small.insert(Spelled(br#""\u0061lpha""#), 2), Some(1));
+        assert_eq!(small.get(&Spelled(br#""alpha""#)), Some(&2));
+        assert!(matches!(small, SmallMap::Inline { len: 1, .. }));
     }
 }

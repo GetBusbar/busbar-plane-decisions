@@ -117,6 +117,8 @@ pub struct Session {
     form: Option<crate::dialect::Form>,
     /// Whether `form` carried attachment parts beyond the JSON request part.
     has_attachments: bool,
+    /// Whether the current request document already passed bounded unique-key validation.
+    document_validated: bool,
     /// Effective model name selected for the current attempt.
     far_model: Vec<u8>,
     /// The top-level `model` the caller named, as the one read of the body found it.
@@ -383,6 +385,7 @@ impl Plane for Decisions {
                 respond_local(out, dialect, 400, why)?;
                 return Ok(session);
             }
+            session.document_validated = rules.bound == Some(decision::REQUEST_LIMIT);
         }
         let model = match facts.named() {
             Ok(model) => model,
@@ -466,11 +469,11 @@ impl Plane for Decisions {
                 upstream,
                 &mut s.encoded,
             )),
-            None => crate::dialect::write_request(
-                s.dialect,
-                dialect,
+            None => crate::dialect::write_request_with(
+                (s.dialect, dialect),
                 doc_body,
                 s.has_attachments,
+                &mut s.document_validated,
                 effective_model,
                 &mut s.encoded,
             ),
@@ -643,6 +646,8 @@ impl Plane for Decisions {
                 // The rewrite keeps the caller's `model` and moves it: its place is read again.
                 s.model_at = model_at.map(|at| shifted(at, offset));
                 s.classification = classification;
+                s.document_validated =
+                    crate::dialect::request(s.dialect).bound == Some(decision::REQUEST_LIMIT);
                 Ok(())
             }
             Ok(Some(driven::Rewrite::Unchanged)) => Ok(()),

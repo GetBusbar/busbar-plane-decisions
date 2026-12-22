@@ -164,15 +164,17 @@ fn read_request(ingress: u32, body: &[u8]) -> Result<decision::Request<'_>> {
 }
 
 /// Translates `body` from `ingress` to `target` through the canonical decision IR into `bytes`,
-/// or returns `None` for the zero-overhead native relay fast path.
-pub(crate) fn write_request(
-    ingress: u32,
-    target: u32,
+/// or returns `None` for the zero-overhead native relay fast path. Skips `decision::document`
+/// validation when `*validated` is already `true`, and latches `*validated = true` once checked.
+pub(crate) fn write_request_with(
+    pair: (u32, u32),
     body: &[u8],
     has_attachments: bool,
+    validated: &mut bool,
     model: &str,
     bytes: &mut Vec<u8>,
 ) -> Option<Result<()>> {
+    let (ingress, target) = pair;
     if is_native_relay(ingress, target) {
         return None;
     }
@@ -181,16 +183,40 @@ pub(crate) fn write_request(
             "multipart attachments cannot be translated to another dialect",
         ));
     }
+    if !*validated {
+        if let Err(why) = decision::document(body, decision::REQUEST_LIMIT) {
+            return Some(Err(why));
+        }
+        *validated = true;
+    }
     Some(
-        decision::document(body, decision::REQUEST_LIMIT)
-            .and_then(|()| read_request(ingress, body))
-            .and_then(|request| match target {
-                DIALECT_GEMINI => gemini_decisions::write::encode(&request, model, bytes),
-                DIALECT_OPENAI => openai_decisions::write::encode(&request, model, bytes),
-                DIALECT_JEV => jev::write::encode(&request, model, bytes),
-                DIALECT_NANOJEV => nanojev::write::encode(&request, bytes),
-                _ => Err(crate::plane::FOREIGN_DIALECT),
-            }),
+        read_request(ingress, body).and_then(|request| match target {
+            DIALECT_GEMINI => gemini_decisions::write::encode(&request, model, bytes),
+            DIALECT_OPENAI => openai_decisions::write::encode(&request, model, bytes),
+            DIALECT_JEV => jev::write::encode(&request, model, bytes),
+            DIALECT_NANOJEV => nanojev::write::encode(&request, bytes),
+            _ => Err(crate::plane::FOREIGN_DIALECT),
+        }),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn write_request(
+    ingress: u32,
+    target: u32,
+    body: &[u8],
+    has_attachments: bool,
+    model: &str,
+    bytes: &mut Vec<u8>,
+) -> Option<Result<()>> {
+    let mut validated = false;
+    write_request_with(
+        (ingress, target),
+        body,
+        has_attachments,
+        &mut validated,
+        model,
+        bytes,
     )
 }
 
